@@ -1,48 +1,55 @@
-# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+# Patterns apply in every directory (contracts/, sdk/*, web/, monitor/).
 
-# dependencies
-/node_modules
-/.pnp
+# Node / Next.js (sdk/node, web)
+node_modules/
+.pnp
 .pnp.*
 .yarn/*
 !.yarn/patches
 !.yarn/plugins
 !.yarn/releases
 !.yarn/versions
-
-# testing
-/coverage
-
-# next.js
-/.next/
-/out/
-
-# production
-/build
-
-# misc
-.DS_Store
-*.pem
-
-# debug
+.next/
+out/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+.turbo
+.vercel
+.eslintcache
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# local env files
-.env*.local
+# Python (sdk/python)
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Foundry (contracts)
+contracts/out/
+contracts/cache/
+contracts/broadcast/*/31337/
+
+# Secrets: never commit keys or local environment files.
+# Certificates (*.pem) are NOT ignored: public certificates are test fixtures here.
+*.key
+*.p12
+*.pfx
+*-key.pem
+*_key.pem
 .env
+.env*.local
 
-# vercel
-.vercel
-
-# typescript
-*.tsbuildinfo
-next-env.d.ts
-
-# cache
+# Misc
+.DS_Store
 .cache
-.eslintcache
-.turbo
 .swc
