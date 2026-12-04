@@ -4,6 +4,12 @@ This document states what the 0G Private Computer's public verification proves,
 what it does not, and what you still have to trust. It is the public counterpart
 of the internal design; where the two disagree, this document is the commitment.
 
+> **Status:** this describes the target design. None of it is in production yet:
+> the registry contract, the evidence archive, the monitors and the SDKs are still
+> to be built. Each guarantee applies from the date its component ships; in
+> particular, certificate checks cover only certificates issued after evidence
+> archiving begins.
+
 ## What is published
 
 The registry contract (see [`contracts/`](../contracts/)) holds one entry per
