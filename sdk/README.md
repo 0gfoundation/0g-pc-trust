@@ -18,10 +18,18 @@ registry.
    replaying the RTMR3 event log, so the SDK needs the event log from the
    evidence bundle. The list itself does not need to be trusted; every entry is
    checked.
-2. **Checks every connection.** It hooks the HTTP client's connection layer: after
-   the TLS handshake, if the server's public key is not in the list, the
-   connection is closed and the request is never sent. Connections are pooled, so
-   this costs one check per connection, not per request.
+2. **Checks every connection.** It hooks the HTTP client's connection layer. After
+   the TLS handshake, the connection is used only if both hold:
+   - the certificate passes normal TLS validation: it chains to a publicly trusted
+     certificate authority, is valid for the requested hostname, and is within its
+     validity period;
+   - the server's public key is in the attested list.
+
+   Otherwise the connection is closed and the request is never sent. The attested
+   check is added on top of normal validation and never replaces it: an SDK must
+   not turn off the HTTP client's certificate verification to install its own
+   check. Connections are pooled, so this costs one check per connection, not per
+   request.
 3. **Keeps the list fresh**, following certificate renewals and blue/green
    switches.
 
