@@ -25,21 +25,27 @@ the pieces that let anyone verify it:
 ## How verification works
 
 ```
-TLS certificate ──▶ evidence bundle (quote) ──▶ compose hash ──▶ registry contract
- served by the        issued inside the CVM;       the exact          published, append-only,
- gateway              report_data binds the cert   deployment         approved by multisig
+                                                    ┌─▶ OS measurement (MRTD, RTMR1–2) ──▶ registry: OS_IMAGE
+TLS certificate ──▶ evidence bundle ──▶ TDX quote ──┤
+ served by the       report_data binds              └─▶ compose hash (mr_config_id) ────▶ registry: GATEWAY
+ gateway             the certificate
 ```
 
 1. The gateway's TLS key is generated inside the CVM, and the certificate is
    obtained there. The CVM publishes an evidence bundle whose TDX quote binds the
    certificate.
-2. The quote commits to the deployment's compose hash, i.e. exactly which
-   containers booted.
-3. The compose hash must be a currently valid entry in the registry contract.
-   Entries are append-only; their effective and revoked blocks are written by the
-   contract itself and cannot be back-dated.
-4. The gateway, in turn, only forwards requests to providers whose deployments are
-   valid entries in the same registry.
+2. The quote's OS measurement (MRTD, RTMR1–2) must be an approved `OS_IMAGE` entry
+   in the registry. This step is not optional: `mr_config_id` only means "this
+   compose booted" if the guest OS enforces that binding, so a modified OS could
+   claim any compose hash.
+3. The quote's compose hash (`mr_config_id`) must be an approved `GATEWAY` entry,
+   i.e. exactly which containers booted.
+4. Both checks are made at a defined reference block (see
+   [the trust model](docs/trust-model.md#reference-time)). Entries are
+   append-only; their effective and revoked blocks are written by the contract
+   itself and cannot be back-dated.
+5. The gateway, in turn, only forwards requests to providers whose OS image and
+   compose hash are both approved entries in the same registry.
 
 What a client gets out of this depends on whether it runs any verification code:
 
@@ -63,10 +69,27 @@ The full model, including what remains trusted and the known gaps, is in
 
 ## Relationship to `0g-pc-e2ee`
 
-- This repository **depends on** `github.com/0gfoundation/0g-pc-e2ee/protocol`:
-  the wire specification (`SPEC.md`), quote parsing and the known-answer test
-  vectors. Every SDK runs the same test vectors in CI, so all languages reach the
-  same verdicts.
+The gateway and the reference verifier live in `0g-pc-e2ee`. Today:
+
+- The certificate-binding format the SDKs must verify is dstack-ingress's evidence
+  bundle (`report_data = SHA-256(sha256sum.txt)`). It is **not** in `SPEC.md`,
+  which defines a different `report_data` layout (§4.2) for provider quotes.
+- The code that verifies evidence bundles and compares certificates is
+  `client/evidence` (behind `pcverify -gateway`), not the `protocol` module.
+- The existing known-answer tests are Go constants for the response-signature
+  format (SPEC §8). There are no test vectors for certificate binding, and none in
+  a form other languages can run.
+
+So the SDKs here have prerequisites in `0g-pc-e2ee`:
+
+1. specify the evidence bundle format and the full chain (quote → certificate →
+   OS measurement and compose hash) in `SPEC.md`;
+2. publish end-to-end test vectors as JSON files (evidence bundle, quote,
+   certificate, expected OS measurement and compose hash, expected verdict), so
+   every SDK can run the same vectors in CI and reach the same verdicts.
+
+Dependency direction:
+
 - `0g-pc-e2ee` does **not** depend on this repository. The registry's ABI and
   per-network addresses are published from [`contracts/`](contracts/), and the
   gateway imports them at a pinned version.

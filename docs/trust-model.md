@@ -35,14 +35,55 @@ For a period of time and the domain `router-api.0g.ai`:
    Certificate Transparency, has an evidence bundle, except the wildcard
    certificates listed under [known gaps](#known-gaps); each bundle's TDX quote
    shows the certificate was obtained inside a CVM;
-2. that CVM booted a deployment whose compose hash was a valid registry entry at
-   the time;
-3. that deployment's gateway forwards requests only to providers whose
-   deployments are valid registry entries, and refuses to serve encrypted requests
-   when its view of the registry is stale.
+2. that CVM booted a registry-approved OS image (MRTD, RTMR1–2) and a deployment
+   whose compose hash is a registry-approved `GATEWAY` entry, both trusted at
+   every reference block in which the certificate was in service (see
+   [reference time](#reference-time)). The OS check is what makes the compose
+   check meaningful: `mr_config_id` only reflects the compose that actually booted
+   if the guest OS enforces that binding;
+3. that deployment's gateway forwards requests only to providers whose OS image
+   and compose hash are trusted registry entries, and refuses to serve encrypted
+   requests when its view of the registry is stale.
 
 Point 3 is a property of the published gateway code, not something proven per
 request.
+
+## Reference time
+
+Registry state changes over time, so every check is made at a reference block.
+
+- **Time to block.** A wall-clock time `t` maps to the latest finalized block whose
+  timestamp is at or before `t`.
+- **Certificate checks over a period.** A certificate is in service from the later
+  of its `notBefore` and the start of the period, to the earlier of its `notAfter`
+  and the end of the period. The OS image and compose entries its quote names must
+  be trusted at every block in that interval. Sub-intervals where they are not
+  (not yet effective, revoked, or compromised) are reported as such, and fail.
+- **Connection-time checks by an SDK.** The reference block is the latest
+  finalized block in the SDK's view of the chain, and the SDK refuses to connect
+  if that view is too old.
+
+This imposes a deployment order: **publish first, then deploy.** The OS image and
+gateway entries must be effective (including any timelock) before the CVM boots,
+because the CVM obtains its certificate at boot; an entry that becomes effective
+later leaves the certificate's first hours unapproved. Likewise, revoking an entry
+must be accompanied by retiring the CVMs that run it, since their certificates
+stay valid until they expire.
+
+## Approved and trusted
+
+An entry has two separate properties at block `B`:
+
+- **approved**: `eff <= B < rev`, i.e. the publisher had approved it and not yet
+  revoked it;
+- **compromised**: a `compromisedFrom` was recorded when the entry was revoked,
+  and `B >= compromisedFrom`.
+
+An entry is **trusted** at `B` if it is approved and not compromised. Verifiers
+report both properties and decide on trusted: a block in
+`[compromisedFrom, rev)` fails, shown as "approved at the time, later found
+compromised from block X". `compromisedFrom` keeps the approval record honest
+while still letting verifiers reject the period after the fact.
 
 ## Two kinds of clients
 
@@ -66,6 +107,18 @@ given connection-time guarantees without running verification code.
   attributed, but it is not prevented.
 - **The verification code you run**: the SDKs and `pcverify` are open source, and
   their releases are signed.
+- **Your view of the chain.** The SDKs and the website read the registry through
+  JSON-RPC. A single node can return any registry state it likes, so trusting one
+  node means trusting its answer. Verifiers cross-check several independent nodes
+  by default, and you can point them at your own node; a light client would
+  remove this assumption.
+- **The guardian multisig, for availability.** It can revoke entries on its own
+  and so make the service unavailable. It cannot approve anything, and every
+  revocation is public.
+- **0G's control of DNS and certificate issuance policy (CAA).** With it, 0G can
+  obtain a new certificate for the domain. Any such certificate appears in
+  Certificate Transparency and has no evidence bundle, so it is detected after
+  the fact rather than prevented.
 
 ## Known gaps
 

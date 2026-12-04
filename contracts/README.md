@@ -10,7 +10,7 @@ Not implemented yet. Planned toolchain: Foundry.
 | Kind | Digest |
 | --- | --- |
 | `GATEWAY` | compose hash of a gateway CVM (the value in the quote's `mr_config_id`) |
-| `OS_IMAGE` | dstack guest-OS measurement (MRTD and RTMR1–2; RTMR0 records VM shape and is left out) |
+| `OS_IMAGE` | dstack guest-OS measurement (MRTD and RTMR1–2; RTMR0 records VM shape and is left out). Verifiers must check it alongside the compose hash: `mr_config_id` is only meaningful if an approved guest OS enforced it |
 | `PROVIDER_COMPOSE` | exact compose hash of a provider (broker) CVM |
 
 Each record also carries a content URI for the original, a review-report URI, a
@@ -31,9 +31,15 @@ are audited on their own before launch.
   could back-date a revocation to invalidate honest receipts, or back-date a
   publication to legitimise a deployment after the fact.
 - **Compromise is a separate fact.** To record that a deployment was compromised
-  from some block on, a revocation may carry an optional `compromisedFrom`; it
-  never alters `eff` or `rev`.
-- **A record is valid at block B** if and only if `eff <= B < rev`.
+  from some block on, a revocation may carry an optional `compromisedFrom`. It can
+  only be set in the revoking transaction, must satisfy
+  `eff <= compromisedFrom <= rev`, can never change afterwards, and never alters
+  `eff` or `rev`.
+- **Approved and trusted are different.** A record is *approved* at block `B` if
+  and only if `eff <= B < rev`. It is *trusted* at `B` if it is approved and not
+  (`compromisedFrom` is set and `B >= compromisedFrom`). Verifiers report both and
+  decide on trusted; see
+  [the trust model](../docs/trust-model.md#approved-and-trusted).
 
 ## Permissions
 

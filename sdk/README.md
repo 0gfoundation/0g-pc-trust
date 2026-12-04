@@ -3,14 +3,17 @@
 Local verification SDKs: small libraries that make an OpenAI-compatible client
 refuse to talk to anything but an attested 0G Private Computer gateway.
 
-Not implemented yet. Python and Node come first; Go users can build on
-`github.com/0gfoundation/0g-pc-e2ee/protocol` and `pcverify` directly.
+Not implemented yet. Python and Node come first. In Go, the code behind
+`pcverify -gateway` (`client/evidence` in `0g-pc-e2ee`) already verifies evidence
+bundles, but it is not a stable library API yet, and it does not check the
+registry.
 
 ## What an SDK does
 
 1. **Builds the list of attested gateway keys.** It fetches the gateways' TLS
-   public keys (or certificates) and, for each one, verifies the evidence: TDX
-   quote → binding to the key → compose hash → valid registry entry. The list
+   public keys (or certificates) and, for each one, verifies the evidence: the TDX
+   quote, its binding to the key, and that both its OS measurement and its compose
+   hash are trusted registry entries at the current reference block. The list
    itself does not need to be trusted; every entry is checked.
 2. **Checks every connection.** It hooks the HTTP client's connection layer: after
    the TLS handshake, if the server's public key is not in the list, the
@@ -23,8 +26,11 @@ An SDK only verifies. It does not encrypt, modify or route requests.
 
 ## Consistency across languages
 
-Every SDK runs the known-answer test vectors published in `0g-pc-e2ee` in CI, so
-all languages accept and reject exactly the same evidence.
+All SDKs must accept and reject exactly the same evidence. That needs shared
+test vectors, which do not exist yet: `0g-pc-e2ee` first has to specify the
+evidence bundle format in `SPEC.md` and publish end-to-end vectors as JSON (see
+[the root README](../README.md#relationship-to-0g-pc-e2ee)). Every SDK then runs
+those vectors in CI. This is a prerequisite for writing the SDKs.
 
 | Directory | Package |
 | --- | --- |

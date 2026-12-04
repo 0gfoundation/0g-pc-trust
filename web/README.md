@@ -13,7 +13,9 @@ Not implemented yet.
   subscriptions for notifications.
 - **Certificate check**: for a time range, every certificate valid for the domain
   in Certificate Transparency, each traced through its evidence bundle and quote
-  to a registry entry, or flagged when it has none.
+  to a trusted `OS_IMAGE` and `GATEWAY` entry at every reference block it was in
+  service, or flagged when it is not. Approved and compromised status are shown
+  separately.
 - **Certificate transparency view**: the domain's certificates over time and their
   evidence bundles, with known gaps marked.
 
