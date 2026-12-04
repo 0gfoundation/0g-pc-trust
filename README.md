@@ -25,10 +25,10 @@ the pieces that let anyone verify it:
 ## How verification works
 
 ```
-                                                    ┌─▶ OS measurement (MRTD, RTMR1–2) ──▶ registry: OS_IMAGE
+                                                    ┌─▶ OS measurement (MRTD, RTMR1–2) ─────────▶ registry: OS_IMAGE
 TLS certificate ──▶ evidence bundle ──▶ TDX quote ──┤
- served by the       report_data binds              └─▶ compose hash (mr_config_id) ────▶ registry: GATEWAY
- gateway             the certificate
+ served by the       report_data binds              └─▶ mr_config_id + RTMR3 event log
+ gateway             the certificate                      └─▶ compose hash = SHA-256(app-compose.json) ──▶ registry: GATEWAY
 ```
 
 1. The gateway's TLS key is generated inside the CVM, and the certificate is
@@ -38,12 +38,20 @@ TLS certificate ──▶ evidence bundle ──▶ TDX quote ──┤
    in the registry. This step is not optional: `mr_config_id` only means "this
    compose booted" if the guest OS enforces that binding, so a modified OS could
    claim any compose hash.
-3. The quote's compose hash (`mr_config_id`) must be an approved `GATEWAY` entry,
-   i.e. exactly which containers booted.
+3. The compose hash (SHA-256 of the CVM's `app-compose.json`, i.e. exactly which
+   containers booted) must be an approved `GATEWAY` entry. The quote does not
+   always carry it in the clear: older dstack images use a V1 `mr_config_id`
+   (`0x01 ‖ compose_hash`), but dstack 0.6 uses V3
+   (`0x03 ‖ SHA-256("dstack-mr-config-v3:" ‖ 0x00 ‖ document)`). For V3 the
+   verifier replays the RTMR3 event log against the quote, rebuilds the launch
+   document, and accepts the compose hash only if it reproduces `mr_config_id`.
+   The evidence bundle must therefore include the event log.
 4. Both checks are made at a defined reference block (see
    [the trust model](docs/trust-model.md#reference-time)). Entries are
-   append-only; their effective and revoked blocks are written by the contract
-   itself and cannot be back-dated.
+   append-only; the blocks at which they were published, retired or revoked are
+   written by the contract itself and cannot be back-dated. The one retroactive
+   statement, marking an entry compromised from a past block, is a separate
+   public record that never rewrites the approval history.
 5. The gateway, in turn, only forwards requests to providers whose OS image and
    compose hash are both approved entries in the same registry.
 
@@ -76,17 +84,24 @@ The gateway and the reference verifier live in `0g-pc-e2ee`. Today:
   which defines a different `report_data` layout (§4.2) for provider quotes.
 - The code that verifies evidence bundles and compares certificates is
   `client/evidence` (behind `pcverify -gateway`), not the `protocol` module.
-- The existing known-answer tests are Go constants for the response-signature
-  format (SPEC §8). There are no test vectors for certificate binding, and none in
-  a form other languages can run.
+- Recovering the compose hash from a dstack 0.6 (V3) `mr_config_id` needs the RTMR3
+  event log; `client/evidence/mrconfig.go` replays it and rebuilds the launch
+  document. `protocol/attest` extracts the hash only from V1.
+- Parts of the chain already have fixtures: known-answer tests in
+  `protocol/attest` (`reportdata_test.go`, `tdxquote_test.go`) and real quotes as
+  JSON in `protocol/attest/testdata/` and `client/evidence/testdata/{rtmr3,mrconfig}/`
+  (including a dstack 0.6.1 quote). What is missing is an end-to-end
+  certificate-binding vector.
 
 So the SDKs here have prerequisites in `0g-pc-e2ee`:
 
-1. specify the evidence bundle format and the full chain (quote → certificate →
-   OS measurement and compose hash) in `SPEC.md`;
-2. publish end-to-end test vectors as JSON files (evidence bundle, quote,
-   certificate, expected OS measurement and compose hash, expected verdict), so
-   every SDK can run the same vectors in CI and reach the same verdicts.
+1. specify in `SPEC.md` the evidence bundle format and the full chain: quote →
+   certificate binding → OS measurement, and compose hash from `mr_config_id`
+   for V1 and V3, with the RTMR3 event log as part of the bundle;
+2. extend the shared known-answer tests that SPEC §10 already requires for Go, TS
+   and Rust to cover this chain: end-to-end JSON vectors (evidence bundle with
+   event log, expected OS measurement and compose hash, expected verdict), for
+   both V1 and V3 quotes, so every SDK runs the same vectors in CI.
 
 Dependency direction:
 

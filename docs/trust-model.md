@@ -17,15 +17,17 @@ approved deployment:
 
 | Kind | Identified by |
 | --- | --- |
-| Gateway | the gateway CVM's compose hash |
+| Gateway | the gateway CVM's compose hash: SHA-256 of its `app-compose.json` |
 | Guest OS image | the dstack OS measurement (MRTD and RTMR1–2) |
-| Provider deployment | the provider CVM's exact compose hash |
+| Provider deployment | the provider CVM's compose hash, defined the same way |
 
 Each entry links to its original (the app-compose or measurement file) and its
-review report. Entries are append-only: an entry's effective block is the block of
-the transaction that published it (plus a per-kind timelock, currently zero), and
-its revoked block is the block of the transaction that revoked it. Neither can be
-set or changed by anyone, including the publisher.
+review report. Entries are append-only. The blocks that mark an entry's lifecycle
+(published, retired, revoked) are those of the transactions that performed them,
+written by the contract; nobody can set or back-date them, including the
+publisher. The only retroactive statement is marking an entry compromised from a
+past block, which is a separate, one-time, public record (see
+[approved and trusted](#approved-and-trusted)).
 
 ## What the chain of evidence proves
 
@@ -36,17 +38,20 @@ For a period of time and the domain `router-api.0g.ai`:
    certificates listed under [known gaps](#known-gaps); each bundle's TDX quote
    shows the certificate was obtained inside a CVM;
 2. that CVM booted a registry-approved OS image (MRTD, RTMR1–2) and a deployment
-   whose compose hash is a registry-approved `GATEWAY` entry, both trusted at
-   every reference block in which the certificate was in service (see
-   [reference time](#reference-time)). The OS check is what makes the compose
-   check meaningful: `mr_config_id` only reflects the compose that actually booted
-   if the guest OS enforces that binding;
+   whose compose hash is a registry-approved `GATEWAY` entry, both trusted for
+   that certificate at every reference block in which it was in service (see
+   [reference time](#reference-time)). The compose hash is recovered from the
+   quote's `mr_config_id`: directly for the V1 layout, and for dstack 0.6's V3
+   layout by replaying the RTMR3 event log and rebuilding the launch document.
+   The OS check is what makes this meaningful: `mr_config_id` only reflects the
+   compose that actually booted if the guest OS enforces that binding;
 3. that deployment's gateway forwards requests only to providers whose OS image
    and compose hash are trusted registry entries, and refuses to serve encrypted
    requests when its view of the registry is stale.
 
 Point 3 is a property of the published gateway code, not something proven per
-request.
+request, and it relies on the gateway's own view of the chain (see
+[what you still trust](#what-you-still-trust)).
 
 ## Reference time
 
@@ -57,33 +62,44 @@ Registry state changes over time, so every check is made at a reference block.
 - **Certificate checks over a period.** A certificate is in service from the later
   of its `notBefore` and the start of the period, to the earlier of its `notAfter`
   and the end of the period. The OS image and compose entries its quote names must
-  be trusted at every block in that interval. Sub-intervals where they are not
-  (not yet effective, revoked, or compromised) are reported as such, and fail.
+  be trusted for it at every block in that interval. Sub-intervals where they are
+  not are reported with the reason, and fail.
 - **Connection-time checks by an SDK.** The reference block is the latest
   finalized block in the SDK's view of the chain, and the SDK refuses to connect
   if that view is too old.
 
-This imposes a deployment order: **publish first, then deploy.** The OS image and
-gateway entries must be effective (including any timelock) before the CVM boots,
-because the CVM obtains its certificate at boot; an entry that becomes effective
-later leaves the certificate's first hours unapproved. Likewise, revoking an entry
-must be accompanied by retiring the CVMs that run it, since their certificates
-stay valid until they expire.
+This imposes an order on operations:
+
+- **Publish first, then deploy.** The OS image and gateway entries must be
+  effective (including any timelock) before the CVM boots, because the CVM
+  obtains its certificate at boot. A certificate issued before its entries were
+  effective fails.
+- **Upgrade by retiring, not revoking.** Publish the new version, deploy it, then
+  retire the old one. A retired entry stays trusted for certificates issued before
+  it was retired, until they expire, so a routine upgrade does not make the old
+  certificates' remaining validity (up to about 90 days) look like an incident.
+- **Revoke for security.** A revoked entry stops being trusted at the revoking
+  block, for every certificate. Revocation should be accompanied by shutting down
+  the CVMs that run it.
 
 ## Approved and trusted
 
-An entry has two separate properties at block `B`:
+At block `B` an entry has separate properties, which verifiers report separately:
 
-- **approved**: `eff <= B < rev`, i.e. the publisher had approved it and not yet
-  revoked it;
-- **compromised**: a `compromisedFrom` was recorded when the entry was revoked,
-  and `B >= compromisedFrom`.
+- **approved**: it was effective at `B` and not yet retired or revoked;
+- **retired** or **revoked**: and from which block;
+- **compromised**: `markCompromised` recorded a `compromisedFrom` and
+  `B >= compromisedFrom`.
 
-An entry is **trusted** at `B` if it is approved and not compromised. Verifiers
-report both properties and decide on trusted: a block in
-`[compromisedFrom, rev)` fails, shown as "approved at the time, later found
-compromised from block X". `compromisedFrom` keeps the approval record honest
-while still letting verifiers reject the period after the fact.
+An entry is **trusted for a certificate** at `B` when the certificate was issued
+while the entry was approved, `B` is before any revocation, and `B` is before any
+`compromisedFrom`. Verifiers decide on trusted.
+
+`markCompromised` can be recorded once per entry, at any time, including long
+after the entry was retired or revoked, with
+`eff <= compromisedFrom <= end of approval`. Blocks from `compromisedFrom` on
+fail, shown as "approved at the time, later found compromised from block X". The
+approval history itself is never rewritten.
 
 ## Two kinds of clients
 
@@ -107,14 +123,23 @@ given connection-time guarantees without running verification code.
   attributed, but it is not prevented.
 - **The verification code you run**: the SDKs and `pcverify` are open source, and
   their releases are signed.
-- **Your view of the chain.** The SDKs and the website read the registry through
-  JSON-RPC. A single node can return any registry state it likes, so trusting one
-  node means trusting its answer. Verifiers cross-check several independent nodes
-  by default, and you can point them at your own node; a light client would
-  remove this assumption.
-- **The guardian multisig, for availability.** It can revoke entries on its own
-  and so make the service unavailable. It cannot approve anything, and every
-  revocation is public.
+- **The chain views, on both sides.** Everything that reads the registry does so
+  through JSON-RPC, and a node can return a fresh-looking but false state; a
+  staleness check does not catch that.
+  - *Your side*: the SDKs and the website. Trusting one node means trusting its
+    answer. Verifiers cross-check several independent nodes by default, and you
+    can point them at your own node.
+  - *The gateway's side*: the gateway reads the registry from inside its TEE to
+    decide which providers to use (point 3 above). Its host or its RPC nodes could
+    feed it a forged state that admits an unapproved provider. The first
+    mitigation is cross-checking several independent nodes operated by different
+    parties; the target is a light client inside the TEE that verifies finalized
+    headers and state proofs.
+- **The guardian and publishing multisigs, for revocation.** Either can revoke an
+  entry, which can make the service unavailable. Either can also mark an entry
+  compromised from a past block, which retroactively turns that period of history
+  untrusted. Neither can approve anything through these actions, and every one of
+  them is public and permanent.
 - **0G's control of DNS and certificate issuance policy (CAA).** With it, 0G can
   obtain a new certificate for the domain. Any such certificate appears in
   Certificate Transparency and has no evidence bundle, so it is detected after

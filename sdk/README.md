@@ -13,8 +13,11 @@ registry.
 1. **Builds the list of attested gateway keys.** It fetches the gateways' TLS
    public keys (or certificates) and, for each one, verifies the evidence: the TDX
    quote, its binding to the key, and that both its OS measurement and its compose
-   hash are trusted registry entries at the current reference block. The list
-   itself does not need to be trusted; every entry is checked.
+   hash are trusted registry entries at the current reference block. The compose
+   hash comes from `mr_config_id`, directly for V1 and, for dstack 0.6 (V3), by
+   replaying the RTMR3 event log, so the SDK needs the event log from the
+   evidence bundle. The list itself does not need to be trusted; every entry is
+   checked.
 2. **Checks every connection.** It hooks the HTTP client's connection layer: after
    the TLS handshake, if the server's public key is not in the list, the
    connection is closed and the request is never sent. Connections are pooled, so
