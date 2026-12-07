@@ -1,21 +1,25 @@
-# Workflow for the records repository (0g-pc-records), at
-# .github/workflows/archive.yml. It runs there, not here, so that it can commit to
-# that repository with its own GITHUB_TOKEN and needs no other credential.
+# Example: the workflow as deployed in github.com/0gfoundation/0g-pc-records
+# (.github/workflows/archive.yml). Copy it to run an independent archive of your
+# own: change MONITOR_REF to the commit you reviewed and ARCHIVE_SINCE to the day
+# your archive begins.
 #
-# Every 15 minutes it fetches the evidence bundle from the gateway domain and from
-# every blue/green side, archives any new one under evidence/, then checks
-# Certificate Transparency against the archive. A red run is the alert.
+# Archives gateway evidence bundles and checks Certificate Transparency against
+# the archive. A red run is the alert.
 #
-# Before enabling: set MONITOR_REF to a reviewed 0g-pc-trust commit, and
-# ARCHIVE_SINCE to the date of the first successful run (certificates issued
-# before it cannot have a bundle). Optionally add a CERTSPOTTER_API_TOKEN secret
-# to lift the unauthenticated rate limit.
+# Every 15 minutes, and on demand (the deploy scripts trigger it after a side
+# comes up), it fetches the evidence bundle from the gateway domain and from every
+# blue/green side, commits any new one to the `evidence` branch, then lists every
+# certificate CT knows for the domain and fails on any it cannot explain.
+#
+# Bundles go to the `evidence` branch, not main: main takes changes only through
+# pull requests, and the bot writes without review. Nothing it writes needs
+# trusting: every stored bundle is re-verified from its bytes on every run.
 name: archive
 
 on:
   schedule:
     - cron: "*/15 * * * *"
-  workflow_dispatch: # also triggered after each gateway deploy
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -25,10 +29,14 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  MONITOR_REF: "<0g-pc-trust commit SHA>"
+  # pctrust-monitor from github.com/0gfoundation/0g-pc-trust, pinned to a reviewed
+  # commit. Change it only in a pull request.
+  MONITOR_REF: 600c997bced634e76bcfedd1062d96d2c66e4b26
   DOMAIN: router-api.0g.ai
   DSTACK_ZONE: integratenetwork.work
-  ARCHIVE_SINCE: "YYYY-MM-DD"
+  # The day archiving began. A certificate issued before it cannot have a bundle.
+  ARCHIVE_SINCE: "2026-12-07"
+  EVIDENCE_BRANCH: evidence
 
 jobs:
   archive:
@@ -44,25 +52,33 @@ jobs:
       - name: Install pctrust-monitor
         run: go install "github.com/0gfoundation/0g-pc-trust/monitor/cmd/pctrust-monitor@${MONITOR_REF}"
 
+      - name: Check out the evidence branch
+        run: |
+          if git ls-remote --exit-code --heads origin "$EVIDENCE_BRANCH" >/dev/null; then
+            git fetch --depth=1 origin "$EVIDENCE_BRANCH"
+            git worktree add -B "$EVIDENCE_BRANCH" store FETCH_HEAD
+          else
+            git worktree add --orphan -b "$EVIDENCE_BRANCH" store
+          fi
+
       - name: Archive evidence bundles
-        id: archive
-        run: pctrust-monitor archive -domain "$DOMAIN" -out . -dstack-zone "$DSTACK_ZONE"
+        run: pctrust-monitor archive -domain "$DOMAIN" -out store -dstack-zone "$DSTACK_ZONE"
 
       - name: Commit new bundles
         if: always()
         run: |
-          [ -d evidence ] || exit 0
-          git add evidence
-          if git diff --cached --quiet; then exit 0; fi
-          git -c user.name="pc-records-bot" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -m "evidence: archive new bundles"
-          git push
+          [ -d store/evidence ] || exit 0
+          git -C store add evidence
+          if git -C store diff --cached --quiet; then exit 0; fi
+          git -C store -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "evidence: archive new bundles"
+          git -C store push origin "HEAD:refs/heads/$EVIDENCE_BRANCH"
 
       - name: Check Certificate Transparency
         if: always()
         env:
           CERTSPOTTER_API_TOKEN: ${{ secrets.CERTSPOTTER_API_TOKEN }}
         run: |
-          known=""
-          [ -f ct/known.json ] && known="-known ct/known.json"
-          pctrust-monitor ctcheck -domain "$DOMAIN" -archive . $known -since "$ARCHIVE_SINCE"
+          pctrust-monitor ctcheck -domain "$DOMAIN" -archive store \
+            -known ct/known.json -since "$ARCHIVE_SINCE"

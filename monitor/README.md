@@ -10,7 +10,8 @@ Open source, so that anyone can run an independent copy.
 - **`ctcheck`** lists every certificate Certificate Transparency knows for the
   gateway domain and checks each one against the archive.
 
-Both run every 15 minutes from a workflow in the records repository
+Both run every 15 minutes from a workflow in the records repository, which
+commits bundles to its `evidence` branch
 ([`examples/records-archive.yml`](examples/records-archive.yml)). A red run is the
 alert.
 
@@ -52,10 +53,10 @@ An unreachable endpoint is only a warning: a standby can be down.
 ### Layout in the records repository
 
 ```
-evidence/<platform>/<domain>/<cert_sha256>/
+evidence/<platform>/<domain>/<cert_sha256>/     (on the evidence branch)
     bundle/            every bundle file, byte for byte as served
     meta.json          first seen, source URL, and a summary of the bundle
-ct/known.json          certificates explained by hand (see below)
+ct/known.json          certificates explained by hand (see below), on main
 ```
 
 `<cert_sha256>` is the SHA-256 of the leaf certificate in DER form, the value
