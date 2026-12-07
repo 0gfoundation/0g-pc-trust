@@ -26,6 +26,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -213,9 +214,14 @@ const collateralWindow = 7 * 24 * time.Hour
 // retry, and one obtained late only holds the record to a later time.
 //
 // Timestamps come last, after every record's collateral, so that a signer that
-// hangs cannot spend the run's deadline before collateral is captured; and the
-// first failure stops signing for the run, since the next record would most likely
-// fail the same way and only spend more of it.
+// hangs cannot spend the run's deadline before collateral is captured. They go
+// newest first: records written this run, then young ones, then the rest, which on
+// the first run with a signer is every record on file and may take several runs.
+// The first signing failure stops signing for the run, since the next record would
+// most likely fail the same way; it is held to the window above, and the records
+// it kept from being tried only warn. A record the run's deadline kept from being
+// timestamped only warns too, and is taken up by the next run, unless it was
+// written this run.
 func completeRecords(ctx context.Context, root, domain string, composes map[[sha256.Size]byte][]byte,
 	written map[string]bool, fetcher *collateral.Fetcher, signer stamp.Signer, now time.Time) int {
 	entries, err := archive.Load(root, "dstack", domain)
@@ -234,8 +240,8 @@ func completeRecords(ctx context.Context, root, domain string, composes map[[sha
 	}
 	captures := map[string]*collateral.Capture{} // one capture per platform per run
 	type stampJob struct {
-		dir, quote string
-		young      bool
+		dir, quote   string
+		isNew, young bool
 	}
 	var unstamped []stampJob
 	for _, e := range entries {
@@ -253,7 +259,7 @@ func completeRecords(ctx context.Context, root, domain string, composes map[[sha
 		// A timestamp needs only the file, so it does not wait on the quote being
 		// readable; it is obtained after the loop.
 		if signer != nil && !archive.HasTimestamp(e.Dir) {
-			unstamped = append(unstamped, stampJob{e.Dir, quotePath, young})
+			unstamped = append(unstamped, stampJob{e.Dir, quotePath, isNew, young})
 		}
 		qj, err := tdx.ParseQuoteJSON(qb)
 		if err != nil {
@@ -290,14 +296,30 @@ func completeRecords(ctx context.Context, root, domain string, composes map[[sha
 			}
 		}
 	}
+	rank := func(j stampJob) int {
+		switch {
+		case j.isNew:
+			return 0
+		case j.young:
+			return 1
+		}
+		return 2
+	}
+	sort.SliceStable(unstamped, func(a, b int) bool { return rank(unstamped[a]) < rank(unstamped[b]) })
 	var signErr error
 	for _, j := range unstamped {
+		if ctx.Err() != nil {
+			report(j.isNew, j.dir, "timestamp: not reached before the run's deadline; the next run takes it up")
+			continue
+		}
 		if signErr != nil {
-			report(j.young, j.dir, "timestamp: not attempted, an earlier one failed this run: %v", signErr)
+			report(false, j.dir, "timestamp: not attempted after an earlier failure this run: %v", signErr)
 			continue
 		}
 		b, err := stamp.Obtain(ctx, signer, j.quote)
-		if err != nil {
+		if err != nil && ctx.Err() != nil {
+			report(j.isNew, j.dir, "timestamp: %v; the next run takes it up", err)
+		} else if err != nil {
 			signErr = err
 			report(j.young, j.dir, "timestamp: %v", err)
 		} else if name, err := archive.AddTimestamp(j.dir, b, now); err != nil {
