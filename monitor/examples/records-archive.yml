@@ -1,0 +1,68 @@
+# Workflow for the records repository (0g-pc-records), at
+# .github/workflows/archive.yml. It runs there, not here, so that it can commit to
+# that repository with its own GITHUB_TOKEN and needs no other credential.
+#
+# Every 15 minutes it fetches the evidence bundle from the gateway domain and from
+# every blue/green side, archives any new one under evidence/, then checks
+# Certificate Transparency against the archive. A red run is the alert.
+#
+# Before enabling: set MONITOR_REF to a reviewed 0g-pc-trust commit, and
+# ARCHIVE_SINCE to the date of the first successful run (certificates issued
+# before it cannot have a bundle). Optionally add a CERTSPOTTER_API_TOKEN secret
+# to lift the unauthenticated rate limit.
+name: archive
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch: # also triggered after each gateway deploy
+
+permissions:
+  contents: write
+
+concurrency:
+  group: archive
+  cancel-in-progress: false
+
+env:
+  MONITOR_REF: "<0g-pc-trust commit SHA>"
+  DOMAIN: router-api.0g.ai
+  DSTACK_ZONE: integratenetwork.work
+  ARCHIVE_SINCE: "YYYY-MM-DD"
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+
+      - name: Install pctrust-monitor
+        run: go install "github.com/0gfoundation/0g-pc-trust/monitor/cmd/pctrust-monitor@${MONITOR_REF}"
+
+      - name: Archive evidence bundles
+        id: archive
+        run: pctrust-monitor archive -domain "$DOMAIN" -out . -dstack-zone "$DSTACK_ZONE"
+
+      - name: Commit new bundles
+        if: always()
+        run: |
+          [ -d evidence ] || exit 0
+          git add evidence
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name="pc-records-bot" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "evidence: archive new bundles"
+          git push
+
+      - name: Check Certificate Transparency
+        if: always()
+        env:
+          CERTSPOTTER_API_TOKEN: ${{ secrets.CERTSPOTTER_API_TOKEN }}
+        run: |
+          known=""
+          [ -f ct/known.json ] && known="-known ct/known.json"
+          pctrust-monitor ctcheck -domain "$DOMAIN" -archive . $known -since "$ARCHIVE_SINCE"

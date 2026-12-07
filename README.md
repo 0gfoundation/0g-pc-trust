@@ -19,8 +19,9 @@ the pieces that let anyone verify it:
 - **monitors** that watch Certificate Transparency and the public endpoint, which
   anyone can run independently.
 
-> **Status:** scaffold. The layout and the design are settled; none of the
-> components below is implemented yet.
+> **Status:** early. The layout and the design are settled. Implemented so far:
+> evidence-bundle archiving and the Certificate Transparency check in
+> [`monitor/`](monitor/). Everything else is not implemented yet.
 
 ## How verification works
 

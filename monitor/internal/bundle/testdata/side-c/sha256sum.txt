@@ -1,0 +1,2 @@
+2aeb0636d55ba699aac647200b259c2b141ca8377d5ebf53d4c33e67ad9ff764  acme-account.json
+d88f0be973293392121aff0b1b87841d78b9b2d4fbd08199281295f1d8c86f1d  cert-router-api.0g.ai.pem

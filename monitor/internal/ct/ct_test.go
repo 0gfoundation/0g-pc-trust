@@ -1,0 +1,113 @@
+package ct
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+const domain = "router-api.0g.ai"
+
+func day(s string) time.Time {
+	t, err := time.Parse("2006-01-02", s)
+	if err != nil {
+		panic(err)
+	}
+	return t
+}
+
+func TestClassify(t *testing.T) {
+	since := day("2026-12-07")
+	iss := []Issuance{
+		{CertSHA256: "c-archived", PubkeySHA256: "k1", DNSNames: []string{domain}, NotBefore: day("2026-12-08")},
+		{CertSHA256: "c-renewed", PubkeySHA256: "k-archived", DNSNames: []string{domain}, NotBefore: day("2026-12-09")},
+		{CertSHA256: "c-failover", PubkeySHA256: "k3", DNSNames: []string{domain}, NotBefore: day("2026-12-10")},
+		{CertSHA256: "c-wild", PubkeySHA256: "k4", DNSNames: []string{"*.0g.ai", "0g.ai"}, NotBefore: day("2026-12-11")},
+		{CertSHA256: "c-old", PubkeySHA256: "k5", DNSNames: []string{domain}, NotBefore: day("2026-11-01")},
+		{CertSHA256: "c-rogue", PubkeySHA256: "k6", DNSNames: []string{domain}, NotBefore: day("2026-12-12")},
+	}
+	idx := Index{Certs: map[string]bool{"c-archived": true}, SPKIs: map[string]bool{"k-archived": true}}
+	known := []KnownCert{{CertSHA256: "C-FAILOVER", Label: "failover (non-TEE)"}}
+	want := map[string]Status{
+		"c-archived": Archived, "c-renewed": Archived, "c-failover": Known,
+		"c-wild": WildcardGap, "c-old": PreArchive, "c-rogue": Unexplained,
+	}
+	rs := Classify(domain, iss, idx, known, since)
+	for _, r := range rs {
+		if r.Status != want[r.CertSHA256] {
+			t.Errorf("%s: %s, want %s", r.CertSHA256, r.Status, want[r.CertSHA256])
+		}
+	}
+	if f := Failing(rs); len(f) != 1 || f[0].CertSHA256 != "c-rogue" {
+		t.Fatalf("failing = %+v", f)
+	}
+	if !rs[0].NotBefore.Equal(day("2026-12-12")) {
+		t.Fatal("results not newest first")
+	}
+}
+
+func TestLoadKnown(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "good.json")
+	os.WriteFile(good, []byte(`{"certs":[{"cert_sha256":"ab","label":"x","note":"y"}]}`), 0o644)
+	if k, err := LoadKnown(good); err != nil || len(k) != 1 {
+		t.Fatalf("%v %v", k, err)
+	}
+	for _, body := range []string{
+		`{"certs":[{"label":"no key"}]}`,
+		`{"certs":[{"cert_sha256":"a","spki_sha256":"b","label":"both"}]}`,
+		`{"certs":[{"cert_sha256":"a"}]}`,
+	} {
+		p := filepath.Join(dir, "bad.json")
+		os.WriteFile(p, []byte(body), 0o644)
+		if _, err := LoadKnown(p); err == nil {
+			t.Errorf("accepted %s", body)
+		}
+	}
+	if k, err := LoadKnown(""); err != nil || k != nil {
+		t.Fatal("empty path should mean no entries")
+	}
+}
+
+func TestIssuancesPaginates(t *testing.T) {
+	pages := map[string][]Issuance{
+		"":  {{ID: "1"}, {ID: "2"}},
+		"2": {{ID: "3"}},
+		"3": {},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("domain") != domain || q.Get("match_wildcards") != "true" || q.Get("include_subdomains") != "false" {
+			http.Error(w, "bad query", http.StatusBadRequest)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer tok" {
+			http.Error(w, "no token", http.StatusUnauthorized)
+			return
+		}
+		json.NewEncoder(w).Encode(pages[q.Get("after")])
+	}))
+	defer srv.Close()
+	c := &Client{HTTP: srv.Client(), Endpoint: srv.URL, Token: "tok"}
+	got, err := c.Issuances(context.Background(), domain)
+	if err != nil || len(got) != 3 {
+		t.Fatalf("got %d, %v", len(got), err)
+	}
+}
+
+func TestIssuancesReportsRateLimit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	c := &Client{HTTP: srv.Client(), Endpoint: srv.URL}
+	if _, err := c.Issuances(context.Background(), domain); err == nil {
+		t.Fatal("no error on 429")
+	}
+}
