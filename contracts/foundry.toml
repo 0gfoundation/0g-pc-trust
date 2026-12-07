@@ -1,0 +1,23 @@
+[profile.default]
+src = "src"
+test = "test"
+script = "script"
+out = "out"
+libs = ["lib"]
+solc_version = "0.8.30"
+# 0G mainnet and Galileo testnet both execute Cancun opcodes (PUSH0, TSTORE,
+# MCOPY), checked with eth_call against each RPC. Pinned so a solc upgrade
+# cannot move the target to an EVM version the chain does not run.
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 200
+bytecode_hash = "none"
+cbor_metadata = false
+
+[fuzz]
+runs = 1000
+
+[invariant]
+runs = 256
+depth = 128
+fail_on_revert = false
