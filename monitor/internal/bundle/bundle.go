@@ -118,15 +118,23 @@ type Summary struct {
 	CertSHA256     string    `json:"cert_sha256"` // SHA-256 of the leaf certificate (DER)
 	SPKISHA256     string    `json:"spki_sha256"` // SHA-256 of the leaf's SubjectPublicKeyInfo (DER)
 	ManifestSHA256 string    `json:"manifest_sha256"`
+	QuoteSHA256    string    `json:"quote_sha256"` // SHA-256 of quote.json as served; names the bundle
 	DNSNames       []string  `json:"dns_names"`
 	Issuer         string    `json:"issuer"`
 	NotBefore      time.Time `json:"not_before"`
 	NotAfter       time.Time `json:"not_after"`
 }
 
-// Verify checks a bundle's integrity and its binding to the quote, and that the
-// leaf certificate is valid for domain. files maps bundle file names to their
+// Verify checks a bundle's internal consistency: every file the manifest names
+// matches its digest, the quote's report_data field holds the manifest digest,
+// and the leaf certificate names domain. files maps bundle file names to their
 // bytes; files the manifest does not name are ignored, except the quote.
+//
+// It does NOT check the quote's signature or measurements, or the certificate's
+// chain. Anyone can build a bundle that passes, for any certificate: a quote is
+// only bytes until its DCAP signature and its measurements are verified (by
+// pcverify cert). Passing Verify proves nothing about where a certificate came
+// from.
 func Verify(domain string, files map[string][]byte) (*Summary, error) {
 	manifest, ok := files[ManifestName]
 	if !ok {
@@ -152,7 +160,8 @@ func Verify(domain string, files map[string][]byte) (*Summary, error) {
 		return nil, fmt.Errorf("%s does not name %s", ManifestName, certName)
 	}
 
-	rd, err := QuoteReportData(files[QuoteName])
+	quote := files[QuoteName]
+	rd, err := QuoteReportData(quote)
 	if err != nil {
 		return nil, err
 	}
@@ -173,12 +182,14 @@ func Verify(domain string, files map[string][]byte) (*Summary, error) {
 	}
 	certSum := sha256.Sum256(leaf.Raw)
 	spkiSum := sha256.Sum256(leaf.RawSubjectPublicKeyInfo)
+	quoteSum := sha256.Sum256(quote)
 	return &Summary{
 		Platform:       "dstack",
 		Domain:         domain,
 		CertSHA256:     hex.EncodeToString(certSum[:]),
 		SPKISHA256:     hex.EncodeToString(spkiSum[:]),
 		ManifestSHA256: hex.EncodeToString(want[:]),
+		QuoteSHA256:    hex.EncodeToString(quoteSum[:]),
 		DNSNames:       leaf.DNSNames,
 		Issuer:         leaf.Issuer.String(),
 		NotBefore:      leaf.NotBefore.UTC(),

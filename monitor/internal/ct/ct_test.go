@@ -22,32 +22,45 @@ func day(s string) time.Time {
 }
 
 func TestClassify(t *testing.T) {
-	since := day("2026-12-07")
 	iss := []Issuance{
 		{CertSHA256: "c-archived", PubkeySHA256: "k1", DNSNames: []string{domain}, NotBefore: day("2026-12-08")},
+		{CertSHA256: "c-twice", PubkeySHA256: "k2", DNSNames: []string{domain}, NotBefore: day("2026-12-08")},
 		{CertSHA256: "c-renewed", PubkeySHA256: "k-archived", DNSNames: []string{domain}, NotBefore: day("2026-12-09")},
 		{CertSHA256: "c-failover", PubkeySHA256: "k3", DNSNames: []string{domain}, NotBefore: day("2026-12-10")},
 		{CertSHA256: "c-wild", PubkeySHA256: "k4", DNSNames: []string{"*.0g.ai", "0g.ai"}, NotBefore: day("2026-12-11")},
-		{CertSHA256: "c-old", PubkeySHA256: "k5", DNSNames: []string{domain}, NotBefore: day("2026-11-01")},
+		// A back-dated certificate is not excused by its date.
+		{CertSHA256: "c-backdated", PubkeySHA256: "k5", DNSNames: []string{domain}, NotBefore: day("2020-01-01")},
 		{CertSHA256: "c-rogue", PubkeySHA256: "k6", DNSNames: []string{domain}, NotBefore: day("2026-12-12")},
 	}
-	idx := Index{Certs: map[string]bool{"c-archived": true}, SPKIs: map[string]bool{"k-archived": true}}
+	idx := Index{Certs: map[string]int{"c-archived": 1, "c-twice": 2}, SPKIs: map[string]bool{"k-archived": true}}
 	known := []KnownCert{{CertSHA256: "C-FAILOVER", Label: "failover (non-TEE)"}}
 	want := map[string]Status{
-		"c-archived": Archived, "c-renewed": Archived, "c-failover": Known,
-		"c-wild": WildcardGap, "c-old": PreArchive, "c-rogue": Unexplained,
+		"c-archived": BundleUnverified, "c-twice": BundleUnverified, "c-renewed": BundleUnverified,
+		"c-failover": Known, "c-wild": WildcardGap, "c-backdated": Unexplained, "c-rogue": Unexplained,
 	}
-	rs := Classify(domain, iss, idx, known, since)
+	rs := Classify(domain, iss, idx, known)
 	for _, r := range rs {
 		if r.Status != want[r.CertSHA256] {
 			t.Errorf("%s: %s, want %s", r.CertSHA256, r.Status, want[r.CertSHA256])
 		}
+		if r.CertSHA256 == "c-twice" && r.Reason != "2 different bundles" {
+			t.Errorf("c-twice reason %q", r.Reason)
+		}
 	}
-	if f := Failing(rs); len(f) != 1 || f[0].CertSHA256 != "c-rogue" {
+	if f := Failing(rs); len(f) != 2 {
 		t.Fatalf("failing = %+v", f)
 	}
 	if !rs[0].NotBefore.Equal(day("2026-12-12")) {
 		t.Fatal("results not newest first")
+	}
+
+	// Freezing a baseline turns exactly the failing certificates into known ones.
+	base := Baseline(rs, "2026-12-07")
+	if len(base) != 2 {
+		t.Fatalf("baseline = %+v", base)
+	}
+	if f := Failing(Classify(domain, iss, idx, append(known, base...))); len(f) != 0 {
+		t.Fatalf("still failing after baseline: %+v", f)
 	}
 }
 

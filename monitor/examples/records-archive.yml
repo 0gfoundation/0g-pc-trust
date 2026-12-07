@@ -1,7 +1,7 @@
 # Example: the workflow as deployed in github.com/0gfoundation/0g-pc-records
 # (.github/workflows/archive.yml). Copy it to run an independent archive of your
-# own: change MONITOR_REF to the commit you reviewed and ARCHIVE_SINCE to the day
-# your archive begins.
+# own: change MONITOR_REF to the commit you reviewed, and before the first
+# scheduled run freeze your baseline with `ctcheck -write-baseline`.
 #
 # Archives gateway evidence bundles and checks Certificate Transparency against
 # the archive. A red run is the alert.
@@ -12,8 +12,12 @@
 # certificate CT knows for the domain and fails on any it cannot explain.
 #
 # Bundles go to the `evidence` branch, not main: main takes changes only through
-# pull requests, and the bot writes without review. Nothing it writes needs
-# trusting: every stored bundle is re-verified from its bytes on every run.
+# pull requests, and the bot writes without review.
+#
+# Quotes are not verified yet. A bundle on file is not evidence that a
+# certificate came from a CVM, and anyone who can write to the evidence branch,
+# or steer what the archiver fetches, can file one. A green run means every
+# certificate is accounted for, nothing more. See the README.
 name: archive
 
 on:
@@ -31,11 +35,9 @@ concurrency:
 env:
   # pctrust-monitor from github.com/0gfoundation/0g-pc-trust, pinned to a reviewed
   # commit. Change it only in a pull request.
-  MONITOR_REF: 600c997bced634e76bcfedd1062d96d2c66e4b26
+  MONITOR_REF: "<reviewed 0g-pc-trust commit SHA>"
   DOMAIN: router-api.0g.ai
   DSTACK_ZONE: integratenetwork.work
-  # The day archiving began. A certificate issued before it cannot have a bundle.
-  ARCHIVE_SINCE: "2026-12-07"
   EVIDENCE_BRANCH: evidence
 
 jobs:
@@ -80,5 +82,4 @@ jobs:
         env:
           CERTSPOTTER_API_TOKEN: ${{ secrets.CERTSPOTTER_API_TOKEN }}
         run: |
-          pctrust-monitor ctcheck -domain "$DOMAIN" -archive store \
-            -known ct/known.json -since "$ARCHIVE_SINCE"
+          pctrust-monitor ctcheck -domain "$DOMAIN" -archive store -known ct/known.json

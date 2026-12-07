@@ -2,9 +2,15 @@
 // ones that pass bundle.Verify in an append-only, content-addressed directory
 // tree (normally a checkout of 0g-pc-records):
 //
-//	evidence/<platform>/<domain>/<cert_sha256>/
+//	evidence/<platform>/<domain>/<cert_sha256>/<quote_sha256>/
 //	    bundle/<file>   every bundle file, byte for byte as served
 //	    meta.json       when and where it was first seen, and the bundle summary
+//
+// A certificate can have several bundles. Its certificate is public, so anyone
+// can build a bundle for it that passes bundle.Verify; keying by certificate
+// alone would let the first one written shut out the genuine one. Keying by the
+// quote keeps every distinct bundle, and Store reports how many the certificate
+// already had, so a second one can be raised.
 //
 // A directory is written once and never changed. meta.json is a convenience for
 // readers; verifiers recompute everything from bundle/.
@@ -138,50 +144,60 @@ type Meta struct {
 
 // Dir is where the bundle for s is stored under root.
 func Dir(root string, s *bundle.Summary) string {
-	return filepath.Join(root, "evidence", s.Platform, s.Domain, s.CertSHA256)
+	return filepath.Join(root, "evidence", s.Platform, s.Domain, s.CertSHA256, s.QuoteSHA256)
 }
 
-// Store writes a verified bundle under root unless it is already there. It
-// reports whether it wrote anything. The bundle is written to a temporary
+// Store writes a bundle that passed bundle.Verify under root unless it is
+// already there. It reports whether it wrote anything, and how many other
+// bundles the same certificate already had. The bundle is written to a temporary
 // directory first and renamed into place, so a crash never leaves a partial one.
-func Store(root string, files map[string][]byte, s *bundle.Summary, source string, now time.Time) (bool, error) {
+func Store(root string, files map[string][]byte, s *bundle.Summary, source string, now time.Time) (wrote bool, others int, err error) {
 	dir := Dir(root, s)
 	if _, err := os.Stat(dir); err == nil {
-		return false, nil
+		return false, 0, nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return false, err
+		return false, 0, err
 	}
 	parent := filepath.Dir(dir)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
-		return false, err
+		return false, 0, err
+	}
+	siblings, err := os.ReadDir(parent)
+	if err != nil {
+		return false, 0, err
+	}
+	for _, d := range siblings {
+		if d.IsDir() && !strings.HasPrefix(d.Name(), ".") {
+			others++
+		}
 	}
 	tmp, err := os.MkdirTemp(parent, ".incoming-")
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	defer os.RemoveAll(tmp)
 	if err := os.Mkdir(filepath.Join(tmp, "bundle"), 0o755); err != nil {
-		return false, err
+		return false, 0, err
 	}
 	for name, b := range files {
 		if err := bundle.CheckBasename(name); err != nil {
-			return false, err
+			return false, 0, err
 		}
 		if err := os.WriteFile(filepath.Join(tmp, "bundle", name), b, 0o644); err != nil {
-			return false, err
+			return false, 0, err
 		}
 	}
 	meta, err := json.MarshalIndent(Meta{FirstSeen: now.UTC(), Source: source, Summary: s}, "", "  ")
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	if err := os.WriteFile(filepath.Join(tmp, "meta.json"), append(meta, '\n'), 0o644); err != nil {
-		return false, err
+		return false, 0, err
 	}
 	if err := os.Rename(tmp, dir); err != nil {
-		return false, err
+		return false, 0, err
 	}
-	return true, nil
+	return true, others, nil
 }
 
 // Entry is one stored bundle, re-verified from its bytes.
@@ -190,12 +206,13 @@ type Entry struct {
 	Summary *bundle.Summary
 }
 
-// Load re-verifies every bundle stored under root for the given platform and
-// domain. A stored bundle that no longer verifies, or whose directory name is
-// not its certificate digest, is an error: the archive has been tampered with.
+// Load re-checks every bundle stored under root for the given platform and
+// domain with bundle.Verify. A stored bundle that no longer passes, or whose
+// directory names are not its certificate and quote digests, is an error: the
+// archive has been changed after it was written.
 func Load(root, platform, domain string) ([]Entry, error) {
 	base := filepath.Join(root, "evidence", platform, domain)
-	dirs, err := os.ReadDir(base)
+	certDirs, err := subdirs(base)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -203,23 +220,40 @@ func Load(root, platform, domain string) ([]Entry, error) {
 		return nil, err
 	}
 	var out []Entry
-	for _, d := range dirs {
-		if !d.IsDir() || strings.HasPrefix(d.Name(), ".") {
-			continue
-		}
-		dir := filepath.Join(base, d.Name())
-		files, err := readFiles(filepath.Join(dir, "bundle"))
+	for _, cert := range certDirs {
+		quoteDirs, err := subdirs(filepath.Join(base, cert))
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", dir, err)
+			return nil, err
 		}
-		s, err := bundle.Verify(domain, files)
-		if err != nil {
-			return nil, fmt.Errorf("%s: stored bundle does not verify: %w", dir, err)
+		for _, quote := range quoteDirs {
+			dir := filepath.Join(base, cert, quote)
+			files, err := readFiles(filepath.Join(dir, "bundle"))
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", dir, err)
+			}
+			s, err := bundle.Verify(domain, files)
+			if err != nil {
+				return nil, fmt.Errorf("%s: stored bundle no longer passes: %w", dir, err)
+			}
+			if s.CertSHA256 != cert || s.QuoteSHA256 != quote {
+				return nil, fmt.Errorf("%s: holds certificate %s, quote %s", dir, s.CertSHA256, s.QuoteSHA256)
+			}
+			out = append(out, Entry{Dir: dir, Summary: s})
 		}
-		if s.CertSHA256 != d.Name() {
-			return nil, fmt.Errorf("%s: holds certificate %s", dir, s.CertSHA256)
+	}
+	return out, nil
+}
+
+func subdirs(dir string) ([]string, error) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range ents {
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+			out = append(out, e.Name())
 		}
-		out = append(out, Entry{Dir: dir, Summary: s})
 	}
 	return out, nil
 }

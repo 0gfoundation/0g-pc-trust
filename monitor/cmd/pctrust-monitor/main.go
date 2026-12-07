@@ -4,10 +4,14 @@
 //	pctrust-monitor archive -domain router-api.0g.ai -out <records checkout> \
 //	    -dstack-zone integratenetwork.work -dstack-labels a,b,c
 //	pctrust-monitor ctcheck -domain router-api.0g.ai -archive <records checkout> \
-//	    -known <records checkout>/ct/known.json -since 2026-12-07
+//	    -known <records checkout>/ct/known.json
 //
-// Exit status: 0 all good, 1 something needs a human (a bundle that does not
-// verify, nothing reachable, or an unexplained certificate), 2 usage error.
+// Exit status: 0 nothing to report, 1 something needs a human (a bundle that
+// fails its checks, a second bundle for a certificate, nothing reachable, or an
+// unexplained certificate), 2 usage error.
+//
+// Neither command verifies quotes yet. A green run means every certificate is
+// accounted for, not that any came from a CVM; see the README.
 package main
 
 import (
@@ -115,7 +119,7 @@ func runArchive(args []string) int {
 			continue
 		}
 		ok++
-		wrote, err := archive.Store(*out, files, s, ep.URL, now)
+		wrote, others, err := archive.Store(*out, files, s, ep.URL, now)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "FAIL: %s: store: %v\n", ep.Name, err)
 			bad++
@@ -125,8 +129,16 @@ func runArchive(args []string) int {
 		if wrote {
 			state = "ARCHIVED"
 		}
-		fmt.Printf("%s: cert %s spki %s not_before %s: %s\n",
-			ep.Name, s.CertSHA256, s.SPKISHA256, s.NotBefore.Format(time.RFC3339), state)
+		fmt.Printf("%s: cert %s quote %s not_before %s: %s\n",
+			ep.Name, s.CertSHA256, s.QuoteSHA256, s.NotBefore.Format(time.RFC3339), state)
+		if wrote && others > 0 {
+			// Raised once, on the run that stores it. The certificate is public,
+			// so a second bundle may be a forgery written to shadow the real one,
+			// or the same CVM regenerating its quote; a human decides which.
+			fmt.Fprintf(os.Stderr, "ALERT: %s: certificate %s now has %d different bundles (new: %s)\n",
+				ep.Name, s.CertSHA256, others+1, archive.Dir(*out, s))
+			bad++
+		}
 	}
 	if bad > 0 || ok == 0 {
 		if ok == 0 {
@@ -142,17 +154,12 @@ func runCTCheck(args []string) int {
 	domain := fs.String("domain", "", "gateway domain (required)")
 	root := fs.String("archive", "", "archive root (required)")
 	knownPath := fs.String("known", "", "known-certificates JSON file")
-	sinceStr := fs.String("since", "", "date archiving began, YYYY-MM-DD (required)")
+	baselineOut := fs.String("write-baseline", "", "write the known file plus every unexplained certificate to this file, and exit 0; run once when archiving begins, then review and commit it")
 	jsonOut := fs.String("json", "", "also write the full report as JSON to this file")
 	endpoint := fs.String("certspotter", ct.DefaultEndpoint, "Cert Spotter issuances endpoint")
 	fs.Parse(args)
-	if *domain == "" || *root == "" || *sinceStr == "" {
+	if *domain == "" || *root == "" {
 		fs.Usage()
-		return 2
-	}
-	since, err := time.Parse("2006-01-02", *sinceStr)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "-since: %v\n", err)
 		return 2
 	}
 	known, err := ct.LoadKnown(*knownPath)
@@ -165,9 +172,9 @@ func runCTCheck(args []string) int {
 		fmt.Fprintf(os.Stderr, "FAIL: archive: %v\n", err)
 		return 1
 	}
-	idx := ct.Index{Certs: map[string]bool{}, SPKIs: map[string]bool{}}
+	idx := ct.Index{Certs: map[string]int{}, SPKIs: map[string]bool{}}
 	for _, e := range entries {
-		idx.Certs[e.Summary.CertSHA256] = true
+		idx.Certs[e.Summary.CertSHA256]++
 		idx.SPKIs[e.Summary.SPKISHA256] = true
 	}
 
@@ -179,16 +186,28 @@ func runCTCheck(args []string) int {
 		fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
 		return 1
 	}
-	results := ct.Classify(*domain, iss, idx, known, since)
+	results := ct.Classify(*domain, iss, idx, known)
+	if *baselineOut != "" {
+		base := ct.Baseline(results, time.Now().UTC().Format("2006-01-02"))
+		b, _ := json.MarshalIndent(ct.KnownFile{Certs: append(known, base...)}, "", "  ")
+		if err := os.WriteFile(*baselineOut, append(b, '\n'), 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
+			return 1
+		}
+		fmt.Printf("wrote %s: %d known certificates, %d of them new\n", *baselineOut, len(known)+len(base), len(base))
+		return 0
+	}
 
 	counts := map[ct.Status]int{}
 	var md strings.Builder
-	fmt.Fprintf(&md, "### Certificate Transparency: %s\n\n%d unexpired certificates; %d bundles archived.\n\n", *domain, len(results), len(entries))
+	fmt.Fprintf(&md, "### Certificate Transparency: %s\n\n%d unexpired certificates; %d bundles archived.\n\n"+
+		"Quotes are not verified yet: `bundle_unverified` means a bundle is on file, not that the certificate came from a CVM.\n\n",
+		*domain, len(results), len(entries))
 	md.WriteString("| not before | issuer | names | status | cert sha256 |\n|---|---|---|---|---|\n")
 	for _, r := range results {
 		counts[r.Status]++
 		status := string(r.Status)
-		if r.Reason != "" && r.Status != ct.WildcardGap {
+		if r.Reason != "" && r.Status != ct.WildcardGap && r.Status != ct.Known {
 			status += " (" + r.Reason + ")"
 		}
 		fmt.Fprintf(&md, "| %s | %s | %s | %s | `%.16s…` |\n", r.NotBefore.Format("2006-01-02"),

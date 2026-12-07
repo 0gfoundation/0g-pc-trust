@@ -10,6 +10,16 @@ Open source, so that anyone can run an independent copy.
 - **`ctcheck`** lists every certificate Certificate Transparency knows for the
   gateway domain and checks each one against the archive.
 
+> **Quotes are not verified yet.** Both commands check that a bundle is
+> internally consistent, not that its quote is a genuine TDX quote with approved
+> measurements. A bundle for any certificate can be made by anyone, so a green run
+> today means *every certificate is accounted for*, not *every certificate came
+> from a CVM*. In particular it does not detect a certificate obtained by whoever
+> controls DNS, the archive's branch, or the network path to the archiver, if
+> they also plant a bundle for it. Quote verification (DCAP signature, then
+> measurements and compose hash against the registry) comes with `pcverify cert`;
+> DCAP alone would not be enough, since anyone can rent a TDX machine.
+
 Both run every 15 minutes from a workflow in the records repository, which
 commits bundles to its `evidence` branch
 ([`examples/records-archive.yml`](examples/records-archive.yml)). A red run is the
@@ -21,7 +31,7 @@ go install github.com/0gfoundation/0g-pc-trust/monitor/cmd/pctrust-monitor@<comm
 pctrust-monitor archive -domain router-api.0g.ai -out <records checkout> \
     -dstack-zone integratenetwork.work
 pctrust-monitor ctcheck -domain router-api.0g.ai -archive <records checkout> \
-    -known <records checkout>/ct/known.json -since <first archive date>
+    -known <records checkout>/ct/known.json
 ```
 
 ## Archiving evidence bundles
@@ -42,28 +52,36 @@ never be checked.
 - any extra `-endpoint` URL.
 
 Each bundle is checked before it is stored: every file in `sha256sum.txt` is
-present and matches, the TDX quote's `report_data` is SHA-256 of `sha256sum.txt`
-(read from the quote bytes), and the certificate is valid for the domain. This is
-integrity and binding only. The quote's signature, its measurements and the
-registry are checked later, by `pcverify cert` and the SDKs. A bundle that fails
-these checks is not stored and fails the run.
+present and matches, the `report_data` field of the TDX quote is SHA-256 of
+`sha256sum.txt` (read from the quote bytes), and the certificate names the
+domain. These are consistency checks only: the quote's signature, its
+measurements and the certificate chain are not checked, so they reject damaged
+or mismatched bundles, not forged ones. A bundle that fails them is not stored
+and fails the run.
+
+A certificate is public, so anyone can build a bundle for it. Bundles are
+therefore stored per certificate *and* per quote, and nothing already stored is
+replaced: a forged bundle written first cannot shut out the genuine one. The run
+that stores a second, different bundle for a certificate fails, once, so a human
+looks at it. The same CVM regenerating its quote also causes this.
 
 An unreachable endpoint is only a warning: a standby can be down.
 
 ### Layout in the records repository
 
 ```
-evidence/<platform>/<domain>/<cert_sha256>/     (on the evidence branch)
+evidence/<platform>/<domain>/<cert_sha256>/<quote_sha256>/   (on the evidence branch)
     bundle/            every bundle file, byte for byte as served
     meta.json          first seen, source URL, and a summary of the bundle
 ct/known.json          certificates explained by hand (see below), on main
 ```
 
 `<cert_sha256>` is the SHA-256 of the leaf certificate in DER form, the value
-Certificate Transparency tools call the certificate's SHA-256. Directories are
-written once and never changed. `meta.json` is a convenience; `ctcheck` and other
-verifiers recompute everything from `bundle/` and fail if a stored bundle no
-longer verifies.
+Certificate Transparency tools call the certificate's SHA-256; `<quote_sha256>`
+is the SHA-256 of `quote.json` as served. Directories are written once and never
+changed. `meta.json` is a convenience; `ctcheck` recomputes everything from
+`bundle/` and fails if a stored bundle no longer passes or sits under the wrong
+names.
 
 ## Checking Certificate Transparency
 
@@ -78,19 +96,30 @@ Each certificate gets one status:
 
 | Status | Meaning | Fails the run |
 | --- | --- | --- |
-| `archived` | its certificate, or its public key, is in a verified bundle | no |
+| `bundle_unverified` | a bundle for its certificate, or for a certificate with the same public key, is on file; **not** evidence it came from a CVM (see above) | no |
 | `known` | listed in `ct/known.json`, with a label shown publicly | no |
 | `wildcard_gap` | a wildcard certificate covering the domain, a documented gap ([trust model](../docs/trust-model.md#known-gaps)) | no |
-| `pre_archive` | issued before `-since`, so no bundle can exist | no |
 | `unexplained` | none of the above | **yes** |
 
+`bundle_unverified` will split into an attested status and a failing one once
+quotes are verified.
+
 `ct/known.json` explains certificates that are legitimately not from a CVM, for
-example a failover target outside a TEE. Each entry names exactly one
-`cert_sha256` or `spki_sha256` and a label:
+example a failover target outside a TEE, and the certificates that predate the
+archive. Each entry names exactly one `cert_sha256` or `spki_sha256` and a label:
 
 ```json
 {"certs": [{"cert_sha256": "…", "label": "failover (non-TEE)", "note": "why, and the incident it belongs to"}]}
 ```
+
+There is no date cut-off. A certificate's `not_before` is chosen by the CA that
+issued it, the party this check watches, so excusing certificates by date would
+excuse a back-dated one. Instead, when archiving begins, run once with
+`-write-baseline <file>`: it writes the known file plus every certificate that is
+unexplained at that moment, labelled `issued before archiving began`. Review it
+and commit it; from then on older certificates are recognised by hash. Because
+every change to `ct/known.json` silences an alert, it changes only through
+reviewed pull requests.
 
 For notification independent of this workflow, enable Cert Spotter's own email
 monitoring for the domain as well.

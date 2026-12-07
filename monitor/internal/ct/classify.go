@@ -6,24 +6,26 @@ import (
 	"os"
 	"sort"
 	"strings"
-	"time"
 )
 
 // Status of one certificate.
 type Status string
 
 const (
-	// Archived: its certificate, or its public key, is in a verified evidence
-	// bundle in the archive.
-	Archived Status = "archived"
-	// Known: listed in the known-certificates file with a reason, e.g. the
-	// non-TEE failover target. Shown publicly; does not fail the check.
+	// BundleUnverified: the archive holds a bundle for its certificate, or for
+	// its public key, that passed bundle.Verify. That check does not verify the
+	// quote, so anyone who can get a bundle into the archive can produce this
+	// status for any certificate: it is not evidence that the certificate came
+	// from a CVM. It does not fail the check, so that the check stays usable,
+	// and it becomes an attested status only once quotes are verified.
+	BundleUnverified Status = "bundle_unverified"
+	// Known: listed in the known-certificates file with a label, e.g. the
+	// non-TEE failover target or a certificate issued before archiving began.
+	// Shown publicly; does not fail the check.
 	Known Status = "known"
 	// WildcardGap: a wildcard certificate covering the domain. A documented gap
 	// (docs/trust-model.md, "Known gaps"); reported, does not fail the check.
 	WildcardGap Status = "wildcard_gap"
-	// PreArchive: issued before archiving began, so no bundle can exist for it.
-	PreArchive Status = "pre_archive"
 	// Unexplained: none of the above. This is the alert.
 	Unexplained Status = "unexplained"
 )
@@ -62,9 +64,10 @@ func LoadKnown(path string) ([]KnownCert, error) {
 	return f.Certs, nil
 }
 
-// Index is what the archive holds, by certificate and by public key.
+// Index is what the archive holds: the number of bundles per certificate, and
+// the public keys of those certificates.
 type Index struct {
-	Certs map[string]bool
+	Certs map[string]int
 	SPKIs map[string]bool
 }
 
@@ -75,22 +78,27 @@ type Result struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-// Classify sorts every issuance. since is when archiving began.
-func Classify(domain string, iss []Issuance, idx Index, known []KnownCert, since time.Time) []Result {
+// Classify sorts every issuance.
+//
+// There is deliberately no date cut-off: a certificate's not_before is chosen by
+// the CA that issued it, which is the party this check watches, so a back-dated
+// certificate would pass one. Certificates issued before archiving began are
+// listed by hash in the known-certificates file instead (see Baseline).
+func Classify(domain string, iss []Issuance, idx Index, known []KnownCert) []Result {
 	out := make([]Result, 0, len(iss))
 	for _, is := range iss {
 		r := Result{Issuance: is}
-		switch {
-		case idx.Certs[is.CertSHA256]:
-			r.Status = Archived
+		switch n := idx.Certs[is.CertSHA256]; {
+		case n == 1:
+			r.Status = BundleUnverified
+		case n > 1:
+			r.Status, r.Reason = BundleUnverified, fmt.Sprintf("%d different bundles", n)
 		case idx.SPKIs[is.PubkeySHA256]:
-			r.Status, r.Reason = Archived, "same public key as an archived bundle"
+			r.Status, r.Reason = BundleUnverified, "same public key as an archived certificate"
 		case knownLabel(is, known) != "":
 			r.Status, r.Reason = Known, knownLabel(is, known)
 		case !coversExactly(is.DNSNames, domain):
 			r.Status, r.Reason = WildcardGap, strings.Join(is.DNSNames, ", ")
-		case is.NotBefore.Before(since):
-			r.Status = PreArchive
 		default:
 			r.Status = Unexplained
 		}
@@ -130,4 +138,24 @@ func Failing(rs []Result) []Result {
 		}
 	}
 	return f
+}
+
+// BaselineLabel labels the certificates frozen by Baseline.
+const BaselineLabel = "issued before archiving began"
+
+// Baseline returns known-certificate entries for every unexplained result. It is
+// run once, when archiving begins, and its output is reviewed and committed:
+// from then on certificates that predate the archive are recognised by hash, not
+// by a date the CA chose.
+func Baseline(rs []Result, today string) []KnownCert {
+	var out []KnownCert
+	for _, r := range Failing(rs) {
+		out = append(out, KnownCert{
+			CertSHA256: r.CertSHA256,
+			Label:      BaselineLabel,
+			Note: fmt.Sprintf("baseline %s: not_before %s, issuer %s", today,
+				r.NotBefore.UTC().Format("2006-01-02"), r.Issuer.FriendlyName),
+		})
+	}
+	return out
 }

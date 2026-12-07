@@ -2,6 +2,9 @@ package archive
 
 import (
 	"context"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -34,12 +37,12 @@ func TestFetchStoreLoad(t *testing.T) {
 			t.Fatalf("%s: verify: %v", side, err)
 		}
 		now := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
-		wrote, err := Store(root, files, s, side, now)
-		if err != nil || !wrote {
-			t.Fatalf("%s: store: wrote=%v err=%v", side, wrote, err)
+		wrote, others, err := Store(root, files, s, side, now)
+		if err != nil || !wrote || others != 0 {
+			t.Fatalf("%s: store: wrote=%v others=%d err=%v", side, wrote, others, err)
 		}
 		// Write-once: storing again changes nothing.
-		if wrote, err := Store(root, files, s, "elsewhere", now.Add(time.Hour)); err != nil || wrote {
+		if wrote, _, err := Store(root, files, s, "elsewhere", now.Add(time.Hour)); err != nil || wrote {
 			t.Fatalf("%s: second store: wrote=%v err=%v", side, wrote, err)
 		}
 	}
@@ -59,6 +62,76 @@ func TestFetchStoreLoad(t *testing.T) {
 	if _, err := Load(root, "dstack", domain); err == nil {
 		t.Fatal("loaded a tampered archive")
 	}
+}
+
+// A forged bundle written first for a public certificate must not shut out the
+// genuine one: both are kept, and the second is reported.
+func TestStoreKeepsEveryBundleForACertificate(t *testing.T) {
+	root := t.TempDir()
+	genuine := readSide(t, "side-b")
+	s, err := bundle.Verify(domain, genuine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged := forgeQuote(t, genuine)
+	fs, err := bundle.Verify(domain, forged)
+	if err != nil {
+		t.Fatalf("forged bundle should pass the structural checks: %v", err)
+	}
+	if fs.CertSHA256 != s.CertSHA256 || fs.QuoteSHA256 == s.QuoteSHA256 {
+		t.Fatal("forgery should share the certificate and differ in the quote")
+	}
+	now := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	if wrote, others, err := Store(root, forged, fs, "attacker", now); err != nil || !wrote || others != 0 {
+		t.Fatalf("forged store: %v %d %v", wrote, others, err)
+	}
+	wrote, others, err := Store(root, genuine, s, "side-b", now)
+	if err != nil || !wrote || others != 1 {
+		t.Fatalf("genuine store: wrote=%v others=%d err=%v", wrote, others, err)
+	}
+	got, err := Load(root, "dstack", domain)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("loaded %d, %v", len(got), err)
+	}
+}
+
+func readSide(t *testing.T, side string) map[string][]byte {
+	t.Helper()
+	dir := filepath.Join("..", "bundle", "testdata", side)
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{}
+	for _, e := range ents {
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[e.Name()] = b
+	}
+	return files
+}
+
+// forgeQuote replaces the quote with a zero-filled one that carries only the
+// header and the right report_data: no signature, no measurements.
+func forgeQuote(t *testing.T, files map[string][]byte) map[string][]byte {
+	t.Helper()
+	rd, err := bundle.QuoteReportData(files[bundle.QuoteName])
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := make([]byte, 632)
+	binary.LittleEndian.PutUint16(q[0:], 4)    // version
+	binary.LittleEndian.PutUint32(q[4:], 0x81) // TEE type: TDX
+	copy(q[48+520:], rd)                       // report_data
+	doc, _ := json.Marshal(map[string]string{"quote": hex.EncodeToString(q), "report_data": hex.EncodeToString(rd)})
+	out := map[string][]byte{}
+	for k, v := range files {
+		out[k] = v
+	}
+	out[bundle.QuoteName] = doc
+	return out
 }
 
 func TestFetchRefusesPathTraversal(t *testing.T) {
