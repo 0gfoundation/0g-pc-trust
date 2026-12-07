@@ -48,11 +48,10 @@ contract Handler is Test {
     }
 
     function publish(uint256 actorSeed, uint8 kind, uint256 digestSeed, bool testnet) external {
-        PCRegistry.Scope memory s;
-        s.network = testnet ? "testnet" : "mainnet";
+        bytes memory s = abi.encode(testnet ? "testnet" : "mainnet", new address[](0));
         bytes32 digest = keccak256(abi.encode(digestSeed % 64));
         vm.prank(_actor(actorSeed));
-        try reg.publish(PCRegistry.Kind(kind % 3), bytes32("dstack"), digest, s, "", "", "") returns (bytes32 id) {
+        try reg.publish(kind % 5, bytes32("dstack"), digest, s, PCRegistry.Info("", "", "")) returns (bytes32 id) {
             ids.push(id);
             ok["pub"]++;
             publishedAt[id] = uint64(block.number);
@@ -99,7 +98,7 @@ contract Handler is Test {
     function setTimelock(uint256 actorSeed, uint8 kind, uint64 value) external {
         value = uint64(bound(value, 0, 20));
         vm.prank(_actor(actorSeed));
-        try reg.setTimelock(PCRegistry.Kind(kind % 3), value) {
+        try reg.setTimelock(kind % 5, value) {
             ok["tl"]++;
         } catch {}
     }

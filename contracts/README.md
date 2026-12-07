@@ -15,32 +15,46 @@ forge test --mt invariant -vv # also prints how many calls of each kind succeede
 `forge-std` is a git submodule: clone with `--recurse-submodules`, or run
 `git submodule update --init` once.
 
-## Record kinds
+## Records
 
-| Kind | Digest |
-| --- | --- |
-| `GATEWAY` | compose hash of a gateway CVM: SHA-256 of its `app-compose.json`. This is **not** the raw `mr_config_id`: only V1 layouts carry the hash in the clear, while dstack 0.6 (V3) commits to a launch document that verifiers rebuild from the RTMR3 event log |
-| `OS_IMAGE` | dstack guest-OS measurement (MRTD and RTMR1–2; RTMR0 records VM shape and is left out). Verifiers must check it alongside the compose hash: the compose hash recovered from `mr_config_id` is only meaningful if an approved guest OS enforced it |
-| `PROVIDER_COMPOSE` | compose hash of a provider (broker) CVM, defined as for `GATEWAY` |
+A record's key has four parts. The contract interprets none of them:
 
-The digests above are dstack's. A record also names its **platform** (`dstack`,
-later others such as 0G tapp, which measures a deployment differently), and the
-digest is computed by that platform's rule. The contract stores the digest as
-32 bytes and never interprets it. How each kind and platform maps a measurement
-to those 32 bytes (for example, an `OS_IMAGE` of three 48-byte registers) is
-fixed by the specification the verifiers implement, not here.
+| Part | Type | What it is |
+| --- | --- | --- |
+| `kind` | `uint8` | what the record approves; numbered below |
+| `platform` | `bytes32` | which platform's rule computes the digest: `dstack`, later others such as 0G tapp, which measures a deployment differently. A left-aligned, zero-padded string |
+| `digest` | `bytes32` | the measurement, reduced to 32 bytes by the rule for this kind and platform |
+| `scope` | `bytes` | where the record applies, encoded by the rule for this kind |
 
-Each record also carries:
+A record's id is `keccak256(abi.encode(kind, platform, digest, keccak256(scope)))`.
+An id can be published once, ever.
 
-- a **scope**: the network it serves (`mainnet`, `testnet`), and optionally
-  provider addresses, listed in increasing order so that each scope has one
-  encoding;
-- a content URI for the original, a review-report URI and a human-readable
-  version. These three are emitted in the `Published` event and not stored.
+The meaning of a kind, its digest rule and its scope encoding are fixed by the
+specification the verifiers implement, not by the contract. So a new kind, or a
+new rule for an existing one (published as a new kind number), needs a release
+of the verifiers, never a new contract. The cost is that the contract checks
+none of it: a record with a kind or scope the verifiers do not know is accepted
+here and ignored by them, and a mistaken one is withdrawn with `revoke`.
 
-A record's id is `keccak256(abi.encode(kind, platform, digest, scopeHash))`,
-where `scopeHash = keccak256(abi.encode(network, providers))`. An id can be
-published once, ever.
+Kinds so far:
+
+| Kind | Name | Digest (`dstack`) |
+| --- | --- | --- |
+| 0 | `GATEWAY` | compose hash of a gateway CVM: SHA-256 of its `app-compose.json`. This is **not** the raw `mr_config_id`: only V1 layouts carry the hash in the clear, while dstack 0.6 (V3) commits to a launch document that verifiers rebuild from the RTMR3 event log |
+| 1 | `OS_IMAGE` | guest-OS measurement: SHA-256(MRTD ‖ RTMR1 ‖ RTMR2), 144 bytes in. RTMR0 records VM shape and is left out. Verifiers must check it alongside the compose hash: the compose hash recovered from `mr_config_id` is only meaningful if an approved guest OS enforced it |
+| 2 | `PROVIDER_COMPOSE` | compose hash of a provider (broker) CVM, defined as for `GATEWAY` |
+
+For these three kinds, `scope` is `abi.encode(string network, address[] providers)`:
+the network the deployment serves (`mainnet`, `testnet`) and, for provider
+records, the provider addresses in strictly increasing order. The order matters:
+the id is computed from the scope's bytes, so one meaning must have one encoding.
+
+Numbers are never reused. A kind whose rule changes gets a new number, and the
+old number keeps its old meaning for the records already published under it.
+
+Each record also carries an `Info` (a human-readable version, a URI for the
+original and a URI for the review report). It is emitted in the `Published`
+event for people to read, not stored, and never read by verifiers.
 
 ## Lifecycle
 

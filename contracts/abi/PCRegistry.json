@@ -74,7 +74,7 @@
           {
             "name": "kind",
             "type": "uint8",
-            "internalType": "enum PCRegistry.Kind"
+            "internalType": "uint8"
           },
           {
             "name": "platform",
@@ -185,7 +185,7 @@
       {
         "name": "kind",
         "type": "uint8",
-        "internalType": "enum PCRegistry.Kind"
+        "internalType": "uint8"
       }
     ],
     "outputs": [
@@ -209,7 +209,7 @@
       {
         "name": "kind",
         "type": "uint8",
-        "internalType": "enum PCRegistry.Kind"
+        "internalType": "uint8"
       },
       {
         "name": "platform",
@@ -223,35 +223,30 @@
       },
       {
         "name": "scope",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "info",
         "type": "tuple",
-        "internalType": "struct PCRegistry.Scope",
+        "internalType": "struct PCRegistry.Info",
         "components": [
           {
-            "name": "network",
+            "name": "version",
             "type": "string",
             "internalType": "string"
           },
           {
-            "name": "providers",
-            "type": "address[]",
-            "internalType": "address[]"
+            "name": "contentURI",
+            "type": "string",
+            "internalType": "string"
+          },
+          {
+            "name": "reviewURI",
+            "type": "string",
+            "internalType": "string"
           }
         ]
-      },
-      {
-        "name": "version",
-        "type": "string",
-        "internalType": "string"
-      },
-      {
-        "name": "contentURI",
-        "type": "string",
-        "internalType": "string"
-      },
-      {
-        "name": "reviewURI",
-        "type": "string",
-        "internalType": "string"
       }
     ],
     "outputs": [
@@ -296,7 +291,7 @@
       {
         "name": "kind",
         "type": "uint8",
-        "internalType": "enum PCRegistry.Kind"
+        "internalType": "uint8"
       },
       {
         "name": "platform",
@@ -309,9 +304,9 @@
         "internalType": "bytes32"
       },
       {
-        "name": "scopeHash_",
-        "type": "bytes32",
-        "internalType": "bytes32"
+        "name": "scope",
+        "type": "bytes",
+        "internalType": "bytes"
       }
     ],
     "outputs": [
@@ -375,43 +370,12 @@
   },
   {
     "type": "function",
-    "name": "scopeHash",
-    "inputs": [
-      {
-        "name": "scope",
-        "type": "tuple",
-        "internalType": "struct PCRegistry.Scope",
-        "components": [
-          {
-            "name": "network",
-            "type": "string",
-            "internalType": "string"
-          },
-          {
-            "name": "providers",
-            "type": "address[]",
-            "internalType": "address[]"
-          }
-        ]
-      }
-    ],
-    "outputs": [
-      {
-        "name": "",
-        "type": "bytes32",
-        "internalType": "bytes32"
-      }
-    ],
-    "stateMutability": "pure"
-  },
-  {
-    "type": "function",
     "name": "setTimelock",
     "inputs": [
       {
         "name": "kind",
         "type": "uint8",
-        "internalType": "enum PCRegistry.Kind"
+        "internalType": "uint8"
       },
       {
         "name": "value",
@@ -429,7 +393,7 @@
       {
         "name": "kind",
         "type": "uint8",
-        "internalType": "enum PCRegistry.Kind"
+        "internalType": "uint8"
       }
     ],
     "outputs": [
@@ -544,7 +508,7 @@
         "name": "kind",
         "type": "uint8",
         "indexed": true,
-        "internalType": "enum PCRegistry.Kind"
+        "internalType": "uint8"
       },
       {
         "name": "digest",
@@ -560,21 +524,9 @@
       },
       {
         "name": "scope",
-        "type": "tuple",
+        "type": "bytes",
         "indexed": false,
-        "internalType": "struct PCRegistry.Scope",
-        "components": [
-          {
-            "name": "network",
-            "type": "string",
-            "internalType": "string"
-          },
-          {
-            "name": "providers",
-            "type": "address[]",
-            "internalType": "address[]"
-          }
-        ]
+        "internalType": "bytes"
       },
       {
         "name": "eff",
@@ -583,22 +535,27 @@
         "internalType": "uint64"
       },
       {
-        "name": "version",
-        "type": "string",
+        "name": "info",
+        "type": "tuple",
         "indexed": false,
-        "internalType": "string"
-      },
-      {
-        "name": "contentURI",
-        "type": "string",
-        "indexed": false,
-        "internalType": "string"
-      },
-      {
-        "name": "reviewURI",
-        "type": "string",
-        "indexed": false,
-        "internalType": "string"
+        "internalType": "struct PCRegistry.Info",
+        "components": [
+          {
+            "name": "version",
+            "type": "string",
+            "internalType": "string"
+          },
+          {
+            "name": "contentURI",
+            "type": "string",
+            "internalType": "string"
+          },
+          {
+            "name": "reviewURI",
+            "type": "string",
+            "internalType": "string"
+          }
+        ]
       }
     ],
     "anonymous": false
@@ -693,7 +650,7 @@
         "name": "kind",
         "type": "uint8",
         "indexed": true,
-        "internalType": "enum PCRegistry.Kind"
+        "internalType": "uint8"
       },
       {
         "name": "oldValue",
@@ -831,11 +788,6 @@
         "internalType": "uint64"
       }
     ]
-  },
-  {
-    "type": "error",
-    "name": "ProvidersNotSorted",
-    "inputs": []
   },
   {
     "type": "error",

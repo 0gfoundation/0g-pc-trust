@@ -18,13 +18,17 @@ contract PCRegistryTest is Test {
         reg = new PCRegistry(publisher, guardian);
     }
 
-    function _scope() internal pure returns (PCRegistry.Scope memory s) {
-        s.network = "mainnet";
+    uint8 constant GATEWAY = 0;
+    uint8 constant OS_IMAGE = 1;
+    uint8 constant PROVIDER_COMPOSE = 2;
+
+    function _scope() internal pure returns (bytes memory) {
+        return abi.encode("mainnet", new address[](0));
     }
 
     function _publish(bytes32 digest) internal returns (bytes32) {
         vm.prank(publisher);
-        return reg.publish(PCRegistry.Kind.GATEWAY, DSTACK, digest, _scope(), "v1", "uri", "review");
+        return reg.publish(GATEWAY, DSTACK, digest, _scope(), PCRegistry.Info("v1", "uri", "review"));
     }
 
     // ------------------------------------------------------------ construction
@@ -51,34 +55,34 @@ contract PCRegistryTest is Test {
         assertEq(r.compromisedFrom, 0);
         assertEq(r.digest, DIGEST);
         assertEq(r.platform, DSTACK);
-        assertEq(uint8(r.kind), uint8(PCRegistry.Kind.GATEWAY));
+        assertEq(uint8(r.kind), uint8(GATEWAY));
         assertEq(reg.recordCount(), 1);
         assertEq(reg.recordIdAt(0), id);
     }
 
     function test_publishEmitsEverything() public {
-        PCRegistry.Scope memory s = _scope();
-        bytes32 id = reg.recordId(PCRegistry.Kind.GATEWAY, DSTACK, DIGEST, reg.scopeHash(s));
+        bytes memory sc = _scope();
+        bytes32 id = reg.recordId(GATEWAY, DSTACK, DIGEST, sc);
+        assertEq(id, keccak256(abi.encode(GATEWAY, DSTACK, DIGEST, keccak256(sc))));
         vm.expectEmit(address(reg));
-        emit PCRegistry.Published(id, PCRegistry.Kind.GATEWAY, DIGEST, DSTACK, s, 100, "v1", "uri", "review");
-        _publish(DIGEST);
+        emit PCRegistry.Published(id, GATEWAY, DIGEST, DSTACK, sc, 100, PCRegistry.Info("v1", "uri", "review"));
+        assertEq(_publish(DIGEST), id);
     }
 
     function test_publishOnlyPublisher() public {
         vm.expectRevert(PCRegistry.NotPublisher.selector);
         vm.prank(guardian);
-        reg.publish(PCRegistry.Kind.GATEWAY, DSTACK, DIGEST, _scope(), "", "", "");
+        reg.publish(GATEWAY, DSTACK, DIGEST, _scope(), PCRegistry.Info("", "", ""));
     }
 
-    function test_publishRejectsEmptyFields() public {
+    function test_publishRejectsEmptyPlatformOrDigest() public {
         vm.startPrank(publisher);
         vm.expectRevert(PCRegistry.EmptyField.selector);
-        reg.publish(PCRegistry.Kind.GATEWAY, bytes32(0), DIGEST, _scope(), "", "", "");
+        reg.publish(GATEWAY, bytes32(0), DIGEST, _scope(), PCRegistry.Info("", "", ""));
         vm.expectRevert(PCRegistry.EmptyField.selector);
-        reg.publish(PCRegistry.Kind.GATEWAY, DSTACK, bytes32(0), _scope(), "", "", "");
-        PCRegistry.Scope memory s;
-        vm.expectRevert(PCRegistry.EmptyField.selector);
-        reg.publish(PCRegistry.Kind.GATEWAY, DSTACK, DIGEST, s, "", "", "");
+        reg.publish(GATEWAY, DSTACK, bytes32(0), _scope(), PCRegistry.Info("", "", ""));
+        // The scope is opaque: empty is a value like any other.
+        reg.publish(GATEWAY, DSTACK, DIGEST, "", PCRegistry.Info("", "", ""));
         vm.stopPrank();
     }
 
@@ -98,28 +102,39 @@ contract PCRegistryTest is Test {
 
     function test_sameDigestDifferentScopeOrKindIsDistinct() public {
         bytes32 a = _publish(DIGEST);
-        PCRegistry.Scope memory s;
-        s.network = "testnet";
         vm.startPrank(publisher);
-        bytes32 b = reg.publish(PCRegistry.Kind.GATEWAY, DSTACK, DIGEST, s, "", "", "");
-        bytes32 c = reg.publish(PCRegistry.Kind.PROVIDER_COMPOSE, DSTACK, DIGEST, _scope(), "", "", "");
-        bytes32 d = reg.publish(PCRegistry.Kind.GATEWAY, bytes32("tapp"), DIGEST, _scope(), "", "", "");
+        bytes32 b =
+            reg.publish(GATEWAY, DSTACK, DIGEST, abi.encode("testnet", new address[](0)), PCRegistry.Info("", "", ""));
+        bytes32 c = reg.publish(PROVIDER_COMPOSE, DSTACK, DIGEST, _scope(), PCRegistry.Info("", "", ""));
+        bytes32 d = reg.publish(GATEWAY, bytes32("tapp"), DIGEST, _scope(), PCRegistry.Info("", "", ""));
         vm.stopPrank();
         assertTrue(a != b && a != c && a != d && b != c && b != d && c != d);
     }
 
-    function test_providersMustBeSorted() public {
-        PCRegistry.Scope memory s = _scope();
-        s.providers = new address[](2);
-        s.providers[0] = address(2);
-        s.providers[1] = address(1);
-        vm.expectRevert(PCRegistry.ProvidersNotSorted.selector);
-        reg.scopeHash(s);
-        s.providers[1] = address(2);
-        vm.expectRevert(PCRegistry.ProvidersNotSorted.selector);
-        reg.scopeHash(s);
-        s.providers[1] = address(3);
-        reg.scopeHash(s);
+    function test_anyKindNumber() public {
+        // A kind the specification adds later needs no new contract, and has its
+        // own timelock.
+        vm.startPrank(publisher);
+        reg.setTimelock(4, 7);
+        vm.roll(107);
+        bytes32 id = reg.publish(4, DSTACK, DIGEST, hex"01", PCRegistry.Info("", "", ""));
+        bytes32 id255 = reg.publish(255, DSTACK, DIGEST, hex"01", PCRegistry.Info("", "", ""));
+        vm.stopPrank();
+        assertEq(reg.getRecord(id).kind, 4);
+        assertEq(reg.getRecord(id).eff, 114);
+        assertEq(reg.getRecord(id255).eff, 107);
+        assertEq(reg.timelock(GATEWAY), 0);
+    }
+
+    function test_scopeIsHashedAsBytes() public {
+        // Two encodings of the same meaning are two scopes: the specification has
+        // to give each meaning one encoding.
+        vm.startPrank(publisher);
+        bytes32 a = reg.publish(GATEWAY, DSTACK, DIGEST, hex"0102", PCRegistry.Info("", "", ""));
+        bytes32 b = reg.publish(GATEWAY, DSTACK, DIGEST, hex"010200", PCRegistry.Info("", "", ""));
+        vm.stopPrank();
+        assertTrue(a != b);
+        assertEq(reg.getRecord(a).scopeHash, keccak256(hex"0102"));
     }
 
     function test_unknownRecord() public {
@@ -150,7 +165,7 @@ contract PCRegistryTest is Test {
         reg.retire(id);
         vm.expectRevert(abi.encodeWithSelector(PCRegistry.AlreadyEnded.selector, id));
         reg.retire(id);
-        bytes32 id2 = reg.publish(PCRegistry.Kind.OS_IMAGE, DSTACK, DIGEST, _scope(), "", "", "");
+        bytes32 id2 = reg.publish(OS_IMAGE, DSTACK, DIGEST, _scope(), PCRegistry.Info("", "", ""));
         reg.revoke(id2, "x");
         vm.expectRevert(abi.encodeWithSelector(PCRegistry.AlreadyEnded.selector, id2));
         reg.retire(id2);
@@ -159,7 +174,7 @@ contract PCRegistryTest is Test {
 
     function test_retireBeforeEffectiveReverts() public {
         vm.prank(publisher);
-        reg.setTimelock(PCRegistry.Kind.GATEWAY, 10);
+        reg.setTimelock(GATEWAY, 10);
         vm.roll(110);
         bytes32 id = _publish(DIGEST);
         assertEq(reg.getRecord(id).eff, 120);
@@ -213,7 +228,7 @@ contract PCRegistryTest is Test {
 
     function test_revokeCancelsPendingPublication() public {
         vm.prank(publisher);
-        reg.setTimelock(PCRegistry.Kind.GATEWAY, 10);
+        reg.setTimelock(GATEWAY, 10);
         vm.roll(110);
         bytes32 id = _publish(DIGEST);
         vm.prank(guardian);
@@ -314,7 +329,7 @@ contract PCRegistryTest is Test {
 
     function test_markCompromisedBeforeEffectiveImpossible() public {
         vm.prank(publisher);
-        reg.setTimelock(PCRegistry.Kind.GATEWAY, 10);
+        reg.setTimelock(GATEWAY, 10);
         vm.roll(110);
         bytes32 id = _publish(DIGEST);
         vm.expectRevert(abi.encodeWithSelector(PCRegistry.CompromiseOutOfRange.selector, id, 115, 120, 110));
@@ -332,59 +347,59 @@ contract PCRegistryTest is Test {
     // ------------------------------------------------------------ timelock
 
     function test_timelockDefaultsToZero() public view {
-        assertEq(reg.timelock(PCRegistry.Kind.GATEWAY), 0);
-        assertEq(reg.timelock(PCRegistry.Kind.OS_IMAGE), 0);
-        assertEq(reg.timelock(PCRegistry.Kind.PROVIDER_COMPOSE), 0);
+        assertEq(reg.timelock(GATEWAY), 0);
+        assertEq(reg.timelock(OS_IMAGE), 0);
+        assertEq(reg.timelock(PROVIDER_COMPOSE), 0);
     }
 
     function test_raisingTimelockWaitsTheNewValue() public {
         vm.prank(publisher);
-        reg.setTimelock(PCRegistry.Kind.GATEWAY, 50);
-        (uint64 v, uint64 at) = reg.pendingTimelock(PCRegistry.Kind.GATEWAY);
+        reg.setTimelock(GATEWAY, 50);
+        (uint64 v, uint64 at) = reg.pendingTimelock(GATEWAY);
         assertEq(v, 50);
         assertEq(at, 150);
         vm.roll(149);
-        assertEq(reg.timelock(PCRegistry.Kind.GATEWAY), 0);
+        assertEq(reg.timelock(GATEWAY), 0);
         vm.roll(150);
-        assertEq(reg.timelock(PCRegistry.Kind.GATEWAY), 50);
-        (v, at) = reg.pendingTimelock(PCRegistry.Kind.GATEWAY);
+        assertEq(reg.timelock(GATEWAY), 50);
+        (v, at) = reg.pendingTimelock(GATEWAY);
         assertEq(at, 0);
-        assertEq(reg.timelock(PCRegistry.Kind.OS_IMAGE), 0);
+        assertEq(reg.timelock(OS_IMAGE), 0);
     }
 
     function test_loweringTimelockWaitsTheOldValue() public {
         vm.prank(publisher);
-        reg.setTimelock(PCRegistry.Kind.GATEWAY, 50);
+        reg.setTimelock(GATEWAY, 50);
         vm.roll(150);
         vm.prank(publisher);
-        reg.setTimelock(PCRegistry.Kind.GATEWAY, 0);
+        reg.setTimelock(GATEWAY, 0);
         vm.roll(199);
-        assertEq(reg.timelock(PCRegistry.Kind.GATEWAY), 50);
+        assertEq(reg.timelock(GATEWAY), 50);
         bytes32 id = _publish(DIGEST);
         assertEq(reg.getRecord(id).eff, 249);
         vm.roll(200);
-        assertEq(reg.timelock(PCRegistry.Kind.GATEWAY), 0);
+        assertEq(reg.timelock(GATEWAY), 0);
     }
 
     function test_replacingAPendingChangeStartsFromTheValueInForce() public {
         vm.startPrank(publisher);
-        reg.setTimelock(PCRegistry.Kind.GATEWAY, 50);
+        reg.setTimelock(GATEWAY, 50);
         vm.roll(110);
         // 50 is not in force yet; lowering to 0 waits the value in force (0).
-        reg.setTimelock(PCRegistry.Kind.GATEWAY, 0);
+        reg.setTimelock(GATEWAY, 0);
         vm.stopPrank();
-        assertEq(reg.timelock(PCRegistry.Kind.GATEWAY), 0);
+        assertEq(reg.timelock(GATEWAY), 0);
     }
 
     function test_timelockBounds() public {
         vm.startPrank(publisher);
         vm.expectRevert(abi.encodeWithSelector(PCRegistry.TimelockTooLong.selector, uint64(2_592_001)));
-        reg.setTimelock(PCRegistry.Kind.GATEWAY, 2_592_001);
-        reg.setTimelock(PCRegistry.Kind.GATEWAY, 2_592_000);
+        reg.setTimelock(GATEWAY, 2_592_001);
+        reg.setTimelock(GATEWAY, 2_592_000);
         vm.stopPrank();
         vm.expectRevert(PCRegistry.NotPublisher.selector);
         vm.prank(guardian);
-        reg.setTimelock(PCRegistry.Kind.GATEWAY, 1);
+        reg.setTimelock(GATEWAY, 1);
     }
 
     // ------------------------------------------------------------ roles
@@ -429,7 +444,7 @@ contract PCRegistryTest is Test {
     function test_samePartyMayHoldBothRoles() public {
         PCRegistry r = new PCRegistry(publisher, publisher);
         vm.startPrank(publisher);
-        bytes32 id = r.publish(PCRegistry.Kind.GATEWAY, DSTACK, DIGEST, _scope(), "", "", "");
+        bytes32 id = r.publish(GATEWAY, DSTACK, DIGEST, _scope(), PCRegistry.Info("", "", ""));
         r.revoke(id, "");
         vm.stopPrank();
     }
@@ -439,10 +454,10 @@ contract PCRegistryTest is Test {
     function testFuzz_effIsBlockPlusTimelock(uint64 lock, uint32 start) public {
         lock = uint64(bound(lock, 0, reg.MAX_TIMELOCK()));
         vm.prank(publisher);
-        reg.setTimelock(PCRegistry.Kind.OS_IMAGE, lock);
+        reg.setTimelock(OS_IMAGE, lock);
         vm.roll(uint256(100) + lock + start);
         vm.prank(publisher);
-        bytes32 id = reg.publish(PCRegistry.Kind.OS_IMAGE, DSTACK, DIGEST, _scope(), "", "", "");
+        bytes32 id = reg.publish(OS_IMAGE, DSTACK, DIGEST, _scope(), PCRegistry.Info("", "", ""));
         assertEq(reg.getRecord(id).eff, uint64(block.number) + lock);
     }
 
