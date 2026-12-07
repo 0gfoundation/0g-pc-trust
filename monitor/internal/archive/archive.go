@@ -2,11 +2,18 @@
 // ones that pass bundle.Verify in an append-only, content-addressed directory
 // tree (normally a checkout of 0g-pc-records):
 //
-//	evidence/<platform>/<domain>/<cert_sha256>/<quote_sha256>/
-//	    bundle/<file>              every bundle file, byte for byte as served
-//	    app-compose.json           the manifest the quote's compose hash names
-//	    collateral/<capture>.json  Intel DCAP collateral, captured when filed
-//	    meta.json                  when and where it was first seen, and the bundle summary
+//	evidence/<platform>/<domain>/
+//	    <cert_sha256>/<quote_sha256>/
+//	        bundle/<file>              every bundle file, byte for byte as served
+//	        collateral/<capture>.json  Intel DCAP collateral, captured when filed
+//	        meta.json                  when and where it was first seen, and the bundle summary
+//	    app-compose/<compose_hash>.json  the manifests records' quotes name, by SHA-256
+//	    index.json                       every record, regenerated each run (see Index)
+//
+// Every path is computable from content a reader already holds except two: which
+// quotes a certificate has, and the names of a record's collateral captures.
+// index.json lists both, so a reader that can fetch by path but not list
+// directories (a browser against a static host) can find everything.
 //
 // A certificate can have several bundles. Its certificate is public, so anyone
 // can build a bundle for it that passes bundle.Verify; keying by certificate
@@ -14,16 +21,18 @@
 // quote keeps every distinct bundle, and Store reports how many the certificate
 // already had, so a second one can be raised.
 //
-// bundle/ and meta.json are written once and never changed. app-compose.json and
-// collateral captures are added later when missing, never replaced (0g-pc-e2ee
-// protocol/GATEWAY-EVIDENCE.md §5). meta.json is a convenience for readers;
-// verifiers recompute everything from the bytes.
+// bundle/ and meta.json are written once and never changed. app-compose manifests
+// and collateral captures are added later when missing, never replaced (0g-pc-e2ee
+// protocol/GATEWAY-EVIDENCE.md §5). meta.json and index.json are conveniences for
+// readers; verifiers recompute everything from the bytes.
 package archive
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -217,7 +226,7 @@ type Entry struct {
 // directory names are not its certificate and quote digests, is an error: the
 // archive has been changed after it was written.
 func Load(root, platform, domain string) ([]Entry, error) {
-	base := filepath.Join(root, "evidence", platform, domain)
+	base := DomainDir(root, platform, domain)
 	certDirs, err := subdirs(base)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -227,6 +236,12 @@ func Load(root, platform, domain string) ([]Entry, error) {
 	}
 	var out []Entry
 	for _, cert := range certDirs {
+		if cert == AppComposeDir {
+			if err := checkAppComposes(filepath.Join(base, cert)); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		quoteDirs, err := subdirs(filepath.Join(base, cert))
 		if err != nil {
 			return nil, err
@@ -283,12 +298,45 @@ func readFiles(dir string) (map[string][]byte, error) {
 	return files, nil
 }
 
-// Record companions (GATEWAY-EVIDENCE.md §4, §5.2).
+// Companions of the records (GATEWAY-EVIDENCE.md §4, §5).
 const (
-	AppComposeName = "app-compose.json"
-	CollateralDir  = "collateral"
+	AppComposeDir  = "app-compose" // per domain, one file per compose hash
+	CollateralDir  = "collateral"  // per record
+	IndexName      = "index.json"  // per domain
 	appComposePath = "/v1/gateway/app-compose"
 )
+
+// DomainDir is the directory holding every record for domain.
+func DomainDir(root, platform, domain string) string {
+	return filepath.Join(root, "evidence", platform, domain)
+}
+
+// AppComposeFile is where the manifest with SHA-256 h is filed for domain.
+func AppComposeFile(root, platform, domain string, h [sha256.Size]byte) string {
+	return filepath.Join(DomainDir(root, platform, domain), AppComposeDir, hex.EncodeToString(h[:])+".json")
+}
+
+// checkAppComposes checks that every manifest in dir is named by its SHA-256.
+func checkAppComposes(dir string) error {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range ents {
+		if strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(b)
+		if e.Name() != hex.EncodeToString(sum[:])+".json" {
+			return fmt.Errorf("%s: holds a manifest with SHA-256 %x", filepath.Join(dir, e.Name()), sum)
+		}
+	}
+	return nil
+}
 
 // AppComposeURL is where the CVM serving the bundle at evidenceURL (ending in
 // /evidences/) serves its app-compose.json.
@@ -317,9 +365,9 @@ func FetchAppCompose(ctx context.Context, c *http.Client, evidenceURL string) ([
 	return get(ctx, c, u)
 }
 
-// HasAppCompose reports whether the record in dir has its app-compose.json.
-func HasAppCompose(dir string) bool {
-	_, err := os.Stat(filepath.Join(dir, AppComposeName))
+// HasAppCompose reports whether the manifest with SHA-256 h is on file for domain.
+func HasAppCompose(root, platform, domain string, h [sha256.Size]byte) bool {
+	_, err := os.Stat(AppComposeFile(root, platform, domain, h))
 	return err == nil
 }
 
@@ -337,10 +385,14 @@ func HasCollateral(dir string) bool {
 	return false
 }
 
-// AddAppCompose files b as the record's app-compose.json. The caller checks that
-// it hashes to the record's compose hash.
-func AddAppCompose(dir string, b []byte) error {
-	return addFile(dir, AppComposeName, b)
+// AddAppCompose files the manifest b for domain under its own SHA-256. Whether a
+// record's quote names it is the caller's question.
+func AddAppCompose(root, platform, domain string, b []byte) error {
+	f := AppComposeFile(root, platform, domain, sha256.Sum256(b))
+	if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+		return err
+	}
+	return addFile(filepath.Dir(f), filepath.Base(f), b)
 }
 
 // AddCollateral files a collateral capture in the record.
@@ -355,8 +407,7 @@ func AddCollateral(dir string, c *collateral.Capture) error {
 	return addFile(dir, filepath.Join(CollateralDir, c.FileName()), b)
 }
 
-// addFile writes name under dir unless it exists, through a temporary file renamed
-// into place, so a crash never leaves a partial file and nothing is replaced.
+// addFile writes name under dir unless it exists, so nothing is ever replaced.
 func addFile(dir, name string, b []byte) error {
 	dst := filepath.Join(dir, name)
 	if _, err := os.Lstat(dst); err == nil {
@@ -364,6 +415,12 @@ func addFile(dir, name string, b []byte) error {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
+	return writeFile(dst, b)
+}
+
+// writeFile writes dst through a temporary file renamed into place, so a crash
+// never leaves a partial file.
+func writeFile(dst string, b []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(dst), ".incoming-")
 	if err != nil {
 		return err

@@ -7,8 +7,9 @@ Open source, so that anyone can run an independent copy.
 
 - **`archive`** fetches the evidence bundle of every gateway CVM and stores each
   new one in the records repository, write-once, together with what a later
-  verification needs and cannot get once the CVM is gone: its `app-compose.json`
-  and Intel's DCAP collateral.
+  verification needs and cannot get once the CVM is gone: its app-compose
+  manifest and Intel's DCAP collateral. It also keeps a per-domain `index.json`
+  listing every record, for readers that cannot list directories.
 - **`ctcheck`** lists every certificate Certificate Transparency knows for the
   gateway domain and checks each one against the archive.
 
@@ -83,12 +84,14 @@ Verifying a certificate later ([`pcverify cert`, 0g-pc-e2ee
 `protocol/GATEWAY-EVIDENCE.md`](https://github.com/0gfoundation/0g-pc-e2ee/blob/main/protocol/GATEWAY-EVIDENCE.md))
 needs two things the bundle does not contain, and both are filed next to it:
 
-- **`app-compose.json`**, the deployment manifest the quote's compose hash names.
-  It is what gets compared with a published release. `archive` fetches it from
-  each side (`/v1/gateway/app-compose`) and files it in every record whose quote
-  names its SHA-256, so it needs no other authentication. A record written in a
-  run that cannot get it fails the run; an older record whose CVM is gone just
-  stays without one.
+- **The app-compose manifest** the quote's compose hash names. It is what gets
+  compared with a published release. `archive` fetches it from each side
+  (`/v1/gateway/app-compose`) and files it once per domain, under
+  `app-compose/<sha256>.json`, when some record's quote names that SHA-256, so it
+  needs no other authentication. Many records share one manifest (every
+  certificate a deployment obtains), and a reader finds it from the compose hash
+  alone. A record written in a run that cannot get it fails the run; an older
+  record whose CVM is gone just stays without one.
 - **Intel's DCAP collateral** (TCB Info, QE Identity, PCK CRL, root CA CRL) for
   the platform that signed the quote. Intel serves only the current version, and
   a TCB recovery after the certificate was issued would otherwise be applied to a
@@ -109,7 +112,7 @@ What fails the run depends on whether retrying can help:
 
 | Failure | In the run that writes the record | While the record is under 7 days old | Later |
 | --- | --- | --- | --- |
-| permanent: the quote cannot be read (PCK chain, compose hash), Intel does not know its platform, no side serves its `app-compose.json` | fails | warning | warning |
+| permanent: the quote cannot be read (PCK chain, compose hash), Intel does not know its platform, no side serves its app-compose | fails | warning | warning |
 | may pass on retry: the network, a PCS error, a response refused by the checks | fails | fails | warning |
 
 A record is filed after the consistency checks only, so its quote may be one this
@@ -127,21 +130,34 @@ takes the collateral's time from its signed issue dates.
 ### Layout in the records repository
 
 ```
-evidence/<platform>/<domain>/<cert_sha256>/<quote_sha256>/   (on the evidence branch)
-    bundle/                    every bundle file, byte for byte as served
-    app-compose.json           the manifest the quote's compose hash names
-    collateral/<time>.json     Intel DCAP collateral, captured when first seen
-    meta.json                  first seen, source URL, and a summary of the bundle
-ct/<domain>.json               certificates explained by hand (see below), on main
+evidence/<platform>/<domain>/              (on the evidence branch)
+    <cert_sha256>/<quote_sha256>/          one record
+        bundle/                            every bundle file, byte for byte as served
+        collateral/<time>.json             Intel DCAP collateral, captured when first seen
+        meta.json                          first seen, source URL, and a summary of the bundle
+    app-compose/<compose_hash>.json        manifests, named by their SHA-256
+    index.json                             every record, derived (see below)
+ct/<domain>.json                           certificates explained by hand (see below), on main
 ```
 
 `<cert_sha256>` is the SHA-256 of the leaf certificate in DER form, the value
 Certificate Transparency tools call the certificate's SHA-256; `<quote_sha256>`
 is the SHA-256 of `quote.json` as served. `bundle/` and `meta.json` are written
-once and never changed; `app-compose.json` and collateral captures are added when
+once and never changed; manifests and collateral captures are added when
 missing and never replaced. `meta.json` is a convenience; `ctcheck` recomputes everything from
-`bundle/` and fails if a stored bundle no longer passes or sits under the wrong
-names.
+`bundle/` and fails if a stored bundle no longer passes, sits under the wrong
+names, or a manifest is not named by its SHA-256.
+
+`index.json` exists for readers that fetch files by path but cannot list
+directories, such as a web page reading `raw.githubusercontent.com`. Every other
+path follows from content the reader already holds (a certificate gives
+`<cert_sha256>`, a quote its compose hash), except two: which quotes a
+certificate has, and the names of the collateral captures. The index lists, per
+record, the certificate and quote digests, the validity dates, `first_seen`, the
+compose hash the quote claims and the collateral file names, plus the manifests
+on file. `archive` rebuilds it at the end of every run and rewrites it only when
+it changes; it never writes one over an archive that fails to load. It is not
+evidence: a verifier takes paths from it and checks what it fetches.
 
 ## Checking Certificate Transparency
 

@@ -118,7 +118,7 @@ func runArchive(args []string) int {
 	client := archive.NewClient(*domain, 30*time.Second)
 	now := time.Now()
 	ok, bad := 0, 0
-	composes := map[[sha256.Size]byte][]byte{} // app-compose.json by SHA-256
+	composes := map[[sha256.Size]byte][]byte{} // app-compose manifests by SHA-256
 	written := map[string]bool{}               // records written this run
 	for _, ep := range eps {
 		files, err := archive.Fetch(ctx, client, ep.URL)
@@ -163,6 +163,12 @@ func runArchive(args []string) int {
 	}
 	fetcher := &collateral.Fetcher{HTTP: &http.Client{Timeout: 30 * time.Second}, Mirror: *pccs}
 	bad += completeRecords(ctx, *out, *domain, composes, written, fetcher, now)
+	if changed, err := archive.WriteIndex(*out, "dstack", *domain); err != nil {
+		fmt.Fprintf(os.Stderr, "FAIL: index: %v\n", err)
+		bad++
+	} else if changed {
+		fmt.Printf("%s: updated\n", filepath.Join(archive.DomainDir(*out, "dstack", *domain), archive.IndexName))
+	}
 	if bad > 0 || ok == 0 {
 		if ok == 0 {
 			fmt.Fprintln(os.Stderr, "FAIL: no side served a bundle that passes its checks")
@@ -181,8 +187,8 @@ const collateralWindow = 7 * 24 * time.Hour
 // completeRecords adds what a record needs beyond its bundle
 // (GATEWAY-EVIDENCE.md §4, §5.2) to every record for domain that lacks it:
 //
-//   - app-compose.json, from the ones the sides served this run, when one hashes to
-//     the compose hash the record's quote names;
+//   - the app-compose its quote names by compose hash, filed once per domain under
+//     that hash, from the ones the sides served this run;
 //   - a collateral capture, for the platform named in the quote's PCK certificate.
 //
 // It returns the number of errors, and decides what is one by whether retrying
@@ -192,7 +198,7 @@ const collateralWindow = 7 * 24 * time.Hour
 // removed, so it fails the run once, in the run that writes the record, and is
 // only a warning after that; otherwise one bad record would keep every later run
 // red and drown the alerts the runs exist for. The same goes for a platform Intel
-// does not know and for an app-compose.json no side serves. A failure that may
+// does not know and for an app-compose no side serves. A failure that may
 // pass on retry (the network, a PCS error, a response refused by the checks) keeps
 // failing the run while the record is within collateralWindow of first being seen.
 func completeRecords(ctx context.Context, root, domain string, composes map[[sha256.Size]byte][]byte,
@@ -228,19 +234,18 @@ func completeRecords(ctx context.Context, root, domain string, composes map[[sha
 			report(isNew, e.Dir, "quote cannot be read, so the record cannot be completed: %v", err)
 			continue
 		}
-		if !archive.HasAppCompose(e.Dir) {
-			h, err := qj.ComposeHash()
+		if h, err := qj.ComposeHash(); err != nil {
+			report(isNew, e.Dir, "cannot tell which app-compose belongs to it: %v", err)
+		} else if !archive.HasAppCompose(root, "dstack", domain, h) {
 			switch ac, found := composes[h]; {
-			case err != nil:
-				report(isNew, e.Dir, "cannot tell which app-compose.json belongs to it: %v", err)
 			case found:
-				if err := archive.AddAppCompose(e.Dir, ac); err != nil {
+				if err := archive.AddAppCompose(root, "dstack", domain, ac); err != nil {
 					report(true, e.Dir, "app-compose: %v", err)
 				} else {
-					fmt.Printf("%s: added app-compose.json (compose hash %x)\n", e.Dir, h)
+					fmt.Printf("%s: added %s/%x.json\n", archive.DomainDir(root, "dstack", domain), archive.AppComposeDir, h)
 				}
 			case isNew:
-				report(true, e.Dir, "no side served the app-compose.json for compose hash %x", h)
+				report(true, e.Dir, "no side served the app-compose for compose hash %x", h)
 			}
 		}
 		if !archive.HasCollateral(e.Dir) {

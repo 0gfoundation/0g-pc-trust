@@ -103,6 +103,11 @@ func sideBCompose(t *testing.T) map[[sha256.Size]byte][]byte {
 	return map[[sha256.Size]byte][]byte{sha256.Sum256(ac): ac}
 }
 
+// sideBHash is the compose hash side-b's quote names.
+func sideBHash(t *testing.T) [sha256.Size]byte {
+	return [sha256.Size]byte(mustHex(t, "3f1c0132576848e2a482ff609b88029adf4b48bc121924cdf10a9d166429c09d"))
+}
+
 func TestCompleteRecordsAddsCompanionsOnce(t *testing.T) {
 	root := t.TempDir()
 	dir := storeSide(t, root, "side-b")
@@ -114,9 +119,9 @@ func TestCompleteRecordsAddsCompanionsOnce(t *testing.T) {
 		t.Fatalf("completeRecords reported %d errors", bad)
 	}
 	want, _ := os.ReadFile("testdata/app-compose-side-b.json")
-	got, err := os.ReadFile(filepath.Join(dir, archive.AppComposeName))
+	got, err := os.ReadFile(archive.AppComposeFile(root, "dstack", domain, sideBHash(t)))
 	if err != nil || string(got) != string(want) {
-		t.Fatalf("app-compose.json not filed verbatim: %v", err)
+		t.Fatalf("app-compose not filed verbatim under its hash: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, archive.CollateralDir, "20261207T060000Z.json")); err != nil {
 		t.Fatalf("collateral capture not filed: %v", err)
@@ -145,8 +150,8 @@ func TestCompleteRecordsRefusesAnAppComposeThatDoesNotMatch(t *testing.T) {
 
 	// Written this run, and no side served its manifest: that is an error.
 	bad := completeRecords(context.Background(), root, domain, sideBCompose(t), map[string]bool{dir: true}, f, fixtureNow)
-	if archive.HasAppCompose(dir) {
-		t.Fatal("filed an app-compose.json that does not hash to the record's compose hash")
+	if _, err := os.Stat(filepath.Join(archive.DomainDir(root, "dstack", domain), archive.AppComposeDir)); err == nil {
+		t.Fatal("filed an app-compose that no record's quote names")
 	}
 	// Two errors: the missing manifest, and collateral for side-c's platform
 	// (fmspc 90c06f…), which the side-b replay does not hold.
@@ -211,7 +216,7 @@ func TestCompleteRecordsRetriesATransientFailureWithinTheWindow(t *testing.T) {
 			root := t.TempDir()
 			dir := storeFiles(t, root, readSide(t, "side-b"), tc.firstSeen)
 			// Give it its app-compose so that only collateral is missing.
-			if err := archive.AddAppCompose(dir, sideBCompose(t)[[sha256.Size]byte(mustHex(t, "3f1c0132576848e2a482ff609b88029adf4b48bc121924cdf10a9d166429c09d"))]); err != nil {
+			if err := archive.AddAppCompose(root, "dstack", domain, sideBCompose(t)[sideBHash(t)]); err != nil {
 				t.Fatal(err)
 			}
 			if bad := completeRecords(context.Background(), root, domain, nil, nil, f, fixtureNow); bad != tc.want {
@@ -231,4 +236,87 @@ func mustHex(t *testing.T, s string) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func TestIndexListsWhatIsOnFile(t *testing.T) {
+	root := t.TempDir()
+	b := storeSide(t, root, "side-b")
+	c := storeSide(t, root, "side-c")
+	f := &collateral.Fetcher{HTTP: &http.Client{Transport: newReplay(t)}}
+	completeRecords(context.Background(), root, domain, sideBCompose(t), nil, f, fixtureNow)
+
+	changed, err := archive.WriteIndex(root, "dstack", domain)
+	if err != nil || !changed {
+		t.Fatalf("WriteIndex = %v, %v; want a new index", changed, err)
+	}
+	path := filepath.Join(archive.DomainDir(root, "dstack", domain), archive.IndexName)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var idx archive.Index
+	if err := json.Unmarshal(raw, &idx); err != nil {
+		t.Fatal(err)
+	}
+	if idx.Version != 1 || idx.Platform != "dstack" || idx.Domain != domain || len(idx.Records) != 2 {
+		t.Fatalf("index = %+v", idx)
+	}
+	byDir := map[string]archive.IndexRecord{}
+	for i, r := range idx.Records {
+		if i > 0 && r.NotBefore.Before(idx.Records[i-1].NotBefore) {
+			t.Error("records are not in not_before order")
+		}
+		byDir[filepath.Join(archive.DomainDir(root, "dstack", domain), r.CertSHA256, r.QuoteSHA256)] = r
+	}
+	rb, rc := byDir[b], byDir[c]
+	if rb.ComposeHash != "3f1c0132576848e2a482ff609b88029adf4b48bc121924cdf10a9d166429c09d" ||
+		len(rb.Collateral) != 1 || rb.Collateral[0] != "20261207T060000Z.json" || !rb.FirstSeen.Equal(fixtureNow) {
+		t.Errorf("side-b record = %+v", rb)
+	}
+	// side-c's platform is not in the replay, so it has no collateral yet.
+	if !strings.HasPrefix(rc.ComposeHash, "777e1dad") || len(rc.Collateral) != 0 {
+		t.Errorf("side-c record = %+v", rc)
+	}
+	if len(idx.AppCompose) != 1 || idx.AppCompose[0] != rb.ComposeHash {
+		t.Errorf("app_compose = %v", idx.AppCompose)
+	}
+	// Every path the index leads to exists.
+	for _, r := range idx.Records {
+		for _, name := range r.Collateral {
+			if _, err := os.Stat(filepath.Join(archive.DomainDir(root, "dstack", domain), r.CertSHA256, r.QuoteSHA256, archive.CollateralDir, name)); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+
+	// Nothing changed: the index is not rewritten.
+	if changed, err := archive.WriteIndex(root, "dstack", domain); err != nil || changed {
+		t.Fatalf("second WriteIndex = %v, %v; want unchanged", changed, err)
+	}
+	// A new capture changes it.
+	if err := archive.AddCollateral(c, &collateral.Capture{CapturedAt: fixtureNow}); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := archive.WriteIndex(root, "dstack", domain); err != nil || !changed {
+		t.Fatalf("WriteIndex after a capture = %v, %v; want rewritten", changed, err)
+	}
+}
+
+func TestIndexIsNotWrittenOverABrokenArchive(t *testing.T) {
+	root := t.TempDir()
+	dir := storeSide(t, root, "side-b")
+	if _, err := archive.WriteIndex(root, "dstack", domain); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(archive.DomainDir(root, "dstack", domain), archive.IndexName)
+	before, _ := os.ReadFile(path)
+	if err := os.WriteFile(filepath.Join(dir, "bundle", bundle.QuoteName), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := archive.WriteIndex(root, "dstack", domain); err == nil {
+		t.Fatal("indexed an archive whose bundle no longer verifies")
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Error("index changed")
+	}
 }
