@@ -10,7 +10,8 @@
 # comes up), it fetches the evidence bundle from every blue/green side at its
 # platform address (never from the gateway domain, where a holder of a mis-issued
 # certificate could serve one of their own), commits any new one to the
-# `evidence` branch with its app-compose.json and Intel's DCAP collateral, then
+# `evidence` branch with its app-compose.json, Intel's DCAP collateral and a
+# Sigstore timestamp over its quote, then
 # lists every certificate CT knows for the domain and fails on any it cannot
 # explain.
 #
@@ -31,6 +32,9 @@ on:
 
 permissions:
   contents: write
+  # The OIDC token cosign signs the quote timestamps with (keyless). The
+  # certificate names this workflow; nothing else uses the token.
+  id-token: write
 
 concurrency:
   group: archive
@@ -43,11 +47,13 @@ env:
   DOMAIN: router-api.0g.ai
   DSTACK_ZONE: integratenetwork.work
   EVIDENCE_BRANCH: evidence
+  # cosign from github.com/sigstore/cosign, for the quote timestamps.
+  COSIGN_VERSION: v3.1.4
 
 jobs:
   archive:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -63,6 +69,12 @@ jobs:
       - name: Install pctrust-monitor
         run: go install "github.com/0gfoundation/0g-pc-trust/monitor/cmd/pctrust-monitor@${MONITOR_REF}"
 
+      - name: Install cosign
+        env:
+          # cosign needs a newer Go than the monitor; let go install fetch it.
+          GOTOOLCHAIN: auto
+        run: go install "github.com/sigstore/cosign/v3/cmd/cosign@${COSIGN_VERSION}"
+
       - name: Check out the evidence branch
         run: |
           if git ls-remote --exit-code --heads origin "$EVIDENCE_BRANCH" >/dev/null; then
@@ -73,7 +85,9 @@ jobs:
           fi
 
       - name: Archive evidence bundles
-        run: pctrust-monitor archive -domain "$DOMAIN" -out store -dstack-zone "$DSTACK_ZONE"
+        run: |
+          pctrust-monitor archive -domain "$DOMAIN" -out store -dstack-zone "$DSTACK_ZONE" \
+            -cosign "$(go env GOPATH)/bin/cosign"
 
       - name: Commit new bundles
         if: always()

@@ -8,7 +8,8 @@ Open source, so that anyone can run an independent copy.
 - **`archive`** fetches the evidence bundle of every gateway CVM and stores each
   new one in the records repository, write-once, together with what a later
   verification needs and cannot get once the CVM is gone: its app-compose
-  manifest and Intel's DCAP collateral. It also keeps a per-domain `index.json`
+  manifest, Intel's DCAP collateral, and a Sigstore timestamp over its quote. It
+  also keeps a per-domain `index.json`
   listing every record, for readers that cannot list directories.
 - **`ctcheck`** lists every certificate Certificate Transparency knows for the
   gateway domain and checks each one against the archive.
@@ -82,7 +83,7 @@ An unreachable endpoint is only a warning: a standby can be down.
 
 Verifying a certificate later ([`pcverify cert`, 0g-pc-e2ee
 `protocol/GATEWAY-EVIDENCE.md`](https://github.com/0gfoundation/0g-pc-e2ee/blob/main/protocol/GATEWAY-EVIDENCE.md))
-needs two things the bundle does not contain, and both are filed next to it:
+needs three things the bundle does not contain, and all are filed next to it:
 
 - **The app-compose manifest** the quote's compose hash names. It is what gets
   compared with a published release. `archive` fetches it from each side
@@ -107,25 +108,39 @@ needs two things the bundle does not contain, and both are filed next to it:
   chains are present. An error page served with status 200, the wrong item or an
   expired cache is refused and retried on the next run. Intel's signatures are
   left to the verifier.
+- **A timestamp over the quote** (`timestamps/<time>.sigstore.json`): a Sigstore
+  bundle signing the record's `quote.json`, whose transparency-log entry (and
+  timestamp-authority token) show the quote existed by then. Nothing else in a
+  record bounds when the quote was made, and without that bound a capture from
+  before a TCB recovery would vouch for a quote made after it (GATEWAY-EVIDENCE.md
+  §7). `archive -cosign <path>` obtains one for every record that has none by
+  running `cosign sign-blob --yes --bundle`, keyless: in GitHub Actions the job
+  needs `id-token: write`, and the certificate names the workflow that ran. The
+  monitor stays standard-library only; the signing is cosign's. It checks that the
+  result is a bundle over that `quote.json` with a log entry before filing it, and
+  leaves verifying it to the verifier. Without `-cosign` no timestamps are taken.
 
 What fails the run depends on whether retrying can help:
 
 | Failure | In the run that writes the record | While the record is under 7 days old | Later |
 | --- | --- | --- | --- |
 | permanent: the quote cannot be read (PCK chain, compose hash), Intel does not know its platform, no side serves its app-compose | fails | warning | warning |
-| may pass on retry: the network, a PCS error, a response refused by the checks | fails | fails | warning |
+| may pass on retry: the network, a PCS error, a response refused by the checks, a timestamp that cannot be obtained | fails | fails | warning |
 
 A record is filed after the consistency checks only, so its quote may be one this
 code cannot read: a forged bundle, or a quote format newer than this code. A record
 is never removed, so if such a failure failed every run, one bad record would keep
 the job red for good and hide the alerts it exists for. A collateral capture is
 worth most near the certificate's issuance; after a week, what Intel serves is
-simply current collateral, still filed when it can be. A `first_seen` in the
-future counts as old.
+simply current collateral, still filed when it can be. A timestamp is retried on
+every run until one is filed, but obtained late it only holds the record to a later
+time, so it fails the run on the same schedule. A `first_seen` in the future counts
+as old.
 
-Neither is trusted for being in the archive. The verifier checks the manifest's
-hash against the quote and the collateral's signatures against Intel's root, and
-takes the collateral's time from its signed issue dates.
+None is trusted for being in the archive. The verifier checks the manifest's
+hash against the quote, the collateral's signatures against Intel's root, and the
+timestamp against Sigstore's; it takes the time it evaluates the collateral at from
+the collateral's signed issue dates and the timestamp.
 
 ### Layout in the records repository
 
@@ -134,6 +149,7 @@ evidence/<platform>/<domain>/              (on the evidence branch)
     <cert_sha256>/<quote_sha256>/          one record
         bundle/                            every bundle file, byte for byte as served
         collateral/<time>.json             Intel DCAP collateral, captured when first seen
+        timestamps/<time>.sigstore.json    Sigstore timestamp over bundle/quote.json
         meta.json                          first seen, source URL, and a summary of the bundle
     app-compose/<compose_hash>.json        manifests, named by their SHA-256
     index.json                             every record, derived (see below)
@@ -143,8 +159,8 @@ ct/<domain>.json                           certificates explained by hand (see b
 `<cert_sha256>` is the SHA-256 of the leaf certificate in DER form, the value
 Certificate Transparency tools call the certificate's SHA-256; `<quote_sha256>`
 is the SHA-256 of `quote.json` as served. `bundle/` and `meta.json` are written
-once and never changed; manifests and collateral captures are added when
-missing and never replaced. `meta.json` is a convenience; `ctcheck` recomputes everything from
+once and never changed; manifests, collateral captures and timestamps are added
+when missing and never replaced. `meta.json` is a convenience; `ctcheck` recomputes everything from
 `bundle/` and fails if a stored bundle no longer passes, sits under the wrong
 names, or a manifest is not named by its SHA-256.
 
@@ -152,10 +168,10 @@ names, or a manifest is not named by its SHA-256.
 directories, such as a web page reading `raw.githubusercontent.com`. Every other
 path follows from content the reader already holds (a certificate gives
 `<cert_sha256>`, a quote its compose hash), except two: which quotes a
-certificate has, and the names of the collateral captures. The index lists, per
-record, the certificate and quote digests, the validity dates, `first_seen`, the
-compose hash the quote claims and the collateral file names, plus the manifests
-on file. `archive` rebuilds it at the end of every run and rewrites it only when
+certificate has, and the names of the collateral captures and timestamps. The
+index lists, per record, the certificate and quote digests, the validity dates,
+`first_seen`, the compose hash the quote claims, and the collateral and timestamp
+file names, plus the manifests on file. `archive` rebuilds it at the end of every run and rewrites it only when
 it changes; it never writes one over an archive that fails to load. It is not
 evidence: a verifier takes paths from it and checks what it fetches.
 

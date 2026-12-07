@@ -3,8 +3,11 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"github.com/0gfoundation/0g-pc-trust/monitor/internal/stamp"
 	"io"
 	"net/http"
 	"os"
@@ -115,7 +118,7 @@ func TestCompleteRecordsAddsCompanionsOnce(t *testing.T) {
 	f := &collateral.Fetcher{HTTP: &http.Client{Transport: rt}}
 	now := time.Date(2026, 12, 7, 6, 0, 0, 0, time.UTC)
 
-	if bad := completeRecords(context.Background(), root, domain, sideBCompose(t), map[string]bool{dir: true}, f, now); bad != 0 {
+	if bad := completeRecords(context.Background(), root, domain, sideBCompose(t), map[string]bool{dir: true}, f, nil, now); bad != 0 {
 		t.Fatalf("completeRecords reported %d errors", bad)
 	}
 	want, _ := os.ReadFile("testdata/app-compose-side-b.json")
@@ -132,7 +135,7 @@ func TestCompleteRecordsAddsCompanionsOnce(t *testing.T) {
 
 	// A second run finds both present, fetches nothing and replaces nothing.
 	calls := rt.calls
-	if bad := completeRecords(context.Background(), root, domain, nil, nil, f, now.Add(time.Hour)); bad != 0 {
+	if bad := completeRecords(context.Background(), root, domain, nil, nil, f, nil, now.Add(time.Hour)); bad != 0 {
 		t.Fatalf("second run reported %d errors", bad)
 	}
 	if rt.calls != calls {
@@ -149,7 +152,7 @@ func TestCompleteRecordsRefusesAnAppComposeThatDoesNotMatch(t *testing.T) {
 	f := &collateral.Fetcher{HTTP: &http.Client{Transport: newReplay(t)}}
 
 	// Written this run, and no side served its manifest: that is an error.
-	bad := completeRecords(context.Background(), root, domain, sideBCompose(t), map[string]bool{dir: true}, f, fixtureNow)
+	bad := completeRecords(context.Background(), root, domain, sideBCompose(t), map[string]bool{dir: true}, f, nil, fixtureNow)
 	if _, err := os.Stat(filepath.Join(archive.DomainDir(root, "dstack", domain), archive.AppComposeDir)); err == nil {
 		t.Fatal("filed an app-compose that no record's quote names")
 	}
@@ -161,7 +164,7 @@ func TestCompleteRecordsRefusesAnAppComposeThatDoesNotMatch(t *testing.T) {
 
 	// After that run neither is an error: no side serving the manifest is a CVM
 	// that is gone, and Intel not knowing the platform will not change.
-	if bad := completeRecords(context.Background(), root, domain, nil, nil, f, fixtureNow); bad != 0 {
+	if bad := completeRecords(context.Background(), root, domain, nil, nil, f, nil, fixtureNow); bad != 0 {
 		t.Errorf("later run: %d errors, want 0", bad)
 	}
 }
@@ -183,11 +186,11 @@ func TestCompleteRecordsFailsAnUnreadableQuoteOnce(t *testing.T) {
 	dir := storeFiles(t, root, files, fixtureNow)
 	f := &collateral.Fetcher{HTTP: &http.Client{Transport: newReplay(t)}}
 
-	if bad := completeRecords(context.Background(), root, domain, sideBCompose(t), map[string]bool{dir: true}, f, fixtureNow); bad != 1 {
+	if bad := completeRecords(context.Background(), root, domain, sideBCompose(t), map[string]bool{dir: true}, f, nil, fixtureNow); bad != 1 {
 		t.Errorf("run that writes it: %d errors, want 1", bad)
 	}
 	for i := 0; i < 2; i++ {
-		if bad := completeRecords(context.Background(), root, domain, sideBCompose(t), nil, f, fixtureNow.Add(time.Duration(i)*time.Minute)); bad != 0 {
+		if bad := completeRecords(context.Background(), root, domain, sideBCompose(t), nil, f, nil, fixtureNow.Add(time.Duration(i)*time.Minute)); bad != 0 {
 			t.Errorf("later run %d: %d errors, want 0", i, bad)
 		}
 	}
@@ -219,7 +222,7 @@ func TestCompleteRecordsRetriesATransientFailureWithinTheWindow(t *testing.T) {
 			if err := archive.AddAppCompose(root, "dstack", domain, sideBCompose(t)[sideBHash(t)]); err != nil {
 				t.Fatal(err)
 			}
-			if bad := completeRecords(context.Background(), root, domain, nil, nil, f, fixtureNow); bad != tc.want {
+			if bad := completeRecords(context.Background(), root, domain, nil, nil, f, nil, fixtureNow); bad != tc.want {
 				t.Errorf("%d errors, want %d", bad, tc.want)
 			}
 			if archive.HasCollateral(dir) {
@@ -243,7 +246,7 @@ func TestIndexListsWhatIsOnFile(t *testing.T) {
 	b := storeSide(t, root, "side-b")
 	c := storeSide(t, root, "side-c")
 	f := &collateral.Fetcher{HTTP: &http.Client{Transport: newReplay(t)}}
-	completeRecords(context.Background(), root, domain, sideBCompose(t), nil, f, fixtureNow)
+	completeRecords(context.Background(), root, domain, sideBCompose(t), nil, f, nil, fixtureNow)
 
 	changed, err := archive.WriteIndex(root, "dstack", domain)
 	if err != nil || !changed {
@@ -318,5 +321,94 @@ func TestIndexIsNotWrittenOverABrokenArchive(t *testing.T) {
 	}
 	if after, _ := os.ReadFile(path); string(after) != string(before) {
 		t.Error("index changed")
+	}
+}
+
+// fakeSigner returns a bundle-shaped document over whatever it is asked to sign, or
+// fails, counting calls.
+type fakeSigner struct {
+	fail  bool
+	calls int
+}
+
+func (s *fakeSigner) Sign(_ context.Context, path string) ([]byte, error) {
+	s.calls++
+	if s.fail {
+		return nil, errors.New("no OIDC token")
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	d := sha256.Sum256(b)
+	return json.Marshal(map[string]any{
+		"mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+		"verificationMaterial": map[string]any{
+			"certificate": map[string]any{"rawBytes": "MIIC"},
+			"tlogEntries": []any{map[string]any{"logIndex": "1"}},
+		},
+		"messageSignature": map[string]any{
+			"messageDigest": map[string]any{"algorithm": "SHA2_256", "digest": base64.StdEncoding.EncodeToString(d[:])},
+			"signature":     "MEUC",
+		},
+	})
+}
+
+// Every record gets a timestamp over its quote.json, once (GATEWAY-EVIDENCE.md §5.4),
+// and the index names it.
+func TestCompleteRecordsTimestampsOnce(t *testing.T) {
+	root := t.TempDir()
+	dir := storeSide(t, root, "side-b")
+	f := &collateral.Fetcher{HTTP: &http.Client{Transport: newReplay(t)}}
+	s := &fakeSigner{}
+	if bad := completeRecords(context.Background(), root, domain, sideBCompose(t), map[string]bool{dir: true}, f, s, fixtureNow); bad != 0 {
+		t.Fatalf("completeRecords reported %d errors", bad)
+	}
+	name := archive.TimestampFileName(fixtureNow)
+	b, err := os.ReadFile(filepath.Join(dir, archive.TimestampDir, name))
+	if err != nil {
+		t.Fatalf("timestamp not filed: %v", err)
+	}
+	quote, _ := os.ReadFile(filepath.Join(dir, "bundle", bundle.QuoteName))
+	if err := stamp.Check(b, quote); err != nil {
+		t.Fatalf("the filed timestamp is not over quote.json: %v", err)
+	}
+
+	if bad := completeRecords(context.Background(), root, domain, nil, nil, f, s, fixtureNow.Add(time.Hour)); bad != 0 || s.calls != 1 {
+		t.Fatalf("second run: %d errors, %d signing calls, want 0 and 1", bad, s.calls)
+	}
+
+	if _, err := archive.WriteIndex(root, "dstack", domain); err != nil {
+		t.Fatal(err)
+	}
+	idx, _ := os.ReadFile(filepath.Join(archive.DomainDir(root, "dstack", domain), archive.IndexName))
+	if !strings.Contains(string(idx), `"timestamps": [`+"\n"+`        "`+name+`"`) {
+		t.Errorf("index.json does not list the timestamp:\n%s", idx)
+	}
+}
+
+// A timestamp that cannot be obtained fails the run while the record is new, and is
+// retried on every run after; a record past the window only warns.
+func TestCompleteRecordsTimestampFailure(t *testing.T) {
+	root := t.TempDir()
+	dir := storeSide(t, root, "side-b")
+	f := &collateral.Fetcher{HTTP: &http.Client{Transport: newReplay(t)}}
+	s := &fakeSigner{fail: true}
+	if bad := completeRecords(context.Background(), root, domain, sideBCompose(t), map[string]bool{dir: true}, f, s, fixtureNow); bad != 1 {
+		t.Fatalf("new record: %d errors, want 1", bad)
+	}
+	if archive.HasTimestamp(dir) {
+		t.Fatal("a failed signing left a timestamp")
+	}
+	late := fixtureNow.Add(collateralWindow + time.Hour)
+	if bad := completeRecords(context.Background(), root, domain, nil, nil, f, s, late); bad != 0 {
+		t.Fatalf("record past the window: %d errors, want 0", bad)
+	}
+	if s.calls != 2 {
+		t.Fatalf("%d signing attempts, want one per run", s.calls)
+	}
+	s.fail = false
+	if bad := completeRecords(context.Background(), root, domain, nil, nil, f, s, late); bad != 0 || !archive.HasTimestamp(dir) {
+		t.Fatalf("retry: %d errors, timestamp filed %v", bad, archive.HasTimestamp(dir))
 	}
 }

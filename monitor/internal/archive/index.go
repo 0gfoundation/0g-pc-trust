@@ -43,6 +43,8 @@ type IndexRecord struct {
 	ComposeHash string `json:"compose_hash,omitempty"`
 	// Collateral names the files in collateral/, oldest first.
 	Collateral []string `json:"collateral"`
+	// Timestamps names the files in timestamps/, oldest first; omitted when none.
+	Timestamps []string `json:"timestamps,omitempty"`
 }
 
 const indexVersion = 1
@@ -110,6 +112,7 @@ func indexRecord(e Entry) (IndexRecord, error) {
 			r.Collateral = append(r.Collateral, c.Name())
 		}
 	}
+	r.Timestamps = timestampNames(e.Dir)
 	return r, nil
 }
 

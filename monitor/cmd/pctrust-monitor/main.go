@@ -2,7 +2,7 @@
 // Certificate Transparency against the archive.
 //
 //	pctrust-monitor archive -domain router-api.0g.ai -out <records checkout> \
-//	    -dstack-zone integratenetwork.work -dstack-labels a,b,c
+//	    -dstack-zone integratenetwork.work -dstack-labels a,b,c [-cosign cosign]
 //	pctrust-monitor ctcheck -domain router-api.0g.ai -archive <records checkout> \
 //	    -known <records checkout>/ct/known.json
 //
@@ -34,6 +34,7 @@ import (
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/collateral"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/ct"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/discover"
+	"github.com/0gfoundation/0g-pc-trust/monitor/internal/stamp"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/tdx"
 )
 
@@ -82,6 +83,7 @@ func runArchive(args []string) int {
 	suffixes := fs.String("platform-suffix", "phala.network", "accepted cluster domains, comma-separated")
 	timeout := fs.Duration("timeout", 2*time.Minute, "overall timeout")
 	pccs := fs.String("pccs", "", "fetch Intel collateral through this PCCS mirror (e.g. https://pccs.phala.network) instead of Intel PCS")
+	cosign := fs.String("cosign", "", "timestamp each record's quote.json with this cosign binary (keyless; in GitHub Actions needs id-token: write); empty skips timestamps")
 	var endpoints listFlag
 	fs.Var(&endpoints, "endpoint", "extra evidence URL ending in /evidences/, at a platform address, never at the domain itself (repeatable)")
 	fs.Parse(args)
@@ -162,7 +164,11 @@ func runArchive(args []string) int {
 		}
 	}
 	fetcher := &collateral.Fetcher{HTTP: &http.Client{Timeout: 30 * time.Second}, Mirror: *pccs}
-	bad += completeRecords(ctx, *out, *domain, composes, written, fetcher, now)
+	var signer stamp.Signer
+	if *cosign != "" {
+		signer = stamp.Cosign{Path: *cosign}
+	}
+	bad += completeRecords(ctx, *out, *domain, composes, written, fetcher, signer, now)
 	if changed, err := archive.WriteIndex(*out, "dstack", *domain); err != nil {
 		fmt.Fprintf(os.Stderr, "FAIL: index: %v\n", err)
 		bad++
@@ -189,7 +195,8 @@ const collateralWindow = 7 * 24 * time.Hour
 //
 //   - the app-compose its quote names by compose hash, filed once per domain under
 //     that hash, from the ones the sides served this run;
-//   - a collateral capture, for the platform named in the quote's PCK certificate.
+//   - a collateral capture, for the platform named in the quote's PCK certificate;
+//   - a timestamp over its quote.json (§5.4), when signer is set.
 //
 // It returns the number of errors, and decides what is one by whether retrying
 // can help. A record is filed after only a consistency check (bundle.Verify), so
@@ -201,8 +208,10 @@ const collateralWindow = 7 * 24 * time.Hour
 // does not know and for an app-compose no side serves. A failure that may
 // pass on retry (the network, a PCS error, a response refused by the checks) keeps
 // failing the run while the record is within collateralWindow of first being seen.
+// A timestamp is held to the same window: every failure to obtain one may pass on
+// retry, and one obtained late only holds the record to a later time.
 func completeRecords(ctx context.Context, root, domain string, composes map[[sha256.Size]byte][]byte,
-	written map[string]bool, fetcher *collateral.Fetcher, now time.Time) int {
+	written map[string]bool, fetcher *collateral.Fetcher, signer stamp.Signer, now time.Time) int {
 	entries, err := archive.Load(root, "dstack", domain)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "FAIL: archive: %v\n", err)
@@ -224,10 +233,22 @@ func completeRecords(ctx context.Context, root, domain string, composes map[[sha
 		if seen, err := archive.FirstSeen(e.Dir); err == nil && !seen.After(now) && now.Sub(seen) < collateralWindow {
 			young = true
 		}
-		qb, err := os.ReadFile(filepath.Join(e.Dir, "bundle", bundle.QuoteName))
+		quotePath := filepath.Join(e.Dir, "bundle", bundle.QuoteName)
+		qb, err := os.ReadFile(quotePath)
 		if err != nil {
 			report(true, e.Dir, "%v", err)
 			continue
+		}
+		// The timestamp first: it needs only the file, so it does not wait on the quote
+		// being readable, and it is worth most the sooner it is obtained.
+		if signer != nil && !archive.HasTimestamp(e.Dir) {
+			if b, err := stamp.Obtain(ctx, signer, quotePath); err != nil {
+				report(young, e.Dir, "timestamp: %v", err)
+			} else if name, err := archive.AddTimestamp(e.Dir, b, now); err != nil {
+				report(true, e.Dir, "timestamp: %v", err)
+			} else {
+				fmt.Printf("%s: added %s/%s\n", e.Dir, archive.TimestampDir, name)
+			}
 		}
 		qj, err := tdx.ParseQuoteJSON(qb)
 		if err != nil {
