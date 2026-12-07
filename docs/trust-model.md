@@ -119,9 +119,11 @@ given connection-time guarantees without running verification code.
 
 - **The TEE hardware and its attestation** (Intel TDX, and NVIDIA confidential
   computing where providers use it).
-- **The publisher's approvals.** 0G's publishing multisig decides which
-  deployments enter the registry. Every approval is public, permanent and linked
-  to its original and review report, so a bad approval can be found and
+- **The publisher's approvals.** 0G's publisher decides which deployments enter
+  the registry. The publisher is one address: a multisig or a single key, and
+  which one is public on chain. A single key is one secret away from approving
+  anything; a multisig needs several. Every approval is public, permanent and
+  linked to its original and review report, so a bad approval can be found and
   attributed, but it is not prevented.
 - **The verification code you run**: the SDKs and `pcverify` are open source, and
   their releases are signed.
@@ -137,7 +139,7 @@ given connection-time guarantees without running verification code.
     mitigation is cross-checking several independent nodes operated by different
     parties; the target is a light client inside the TEE that verifies finalized
     headers and state proofs.
-- **The guardian and publishing multisigs, for revocation.** Either can revoke an
+- **The guardian and the publisher, for revocation.** Either can revoke an
   entry, which can make the service unavailable. Either can also mark an entry
   compromised from a past block, which retroactively turns that period of history
   untrusted. Neither can approve anything through these actions, and every one of

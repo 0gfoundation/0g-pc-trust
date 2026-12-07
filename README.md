@@ -21,7 +21,9 @@ the pieces that let anyone verify it:
 
 > **Status:** early. The layout and the design are settled. Implemented so far:
 > evidence-bundle archiving and the Certificate Transparency check in
-> [`monitor/`](monitor/). Everything else is not implemented yet.
+> [`monitor/`](monitor/), and the registry contract in
+> [`contracts/`](contracts/) (tested, not deployed). Everything else is not
+> implemented yet.
 
 ## How verification works
 
