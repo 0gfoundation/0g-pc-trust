@@ -172,17 +172,29 @@ func runArchive(args []string) int {
 	return 0
 }
 
+// collateralWindow is how long after a record is first stored a failure to capture
+// its collateral fails the run. The capture is worth most near the certificate's
+// issuance; after this, what Intel serves is simply current collateral, still
+// filed when it can be, but not worth keeping the run red for.
+const collateralWindow = 7 * 24 * time.Hour
+
 // completeRecords adds what a record needs beyond its bundle
 // (GATEWAY-EVIDENCE.md §4, §5.2) to every record for domain that lacks it:
 //
 //   - app-compose.json, from the ones the sides served this run, when one hashes to
-//     the compose hash the record's quote names. A CVM that is gone can no longer
-//     serve it, so its absence is an error only for a record written this run.
+//     the compose hash the record's quote names;
 //   - a collateral capture, for the platform named in the quote's PCK certificate.
-//     Intel serves only current collateral, so a capture that fails is an error:
-//     every run it stays missing is history that cannot be recovered.
 //
-// It returns the number of errors.
+// It returns the number of errors, and decides what is one by whether retrying
+// can help. A record is filed after only a consistency check (bundle.Verify), so
+// its quote may be one this code cannot read: a forged bundle, or a quote format
+// newer than this code. Such a failure is permanent, and a record is never
+// removed, so it fails the run once, in the run that writes the record, and is
+// only a warning after that; otherwise one bad record would keep every later run
+// red and drown the alerts the runs exist for. The same goes for a platform Intel
+// does not know and for an app-compose.json no side serves. A failure that may
+// pass on retry (the network, a PCS error, a response refused by the checks) keeps
+// failing the run while the record is within collateralWindow of first being seen.
 func completeRecords(ctx context.Context, root, domain string, composes map[[sha256.Size]byte][]byte,
 	written map[string]bool, fetcher *collateral.Fetcher, now time.Time) int {
 	entries, err := archive.Load(root, "dstack", domain)
@@ -191,46 +203,59 @@ func completeRecords(ctx context.Context, root, domain string, composes map[[sha
 		return 1
 	}
 	bad := 0
-	fail := func(dir, format string, a ...any) {
-		fmt.Fprintf(os.Stderr, "FAIL: %s: %s\n", dir, fmt.Sprintf(format, a...))
-		bad++
+	report := func(fail bool, dir, format string, a ...any) {
+		level := "warn"
+		if fail {
+			level = "FAIL"
+			bad++
+		}
+		fmt.Fprintf(os.Stderr, "%s: %s: %s\n", level, dir, fmt.Sprintf(format, a...))
 	}
 	captures := map[string]*collateral.Capture{} // one capture per platform per run
 	for _, e := range entries {
+		isNew := written[e.Dir]
+		young := isNew
+		if seen, err := archive.FirstSeen(e.Dir); err == nil && !seen.After(now) && now.Sub(seen) < collateralWindow {
+			young = true
+		}
 		qb, err := os.ReadFile(filepath.Join(e.Dir, "bundle", bundle.QuoteName))
 		if err != nil {
-			fail(e.Dir, "%v", err)
+			report(true, e.Dir, "%v", err)
 			continue
 		}
 		qj, err := tdx.ParseQuoteJSON(qb)
 		if err != nil {
-			fail(e.Dir, "quote: %v", err)
+			report(isNew, e.Dir, "quote cannot be read, so the record cannot be completed: %v", err)
 			continue
 		}
 		if !archive.HasAppCompose(e.Dir) {
 			h, err := qj.ComposeHash()
 			switch ac, found := composes[h]; {
-			case err != nil && written[e.Dir]:
-				fail(e.Dir, "cannot tell which app-compose.json belongs to it: %v", err)
 			case err != nil:
+				report(isNew, e.Dir, "cannot tell which app-compose.json belongs to it: %v", err)
 			case found:
 				if err := archive.AddAppCompose(e.Dir, ac); err != nil {
-					fail(e.Dir, "app-compose: %v", err)
+					report(true, e.Dir, "app-compose: %v", err)
 				} else {
 					fmt.Printf("%s: added app-compose.json (compose hash %x)\n", e.Dir, h)
 				}
-			case written[e.Dir]:
-				fail(e.Dir, "no side served the app-compose.json for compose hash %x", h)
+			case isNew:
+				report(true, e.Dir, "no side served the app-compose.json for compose hash %x", h)
 			}
 		}
 		if !archive.HasCollateral(e.Dir) {
-			c, err := capture(ctx, qj, fetcher, captures, now)
-			if err != nil {
-				fail(e.Dir, "collateral: %v", err)
-			} else if err := archive.AddCollateral(e.Dir, c); err != nil {
-				fail(e.Dir, "collateral: %v", err)
-			} else {
-				fmt.Printf("%s: added collateral/%s\n", e.Dir, c.FileName())
+			c, permanent, err := capture(ctx, qj, fetcher, captures, now)
+			switch {
+			case err != nil && permanent:
+				report(isNew, e.Dir, "collateral cannot be captured: %v", err)
+			case err != nil:
+				report(young, e.Dir, "collateral: %v", err)
+			default:
+				if err := archive.AddCollateral(e.Dir, c); err != nil {
+					report(true, e.Dir, "collateral: %v", err)
+				} else {
+					fmt.Printf("%s: added collateral/%s\n", e.Dir, c.FileName())
+				}
 			}
 		}
 	}
@@ -238,27 +263,27 @@ func completeRecords(ctx context.Context, root, domain string, composes map[[sha
 }
 
 // capture returns the collateral for the platform that signed q, fetching it once
-// per platform per run.
+// per platform per run. permanent reports an error retrying cannot fix: the quote
+// names no readable PCK certificate, or Intel does not know its platform.
 func capture(ctx context.Context, qj *tdx.QuoteJSON, f *collateral.Fetcher,
-	cache map[string]*collateral.Capture, now time.Time) (*collateral.Capture, error) {
+	cache map[string]*collateral.Capture, now time.Time) (c *collateral.Capture, permanent bool, err error) {
 	chain, err := qj.Quote.PCKChain()
 	if err != nil {
-		return nil, err
+		return nil, true, err
 	}
 	fmspc, ca, err := tdx.PCKInfo(chain[0])
 	if err != nil {
-		return nil, err
+		return nil, true, err
 	}
 	key := fmspc + "/" + ca
 	if c, ok := cache[key]; ok {
-		return c, nil
+		return c, false, nil
 	}
-	c, err := f.Capture(ctx, fmspc, ca, now)
-	if err != nil {
-		return nil, err
+	if c, err = f.Capture(ctx, fmspc, ca, now); err != nil {
+		return nil, errors.Is(err, collateral.ErrUnknownPlatform), err
 	}
 	cache[key] = c
-	return c, nil
+	return c, false, nil
 }
 
 // checkEndpoint refuses an evidence URL served under the gateway domain.

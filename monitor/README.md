@@ -94,8 +94,7 @@ needs two things the bundle does not contain, and both are filed next to it:
   a TCB recovery after the certificate was issued would otherwise be applied to a
   quote made before it. `archive` captures it the first time it sees a record
   without one, as the HTTP responses keyed by the exact URLs go-tdx-guest
-  requests, so a verifier replays them unchanged. A capture that fails fails the
-  run: every run it stays missing is history that cannot be fetched again.
+  requests, so a verifier replays them unchanged.
   `-pccs <url>` fetches through a PCCS mirror instead of Intel PCS; responses are
   recorded under the Intel URLs either way, and are signed by Intel either way.
   Because a capture is never replaced, each response is checked before it is
@@ -105,6 +104,21 @@ needs two things the bundle does not contain, and both are filed next to it:
   chains are present. An error page served with status 200, the wrong item or an
   expired cache is refused and retried on the next run. Intel's signatures are
   left to the verifier.
+
+What fails the run depends on whether retrying can help:
+
+| Failure | In the run that writes the record | While the record is under 7 days old | Later |
+| --- | --- | --- | --- |
+| permanent: the quote cannot be read (PCK chain, compose hash), Intel does not know its platform, no side serves its `app-compose.json` | fails | warning | warning |
+| may pass on retry: the network, a PCS error, a response refused by the checks | fails | fails | warning |
+
+A record is filed after the consistency checks only, so its quote may be one this
+code cannot read: a forged bundle, or a quote format newer than this code. A record
+is never removed, so if such a failure failed every run, one bad record would keep
+the job red for good and hide the alerts it exists for. A collateral capture is
+worth most near the certificate's issuance; after a week, what Intel serves is
+simply current collateral, still filed when it can be. A `first_seen` in the
+future counts as old.
 
 Neither is trusted for being in the archive. The verifier checks the manifest's
 hash against the quote and the collateral's signatures against Intel's root, and

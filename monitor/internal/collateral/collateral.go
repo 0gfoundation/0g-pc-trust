@@ -62,6 +62,20 @@ const qeIdentityChainHeader = "Sgx-Enclave-Identity-Issuer-Chain"
 // maxBody bounds one collateral response. A PCK CRL is the largest, a few KB.
 const maxBody = 1 << 20
 
+// StatusError is a collateral request answered with a status other than 200.
+type StatusError struct {
+	URL    string
+	Status int
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("GET %s: %d %s", e.URL, e.Status, http.StatusText(e.Status))
+}
+
+// ErrUnknownPlatform reports that Intel has no TCB Info for the FMSPC: no genuine
+// quote names such a platform, so asking again will not help.
+var ErrUnknownPlatform = errors.New("Intel has no TCB Info for this platform")
+
 // Response is one captured HTTP response.
 type Response struct {
 	URL     string            `json:"url"`    // the Intel URL go-tdx-guest requests
@@ -103,6 +117,10 @@ func (f *Fetcher) Capture(ctx context.Context, fmspc, ca string, now time.Time) 
 	for _, it := range items {
 		u := it.url
 		r, err := f.get(ctx, u)
+		var se *StatusError
+		if u == TCBInfoURL(fmspc) && errors.As(err, &se) && se.Status == http.StatusNotFound {
+			return nil, fmt.Errorf("%w: %v", ErrUnknownPlatform, err)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -153,7 +171,7 @@ func (f *Fetcher) get(ctx context.Context, intelURL string) (*Response, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET %s: %s", src, resp.Status)
+		return nil, &StatusError{URL: src, Status: resp.StatusCode}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
