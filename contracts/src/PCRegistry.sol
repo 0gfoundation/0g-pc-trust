@@ -21,7 +21,8 @@ pragma solidity 0.8.30;
 /// - A record ends at most once: retired or revoked. A retired record can still be
 ///   revoked later.
 /// - `compromisedFrom` is the one caller-supplied block. It is written at most once,
-///   within the record's approval period, and never changes the other blocks.
+///   within the record's trust period (from `eff` to revocation, or to now), and
+///   never changes a block already written. A compromised record is always revoked.
 contract PCRegistry {
     // ---------------------------------------------------------------- types
 
@@ -202,23 +203,27 @@ contract PCRegistry {
     }
 
     /// @notice Record that this deployment was compromised from `fromBlock` on.
-    /// `fromBlock` must lie within the approval period: at or after `eff`, and at
-    /// or before both its end (retirement, else revocation) and the current block.
-    /// If the record is still approved, it is also revoked at this block.
+    /// `fromBlock` must lie within the trust period: at or after `eff`, and at or
+    /// before the revocation block if there is one, else the current block.
+    ///
+    /// The bound is revocation, not retirement, on purpose: a retired record stays
+    /// trusted for the certificates issued before it was retired, for up to their
+    /// lifetime, so a compromise after retirement (a key stolen from a
+    /// decommissioned machine) must be expressible too.
+    ///
+    /// A record not yet revoked is also revoked at this block.
     function markCompromised(bytes32 id, uint64 fromBlock, string calldata reason) external onlyPublisherOrGuardian {
         Record storage r = _existing(id);
         if (r.compromisedFrom != 0) revert AlreadyMarkedCompromised(id);
 
-        uint64 latest = uint64(block.number);
-        uint64 end = r.ret != 0 ? r.ret : r.rev;
-        if (end != 0 && end < latest) latest = end;
+        uint64 latest = r.rev != 0 ? r.rev : uint64(block.number);
         if (fromBlock < r.eff || fromBlock > latest) {
             revert CompromiseOutOfRange(id, fromBlock, r.eff, latest);
         }
 
         r.compromisedFrom = fromBlock;
         emit CompromiseMarked(id, fromBlock, reason);
-        if (r.ret == 0 && r.rev == 0) {
+        if (r.rev == 0) {
             r.rev = uint64(block.number);
             emit Revoked(id, r.rev, reason);
         }

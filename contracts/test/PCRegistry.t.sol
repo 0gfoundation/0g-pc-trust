@@ -246,25 +246,27 @@ contract PCRegistryTest is Test {
         vm.stopPrank();
     }
 
-    function test_markCompromisedBoundedByRetirement() public {
+    function test_markCompromisedAfterRetirementReachesNow() public {
+        // A retired record is still trusted for the certificates issued before
+        // retirement, so a compromise after retirement can be recorded.
         bytes32 id = _publish(DIGEST);
         vm.roll(150);
         vm.prank(publisher);
         reg.retire(id);
         vm.roll(300);
         vm.startPrank(guardian);
-        vm.expectRevert(abi.encodeWithSelector(PCRegistry.CompromiseOutOfRange.selector, id, 151, 100, 150));
-        reg.markCompromised(id, 151, "");
-        reg.markCompromised(id, 150, "");
+        vm.expectRevert(abi.encodeWithSelector(PCRegistry.CompromiseOutOfRange.selector, id, 301, 100, 300));
+        reg.markCompromised(id, 301, "");
+        reg.markCompromised(id, 250, "key stolen from a decommissioned machine");
         vm.stopPrank();
         PCRegistry.Record memory r = reg.getRecord(id);
-        // A retired record is no longer approved, so marking it does not revoke it.
-        assertEq(r.rev, 0);
         assertEq(r.ret, 150);
-        assertEq(r.compromisedFrom, 150);
+        assertEq(r.compromisedFrom, 250);
+        // Compromised means no longer trusted: the call revokes it as well.
+        assertEq(r.rev, 300);
     }
 
-    function test_markCompromisedRetiredThenRevokedUsesRetirement() public {
+    function test_markCompromisedRetiredThenRevokedUsesRevocation() public {
         bytes32 id = _publish(DIGEST);
         vm.roll(150);
         vm.prank(publisher);
@@ -273,9 +275,15 @@ contract PCRegistryTest is Test {
         vm.prank(guardian);
         reg.revoke(id, "");
         vm.roll(300);
-        vm.expectRevert(abi.encodeWithSelector(PCRegistry.CompromiseOutOfRange.selector, id, 151, 100, 150));
-        vm.prank(guardian);
-        reg.markCompromised(id, 151, "");
+        vm.startPrank(guardian);
+        vm.expectRevert(abi.encodeWithSelector(PCRegistry.CompromiseOutOfRange.selector, id, 201, 100, 200));
+        reg.markCompromised(id, 201, "");
+        reg.markCompromised(id, 180, "");
+        vm.stopPrank();
+        PCRegistry.Record memory r = reg.getRecord(id);
+        assertEq(r.ret, 150);
+        assertEq(r.rev, 200);
+        assertEq(r.compromisedFrom, 180);
     }
 
     function test_markCompromisedBoundedByRevocation() public {
@@ -446,14 +454,20 @@ contract PCRegistryTest is Test {
         vm.prank(publisher);
         reg.retire(id);
         vm.roll(markAt);
-        bool ok = fromBlock >= 100 && fromBlock <= retireAt;
+        // Retired but not revoked: the bound is the current block.
+        bool ok = fromBlock >= 100 && fromBlock <= markAt;
         if (!ok) {
             vm.expectRevert(
-                abi.encodeWithSelector(PCRegistry.CompromiseOutOfRange.selector, id, fromBlock, 100, retireAt)
+                abi.encodeWithSelector(PCRegistry.CompromiseOutOfRange.selector, id, fromBlock, 100, markAt)
             );
         }
         vm.prank(guardian);
         reg.markCompromised(id, fromBlock, "");
-        if (ok) assertEq(reg.getRecord(id).compromisedFrom, fromBlock);
+        if (ok) {
+            PCRegistry.Record memory r = reg.getRecord(id);
+            assertEq(r.compromisedFrom, fromBlock);
+            assertEq(r.ret, retireAt);
+            assertEq(r.rev, markAt);
+        }
     }
 }

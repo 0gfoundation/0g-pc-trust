@@ -98,10 +98,12 @@ while the entry was approved, `B` is before any revocation, and `B` is before an
 `compromisedFrom`. Verifiers decide on trusted.
 
 `markCompromised` can be recorded once per entry, at any time, including long
-after the entry was retired or revoked, with
-`eff <= compromisedFrom <= end of approval`. Blocks from `compromisedFrom` on
-fail, shown as "approved at the time, later found compromised from block X". The
-approval history itself is never rewritten.
+after the entry was retired or revoked, with `eff <= compromisedFrom <= end of
+trust` (the revocation block, or the current block if there is none; a retired
+entry is still trusted for older certificates, so this can lie after retirement).
+It also revokes the entry if it is not revoked yet. Blocks from `compromisedFrom`
+on fail, shown as "approved at the time, later found compromised from block X".
+The approval history itself is never rewritten.
 
 ## Two kinds of clients
 
