@@ -13,12 +13,19 @@
 // unchanged. Nothing in a capture is trusted because of who made it: every item is
 // signed by Intel, and the verifier takes its evaluation time from the signed
 // issue dates, not from captured_at.
+//
+// A capture is filed once and never replaced, so a bad one would stand forever.
+// Capture therefore checks every response before returning it (see validate):
+// not Intel's signatures, which the verifier checks, but enough structure that an
+// error page, the wrong item, or an expired cache — most likely from a PCCS
+// mirror — is refused and retried on the next run instead of filed.
 package collateral
 
 import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -85,10 +92,22 @@ type Fetcher struct {
 func (f *Fetcher) Capture(ctx context.Context, fmspc, ca string, now time.Time) (*Capture, error) {
 	c := &Capture{CapturedAt: now.UTC().Truncate(time.Second)}
 	var qeChain string
-	for _, u := range []string{TCBInfoURL(fmspc), QEIdentityURL(), PCKCRLURL(ca)} {
+	items := []struct {
+		url   string
+		check func(*Response) error
+	}{
+		{TCBInfoURL(fmspc), func(r *Response) error { return checkTCBInfo(r, fmspc, now) }},
+		{QEIdentityURL(), func(r *Response) error { return checkQEIdentity(r, now) }},
+		{PCKCRLURL(ca), func(r *Response) error { return checkPCKCRL(r, ca, now) }},
+	}
+	for _, it := range items {
+		u := it.url
 		r, err := f.get(ctx, u)
 		if err != nil {
 			return nil, err
+		}
+		if err := it.check(r); err != nil {
+			return nil, fmt.Errorf("%s (from %s): %w", u, r.Source, err)
 		}
 		c.Responses = append(c.Responses, *r)
 		if u == QEIdentityURL() {
@@ -104,6 +123,11 @@ func (f *Fetcher) Capture(ctx context.Context, fmspc, ca string, now time.Time) 
 	var errs []error
 	for _, u := range rootCRLs {
 		r, err := f.get(ctx, u)
+		if err == nil {
+			if err = checkCRL(r.Body, rootCAName, now); err != nil {
+				err = fmt.Errorf("%s: %w", u, err)
+			}
+		}
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -193,4 +217,142 @@ func (c *Capture) Marshal() ([]byte, error) {
 // FileName is the name a capture is stored under in a record's collateral/.
 func (c *Capture) FileName() string {
 	return c.CapturedAt.UTC().Format("20060102T150405Z") + ".json"
+}
+
+// Issuer names Intel's collateral is signed under.
+const rootCAName = "Intel SGX Root CA"
+
+var pckCANames = map[string]string{
+	"processor": "Intel SGX PCK Processor CA",
+	"platform":  "Intel SGX PCK Platform CA",
+}
+
+// clockSkew is how far in the future an issue date may be before it is refused:
+// the archiver's clock is not Intel's.
+const clockSkew = time.Hour
+
+// signedJSON is the shape of TCB Info and QE Identity: one signed object and its
+// signature.
+type signedJSON struct {
+	ID         string    `json:"id"`
+	IssueDate  time.Time `json:"issueDate"`
+	NextUpdate time.Time `json:"nextUpdate"`
+	FMSPC      string    `json:"fmspc"`
+}
+
+// checkTCBInfo checks a TCB Info response: TDX TCB Info for the FMSPC asked for,
+// current at now, signed, with its issuer chain.
+func checkTCBInfo(r *Response, fmspc string, now time.Time) error {
+	v, err := decodeSigned(r.Body, "tcbInfo", "TDX", now)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(v.FMSPC, fmspc) {
+		return fmt.Errorf("TCB Info is for FMSPC %q, asked for %q", v.FMSPC, fmspc)
+	}
+	return checkIssuerChain(r, "Tcb-Info-Issuer-Chain")
+}
+
+// checkQEIdentity checks a QE Identity response: the TD QE's, current at now,
+// signed, with its issuer chain.
+func checkQEIdentity(r *Response, now time.Time) error {
+	if _, err := decodeSigned(r.Body, "enclaveIdentity", "TD_QE", now); err != nil {
+		return err
+	}
+	return checkIssuerChain(r, qeIdentityChainHeader)
+}
+
+// checkPCKCRL checks a PCK CRL response: a CRL issued by the PCK CA asked for,
+// current at now, with its issuer chain.
+func checkPCKCRL(r *Response, ca string, now time.Time) error {
+	name, ok := pckCANames[ca]
+	if !ok {
+		return fmt.Errorf("unknown PCK CA %q", ca)
+	}
+	if err := checkCRL(r.Body, name, now); err != nil {
+		return err
+	}
+	return checkIssuerChain(r, "Sgx-Pck-Crl-Issuer-Chain")
+}
+
+func decodeSigned(body []byte, member, id string, now time.Time) (*signedJSON, error) {
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil, fmt.Errorf("not JSON: %w", err)
+	}
+	var sig string
+	if err := json.Unmarshal(doc["signature"], &sig); err != nil || len(sig) == 0 {
+		return nil, errors.New("no signature")
+	}
+	if _, err := hex.DecodeString(sig); err != nil {
+		return nil, errors.New("signature is not hex")
+	}
+	raw, ok := doc[member]
+	if !ok {
+		return nil, fmt.Errorf("no %q member", member)
+	}
+	var v signedJSON
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return nil, fmt.Errorf("%s: %w", member, err)
+	}
+	if v.ID != id {
+		return nil, fmt.Errorf("%s.id is %q, want %q", member, v.ID, id)
+	}
+	if err := current(v.IssueDate, v.NextUpdate, now); err != nil {
+		return nil, fmt.Errorf("%s: %w", member, err)
+	}
+	return &v, nil
+}
+
+// checkCRL checks that der is a CRL issued by the named Intel CA and current at now.
+func checkCRL(der []byte, issuer string, now time.Time) error {
+	crl, err := x509.ParseRevocationList(der)
+	if err != nil {
+		return fmt.Errorf("not a DER CRL: %w", err)
+	}
+	if crl.Issuer.CommonName != issuer {
+		return fmt.Errorf("CRL issued by %q, want %q", crl.Issuer.CommonName, issuer)
+	}
+	return current(crl.ThisUpdate, crl.NextUpdate, now)
+}
+
+// current checks that an item issued at issued and due for update at next is
+// valid at now.
+func current(issued, next, now time.Time) error {
+	switch {
+	case issued.IsZero() || next.IsZero():
+		return errors.New("no issue or next-update date")
+	case issued.After(now.Add(clockSkew)):
+		return fmt.Errorf("issued %s, in the future", issued.Format(time.RFC3339))
+	case !next.After(now):
+		return fmt.Errorf("expired: next update was due %s", next.Format(time.RFC3339))
+	}
+	return nil
+}
+
+// checkIssuerChain checks that the response carries the named issuer chain header
+// as URL-encoded PEM certificates, which the verifier needs to check the signature.
+func checkIssuerChain(r *Response, header string) error {
+	v := r.Headers[header]
+	if v == "" {
+		return fmt.Errorf("no %s header", header)
+	}
+	chain, err := url.QueryUnescape(v)
+	if err != nil {
+		return fmt.Errorf("%s: %w", header, err)
+	}
+	n := 0
+	for rest := []byte(chain); ; n++ {
+		var b *pem.Block
+		if b, rest = pem.Decode(rest); b == nil {
+			break
+		}
+		if _, err := x509.ParseCertificate(b.Bytes); err != nil {
+			return fmt.Errorf("%s: %w", header, err)
+		}
+	}
+	if n < 2 {
+		return fmt.Errorf("%s holds %d certificates, want an intermediate and a root", header, n)
+	}
+	return nil
 }
