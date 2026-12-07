@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -24,13 +25,16 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/archive"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/bundle"
+	"github.com/0gfoundation/0g-pc-trust/monitor/internal/collateral"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/ct"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/discover"
+	"github.com/0gfoundation/0g-pc-trust/monitor/internal/tdx"
 )
 
 func main() {
@@ -77,6 +81,7 @@ func runArchive(args []string) int {
 	labels := fs.String("dstack-labels", "a,b,c", "side labels to discover")
 	suffixes := fs.String("platform-suffix", "phala.network", "accepted cluster domains, comma-separated")
 	timeout := fs.Duration("timeout", 2*time.Minute, "overall timeout")
+	pccs := fs.String("pccs", "", "fetch Intel collateral through this PCCS mirror (e.g. https://pccs.phala.network) instead of Intel PCS")
 	var endpoints listFlag
 	fs.Var(&endpoints, "endpoint", "extra evidence URL ending in /evidences/, at a platform address, never at the domain itself (repeatable)")
 	fs.Parse(args)
@@ -113,6 +118,8 @@ func runArchive(args []string) int {
 	client := archive.NewClient(*domain, 30*time.Second)
 	now := time.Now()
 	ok, bad := 0, 0
+	composes := map[[sha256.Size]byte][]byte{} // app-compose.json by SHA-256
+	written := map[string]bool{}               // records written this run
 	for _, ep := range eps {
 		files, err := archive.Fetch(ctx, client, ep.URL)
 		if err != nil {
@@ -136,6 +143,12 @@ func runArchive(args []string) int {
 		state := "already archived"
 		if wrote {
 			state = "ARCHIVED"
+			written[archive.Dir(*out, s)] = true
+		}
+		if ac, err := archive.FetchAppCompose(ctx, client, ep.URL); err != nil {
+			fmt.Fprintf(os.Stderr, "warn: %s: app-compose: %v\n", ep.Name, err)
+		} else {
+			composes[sha256.Sum256(ac)] = ac
 		}
 		fmt.Printf("%s: cert %s quote %s not_before %s: %s\n",
 			ep.Name, s.CertSHA256, s.QuoteSHA256, s.NotBefore.Format(time.RFC3339), state)
@@ -148,6 +161,8 @@ func runArchive(args []string) int {
 			bad++
 		}
 	}
+	fetcher := &collateral.Fetcher{HTTP: &http.Client{Timeout: 30 * time.Second}, Mirror: *pccs}
+	bad += completeRecords(ctx, *out, *domain, composes, written, fetcher, now)
 	if bad > 0 || ok == 0 {
 		if ok == 0 {
 			fmt.Fprintln(os.Stderr, "FAIL: no side served a bundle that passes its checks")
@@ -155,6 +170,95 @@ func runArchive(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// completeRecords adds what a record needs beyond its bundle
+// (GATEWAY-EVIDENCE.md §4, §5.2) to every record for domain that lacks it:
+//
+//   - app-compose.json, from the ones the sides served this run, when one hashes to
+//     the compose hash the record's quote names. A CVM that is gone can no longer
+//     serve it, so its absence is an error only for a record written this run.
+//   - a collateral capture, for the platform named in the quote's PCK certificate.
+//     Intel serves only current collateral, so a capture that fails is an error:
+//     every run it stays missing is history that cannot be recovered.
+//
+// It returns the number of errors.
+func completeRecords(ctx context.Context, root, domain string, composes map[[sha256.Size]byte][]byte,
+	written map[string]bool, fetcher *collateral.Fetcher, now time.Time) int {
+	entries, err := archive.Load(root, "dstack", domain)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "FAIL: archive: %v\n", err)
+		return 1
+	}
+	bad := 0
+	fail := func(dir, format string, a ...any) {
+		fmt.Fprintf(os.Stderr, "FAIL: %s: %s\n", dir, fmt.Sprintf(format, a...))
+		bad++
+	}
+	captures := map[string]*collateral.Capture{} // one capture per platform per run
+	for _, e := range entries {
+		qb, err := os.ReadFile(filepath.Join(e.Dir, "bundle", bundle.QuoteName))
+		if err != nil {
+			fail(e.Dir, "%v", err)
+			continue
+		}
+		qj, err := tdx.ParseQuoteJSON(qb)
+		if err != nil {
+			fail(e.Dir, "quote: %v", err)
+			continue
+		}
+		if !archive.HasAppCompose(e.Dir) {
+			h, err := qj.ComposeHash()
+			switch ac, found := composes[h]; {
+			case err != nil && written[e.Dir]:
+				fail(e.Dir, "cannot tell which app-compose.json belongs to it: %v", err)
+			case err != nil:
+			case found:
+				if err := archive.AddAppCompose(e.Dir, ac); err != nil {
+					fail(e.Dir, "app-compose: %v", err)
+				} else {
+					fmt.Printf("%s: added app-compose.json (compose hash %x)\n", e.Dir, h)
+				}
+			case written[e.Dir]:
+				fail(e.Dir, "no side served the app-compose.json for compose hash %x", h)
+			}
+		}
+		if !archive.HasCollateral(e.Dir) {
+			c, err := capture(ctx, qj, fetcher, captures, now)
+			if err != nil {
+				fail(e.Dir, "collateral: %v", err)
+			} else if err := archive.AddCollateral(e.Dir, c); err != nil {
+				fail(e.Dir, "collateral: %v", err)
+			} else {
+				fmt.Printf("%s: added collateral/%s\n", e.Dir, c.FileName())
+			}
+		}
+	}
+	return bad
+}
+
+// capture returns the collateral for the platform that signed q, fetching it once
+// per platform per run.
+func capture(ctx context.Context, qj *tdx.QuoteJSON, f *collateral.Fetcher,
+	cache map[string]*collateral.Capture, now time.Time) (*collateral.Capture, error) {
+	chain, err := qj.Quote.PCKChain()
+	if err != nil {
+		return nil, err
+	}
+	fmspc, ca, err := tdx.PCKInfo(chain[0])
+	if err != nil {
+		return nil, err
+	}
+	key := fmspc + "/" + ca
+	if c, ok := cache[key]; ok {
+		return c, nil
+	}
+	c, err := f.Capture(ctx, fmspc, ca, now)
+	if err != nil {
+		return nil, err
+	}
+	cache[key] = c
+	return c, nil
 }
 
 // checkEndpoint refuses an evidence URL served under the gateway domain.

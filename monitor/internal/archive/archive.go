@@ -3,8 +3,10 @@
 // tree (normally a checkout of 0g-pc-records):
 //
 //	evidence/<platform>/<domain>/<cert_sha256>/<quote_sha256>/
-//	    bundle/<file>   every bundle file, byte for byte as served
-//	    meta.json       when and where it was first seen, and the bundle summary
+//	    bundle/<file>              every bundle file, byte for byte as served
+//	    app-compose.json           the manifest the quote's compose hash names
+//	    collateral/<capture>.json  Intel DCAP collateral, captured when filed
+//	    meta.json                  when and where it was first seen, and the bundle summary
 //
 // A certificate can have several bundles. Its certificate is public, so anyone
 // can build a bundle for it that passes bundle.Verify; keying by certificate
@@ -12,8 +14,10 @@
 // quote keeps every distinct bundle, and Store reports how many the certificate
 // already had, so a second one can be raised.
 //
-// A directory is written once and never changed. meta.json is a convenience for
-// readers; verifiers recompute everything from bundle/.
+// bundle/ and meta.json are written once and never changed. app-compose.json and
+// collateral captures are added later when missing, never replaced (0g-pc-e2ee
+// protocol/GATEWAY-EVIDENCE.md §5). meta.json is a convenience for readers;
+// verifiers recompute everything from the bytes.
 package archive
 
 import (
@@ -26,12 +30,14 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/bundle"
+	"github.com/0gfoundation/0g-pc-trust/monitor/internal/collateral"
 )
 
 // Limits on what one endpoint may make us download.
@@ -275,4 +281,103 @@ func readFiles(dir string) (map[string][]byte, error) {
 		files[e.Name()] = b
 	}
 	return files, nil
+}
+
+// Record companions (GATEWAY-EVIDENCE.md §4, §5.2).
+const (
+	AppComposeName = "app-compose.json"
+	CollateralDir  = "collateral"
+	appComposePath = "/v1/gateway/app-compose"
+)
+
+// AppComposeURL is where the CVM serving the bundle at evidenceURL (ending in
+// /evidences/) serves its app-compose.json.
+func AppComposeURL(evidenceURL string) (string, error) {
+	u, err := url.Parse(evidenceURL)
+	if err != nil {
+		return "", err
+	}
+	p := strings.TrimSuffix(u.Path, "/")
+	if !strings.HasSuffix(p, "/evidences") {
+		return "", fmt.Errorf("%s does not end in /evidences/", evidenceURL)
+	}
+	u.Path = strings.TrimSuffix(p, "/evidences") + appComposePath
+	u.RawQuery, u.Fragment = "", ""
+	return u.String(), nil
+}
+
+// FetchAppCompose downloads the app-compose.json of the CVM serving the bundle at
+// evidenceURL. It is not authenticated here: it belongs to a record only if it
+// hashes to the compose hash the record's quote names.
+func FetchAppCompose(ctx context.Context, c *http.Client, evidenceURL string) ([]byte, error) {
+	u, err := AppComposeURL(evidenceURL)
+	if err != nil {
+		return nil, err
+	}
+	return get(ctx, c, u)
+}
+
+// HasAppCompose reports whether the record in dir has its app-compose.json.
+func HasAppCompose(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, AppComposeName))
+	return err == nil
+}
+
+// HasCollateral reports whether the record in dir has at least one collateral capture.
+func HasCollateral(dir string) bool {
+	ents, err := os.ReadDir(filepath.Join(dir, CollateralDir))
+	if err != nil {
+		return false
+	}
+	for _, e := range ents {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") && !strings.HasPrefix(e.Name(), ".") {
+			return true
+		}
+	}
+	return false
+}
+
+// AddAppCompose files b as the record's app-compose.json. The caller checks that
+// it hashes to the record's compose hash.
+func AddAppCompose(dir string, b []byte) error {
+	return addFile(dir, AppComposeName, b)
+}
+
+// AddCollateral files a collateral capture in the record.
+func AddCollateral(dir string, c *collateral.Capture) error {
+	b, err := c.Marshal()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(dir, CollateralDir), 0o755); err != nil {
+		return err
+	}
+	return addFile(dir, filepath.Join(CollateralDir, c.FileName()), b)
+}
+
+// addFile writes name under dir unless it exists, through a temporary file renamed
+// into place, so a crash never leaves a partial file and nothing is replaced.
+func addFile(dir, name string, b []byte) error {
+	dst := filepath.Join(dir, name)
+	if _, err := os.Lstat(dst); err == nil {
+		return fmt.Errorf("%s already exists", dst)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".incoming-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), dst)
 }

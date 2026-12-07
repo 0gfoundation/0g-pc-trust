@@ -6,7 +6,9 @@ Open source, so that anyone can run an independent copy.
 `pctrust-monitor` (Go, standard library only) does two jobs:
 
 - **`archive`** fetches the evidence bundle of every gateway CVM and stores each
-  new one in the records repository, write-once.
+  new one in the records repository, write-once, together with what a later
+  verification needs and cannot get once the CVM is gone: its `app-compose.json`
+  and Intel's DCAP collateral.
 - **`ctcheck`** lists every certificate Certificate Transparency knows for the
   gateway domain and checks each one against the archive.
 
@@ -33,7 +35,7 @@ go install github.com/0gfoundation/0g-pc-trust/monitor/cmd/pctrust-monitor@<comm
 pctrust-monitor archive -domain router-api.0g.ai -out <records checkout> \
     -dstack-zone integratenetwork.work
 pctrust-monitor ctcheck -domain router-api.0g.ai -archive <records checkout> \
-    -known <records checkout>/ct/known.json
+    -known <records checkout>/ct/router-api.0g.ai.json
 ```
 
 ## Archiving evidence bundles
@@ -75,19 +77,48 @@ looks at it. The same CVM regenerating its quote also causes this.
 
 An unreachable endpoint is only a warning: a standby can be down.
 
+### What else a record needs
+
+Verifying a certificate later ([`pcverify cert`, 0g-pc-e2ee
+`protocol/GATEWAY-EVIDENCE.md`](https://github.com/0gfoundation/0g-pc-e2ee/blob/main/protocol/GATEWAY-EVIDENCE.md))
+needs two things the bundle does not contain, and both are filed next to it:
+
+- **`app-compose.json`**, the deployment manifest the quote's compose hash names.
+  It is what gets compared with a published release. `archive` fetches it from
+  each side (`/v1/gateway/app-compose`) and files it in every record whose quote
+  names its SHA-256, so it needs no other authentication. A record written in a
+  run that cannot get it fails the run; an older record whose CVM is gone just
+  stays without one.
+- **Intel's DCAP collateral** (TCB Info, QE Identity, PCK CRL, root CA CRL) for
+  the platform that signed the quote. Intel serves only the current version, and
+  a TCB recovery after the certificate was issued would otherwise be applied to a
+  quote made before it. `archive` captures it the first time it sees a record
+  without one, as the HTTP responses keyed by the exact URLs go-tdx-guest
+  requests, so a verifier replays them unchanged. A capture that fails fails the
+  run: every run it stays missing is history that cannot be fetched again.
+  `-pccs <url>` fetches through a PCCS mirror instead of Intel PCS; responses are
+  recorded under the Intel URLs either way, and are signed by Intel either way.
+
+Neither is trusted for being in the archive. The verifier checks the manifest's
+hash against the quote and the collateral's signatures against Intel's root, and
+takes the collateral's time from its signed issue dates.
+
 ### Layout in the records repository
 
 ```
 evidence/<platform>/<domain>/<cert_sha256>/<quote_sha256>/   (on the evidence branch)
-    bundle/            every bundle file, byte for byte as served
-    meta.json          first seen, source URL, and a summary of the bundle
-ct/known.json          certificates explained by hand (see below), on main
+    bundle/                    every bundle file, byte for byte as served
+    app-compose.json           the manifest the quote's compose hash names
+    collateral/<time>.json     Intel DCAP collateral, captured when first seen
+    meta.json                  first seen, source URL, and a summary of the bundle
+ct/<domain>.json               certificates explained by hand (see below), on main
 ```
 
 `<cert_sha256>` is the SHA-256 of the leaf certificate in DER form, the value
 Certificate Transparency tools call the certificate's SHA-256; `<quote_sha256>`
-is the SHA-256 of `quote.json` as served. Directories are written once and never
-changed. `meta.json` is a convenience; `ctcheck` recomputes everything from
+is the SHA-256 of `quote.json` as served. `bundle/` and `meta.json` are written
+once and never changed; `app-compose.json` and collateral captures are added when
+missing and never replaced. `meta.json` is a convenience; `ctcheck` recomputes everything from
 `bundle/` and fails if a stored bundle no longer passes or sits under the wrong
 names.
 
@@ -105,14 +136,14 @@ Each certificate gets one status:
 | Status | Meaning | Fails the run |
 | --- | --- | --- |
 | `bundle_unverified` | a bundle for its certificate, or for a certificate with the same public key, is on file; **not** evidence it came from a CVM (see above) | no |
-| `known` | listed in `ct/known.json`, with a label shown publicly | no |
+| `known` | listed in `ct/<domain>.json`, with a label shown publicly | no |
 | `wildcard_gap` | a wildcard certificate covering the domain, a documented gap ([trust model](../docs/trust-model.md#known-gaps)) | no |
 | `unexplained` | none of the above | **yes** |
 
 `bundle_unverified` will split into an attested status and a failing one once
 quotes are verified.
 
-`ct/known.json` explains certificates that are legitimately not from a CVM, for
+`ct/<domain>.json` explains certificates that are legitimately not from a CVM, for
 example a failover target outside a TEE, and the certificates that predate the
 archive. Each entry names exactly one `cert_sha256` or `spki_sha256` and a label:
 
@@ -126,7 +157,7 @@ excuse a back-dated one. Instead, when archiving begins, run once with
 `-write-baseline <file>`: it writes the known file plus every certificate that is
 unexplained at that moment, labelled `issued before archiving began`. Review it
 and commit it; from then on older certificates are recognised by hash. Because
-every change to `ct/known.json` silences an alert, it changes only through
+every change to `ct/<domain>.json` silences an alert, it changes only through
 reviewed pull requests.
 
 For notification independent of this workflow, enable Cert Spotter's own email
