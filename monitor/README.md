@@ -114,11 +114,17 @@ needs three things the bundle does not contain, and all are filed next to it:
   record bounds when the quote was made, and without that bound a capture from
   before a TCB recovery would vouch for a quote made after it (GATEWAY-EVIDENCE.md
   §7). `archive -cosign <path>` obtains one for every record that has none by
-  running `cosign sign-blob --yes --bundle`, keyless: in GitHub Actions the job
-  needs `id-token: write`, and the certificate names the workflow that ran. The
+  running `cosign sign-blob --yes --bundle`, keyless, and only in GitHub Actions:
+  the job needs `id-token: write`, and the certificate names the workflow that ran.
+  Anywhere else cosign would wait for a browser login, so the monitor refuses
+  instead. Timestamps are taken after every record's collateral, each signing is
+  bounded by `-cosign-timeout` (one minute), and the first failure stops signing
+  for the run, so a signer that hangs cannot cost a record its collateral. The
   monitor stays standard-library only; the signing is cosign's. It checks that the
-  result is a bundle over that `quote.json` with a log entry before filing it, and
-  leaves verifying it to the verifier. Without `-cosign` no timestamps are taken.
+  result is a bundle over that `quote.json` with a log entry and a time (an
+  integrated time, or a timestamp-authority token, which is all a Rekor v2 entry
+  has) before filing it, since a record keeps the first timestamp filed, and leaves
+  verifying it to the verifier. Without `-cosign` no timestamps are taken.
 
 What fails the run depends on whether retrying can help:
 

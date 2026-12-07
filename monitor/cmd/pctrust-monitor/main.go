@@ -83,7 +83,8 @@ func runArchive(args []string) int {
 	suffixes := fs.String("platform-suffix", "phala.network", "accepted cluster domains, comma-separated")
 	timeout := fs.Duration("timeout", 2*time.Minute, "overall timeout")
 	pccs := fs.String("pccs", "", "fetch Intel collateral through this PCCS mirror (e.g. https://pccs.phala.network) instead of Intel PCS")
-	cosign := fs.String("cosign", "", "timestamp each record's quote.json with this cosign binary (keyless; in GitHub Actions needs id-token: write); empty skips timestamps")
+	cosign := fs.String("cosign", "", "timestamp each record's quote.json with this cosign binary (keyless; only in GitHub Actions, with id-token: write); empty skips timestamps")
+	cosignTimeout := fs.Duration("cosign-timeout", stamp.DefaultTimeout, "bound on one cosign signing")
 	var endpoints listFlag
 	fs.Var(&endpoints, "endpoint", "extra evidence URL ending in /evidences/, at a platform address, never at the domain itself (repeatable)")
 	fs.Parse(args)
@@ -166,7 +167,7 @@ func runArchive(args []string) int {
 	fetcher := &collateral.Fetcher{HTTP: &http.Client{Timeout: 30 * time.Second}, Mirror: *pccs}
 	var signer stamp.Signer
 	if *cosign != "" {
-		signer = stamp.Cosign{Path: *cosign}
+		signer = stamp.Cosign{Path: *cosign, Timeout: *cosignTimeout}
 	}
 	bad += completeRecords(ctx, *out, *domain, composes, written, fetcher, signer, now)
 	if changed, err := archive.WriteIndex(*out, "dstack", *domain); err != nil {
@@ -210,6 +211,11 @@ const collateralWindow = 7 * 24 * time.Hour
 // failing the run while the record is within collateralWindow of first being seen.
 // A timestamp is held to the same window: every failure to obtain one may pass on
 // retry, and one obtained late only holds the record to a later time.
+//
+// Timestamps come last, after every record's collateral, so that a signer that
+// hangs cannot spend the run's deadline before collateral is captured; and the
+// first failure stops signing for the run, since the next record would most likely
+// fail the same way and only spend more of it.
 func completeRecords(ctx context.Context, root, domain string, composes map[[sha256.Size]byte][]byte,
 	written map[string]bool, fetcher *collateral.Fetcher, signer stamp.Signer, now time.Time) int {
 	entries, err := archive.Load(root, "dstack", domain)
@@ -227,6 +233,11 @@ func completeRecords(ctx context.Context, root, domain string, composes map[[sha
 		fmt.Fprintf(os.Stderr, "%s: %s: %s\n", level, dir, fmt.Sprintf(format, a...))
 	}
 	captures := map[string]*collateral.Capture{} // one capture per platform per run
+	type stampJob struct {
+		dir, quote string
+		young      bool
+	}
+	var unstamped []stampJob
 	for _, e := range entries {
 		isNew := written[e.Dir]
 		young := isNew
@@ -239,16 +250,10 @@ func completeRecords(ctx context.Context, root, domain string, composes map[[sha
 			report(true, e.Dir, "%v", err)
 			continue
 		}
-		// The timestamp first: it needs only the file, so it does not wait on the quote
-		// being readable, and it is worth most the sooner it is obtained.
+		// A timestamp needs only the file, so it does not wait on the quote being
+		// readable; it is obtained after the loop.
 		if signer != nil && !archive.HasTimestamp(e.Dir) {
-			if b, err := stamp.Obtain(ctx, signer, quotePath); err != nil {
-				report(young, e.Dir, "timestamp: %v", err)
-			} else if name, err := archive.AddTimestamp(e.Dir, b, now); err != nil {
-				report(true, e.Dir, "timestamp: %v", err)
-			} else {
-				fmt.Printf("%s: added %s/%s\n", e.Dir, archive.TimestampDir, name)
-			}
+			unstamped = append(unstamped, stampJob{e.Dir, quotePath, young})
 		}
 		qj, err := tdx.ParseQuoteJSON(qb)
 		if err != nil {
@@ -283,6 +288,22 @@ func completeRecords(ctx context.Context, root, domain string, composes map[[sha
 					fmt.Printf("%s: added collateral/%s\n", e.Dir, c.FileName())
 				}
 			}
+		}
+	}
+	var signErr error
+	for _, j := range unstamped {
+		if signErr != nil {
+			report(j.young, j.dir, "timestamp: not attempted, an earlier one failed this run: %v", signErr)
+			continue
+		}
+		b, err := stamp.Obtain(ctx, signer, j.quote)
+		if err != nil {
+			signErr = err
+			report(j.young, j.dir, "timestamp: %v", err)
+		} else if name, err := archive.AddTimestamp(j.dir, b, now); err != nil {
+			report(true, j.dir, "timestamp: %v", err)
+		} else {
+			fmt.Printf("%s: added %s/%s\n", j.dir, archive.TimestampDir, name)
 		}
 	}
 	return bad
