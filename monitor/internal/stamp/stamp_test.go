@@ -5,10 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // bundleFor is a bundle with the shape cosign v3 writes, signing artifact.
@@ -60,6 +62,19 @@ func TestCheck(t *testing.T) {
 		{"no certificate", func(b map[string]any) {
 			delete(b["verificationMaterial"].(map[string]any), "certificate")
 		}, "certificate"},
+		// A Rekor v2 entry has no integrated time; without a TSA token the bundle proves
+		// no time, and filing it would block every retry.
+		{"no time", func(b map[string]any) {
+			b["verificationMaterial"].(map[string]any)["tlogEntries"] = []any{map[string]any{"logIndex": "1"}}
+		}, "no time"},
+		{"a zero integrated time", func(b map[string]any) {
+			b["verificationMaterial"].(map[string]any)["tlogEntries"] = []any{map[string]any{"integratedTime": "0"}}
+		}, "no time"},
+		{"an empty TSA list", func(b map[string]any) {
+			vm := b["verificationMaterial"].(map[string]any)
+			vm["tlogEntries"] = []any{map[string]any{"logIndex": "1"}}
+			vm["timestampVerificationData"] = map[string]any{"rfc3161Timestamps": []any{}}
+		}, "no time"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			b := bundleFor(artifact)
@@ -73,10 +88,31 @@ func TestCheck(t *testing.T) {
 	if err := Check([]byte("not json"), artifact); err == nil {
 		t.Fatal("accepted non-JSON")
 	}
+
+	// The time may come from a timestamp authority instead (Rekor v2), or as a number.
+	b := bundleFor(artifact)
+	vm := b["verificationMaterial"].(map[string]any)
+	vm["tlogEntries"] = []any{map[string]any{"logIndex": "1"}}
+	vm["timestampVerificationData"] = map[string]any{"rfc3161Timestamps": []any{map[string]any{"signedTimestamp": "MIIE"}}}
+	if err := Check(encode(t, b), artifact); err != nil {
+		t.Errorf("a bundle timed by a TSA: %v", err)
+	}
+	vm["tlogEntries"] = []any{map[string]any{"integratedTime": 1796630000}}
+	delete(vm, "timestampVerificationData")
+	if err := Check(encode(t, b), artifact); err != nil {
+		t.Errorf("a numeric integrated time: %v", err)
+	}
 }
 
-// fakeCosign writes a script that behaves like `cosign sign-blob --yes --bundle OUT
-// FILE`: it copies fixture to OUT, or fails with a message when fixture is empty.
+// inActions makes Sign see a GitHub Actions OIDC token.
+func inActions(t *testing.T) {
+	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://token.example/")
+	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "x")
+}
+
+// fakeCosign writes a script that behaves like `cosign sign-blob --yes --oidc-provider
+// github-actions --bundle OUT FILE`: it copies fixture to OUT, or fails with a message
+// when fixture is empty.
 func fakeCosign(t *testing.T, fixture []byte) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -89,10 +125,10 @@ func fakeCosign(t *testing.T, fixture []byte) string {
 		if err := os.WriteFile(fx, fixture, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		// Arguments: sign-blob --yes --bundle OUT FILE.
-		body += `[ "$1 $2 $3" = "sign-blob --yes --bundle" ] || { echo "unexpected args: $*" >&2; exit 2; }
-[ -f "$5" ] || { echo "no file $5" >&2; exit 2; }
-cp "` + fx + `" "$4"
+		// Arguments: sign-blob --yes --oidc-provider github-actions --bundle OUT FILE.
+		body += `[ "$1 $2 $3 $4 $5" = "sign-blob --yes --oidc-provider github-actions --bundle" ] || { echo "unexpected args: $*" >&2; exit 2; }
+[ -f "$7" ] || { echo "no file $7" >&2; exit 2; }
+cp "` + fx + `" "$6"
 echo MEUC
 `
 	}
@@ -110,6 +146,7 @@ func TestObtainWithCosign(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
+	inActions(t)
 
 	want := encode(t, bundleFor(artifact))
 	got, err := Obtain(ctx, Cosign{Path: fakeCosign(t, want)}, quote)
@@ -132,5 +169,42 @@ func TestObtainWithCosign(t *testing.T) {
 	}
 	if _, err := Obtain(ctx, Cosign{Path: filepath.Join(dir, "missing")}, quote); err == nil {
 		t.Fatal("a missing cosign succeeded")
+	}
+}
+
+// Without an Actions OIDC token cosign would wait for a browser (device flow), so Sign
+// refuses before running it.
+func TestSignWithoutIdentityDoesNotRunCosign(t *testing.T) {
+	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "")
+	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
+	dir := t.TempDir()
+	ran := filepath.Join(dir, "ran")
+	script := filepath.Join(dir, "cosign")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ntouch "+ran+"\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (Cosign{Path: script}).Sign(context.Background(), script); !errors.Is(err, ErrNoIdentity) {
+		t.Fatalf("got %v, want ErrNoIdentity", err)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Fatal("cosign was run")
+	}
+}
+
+// A cosign that hangs is stopped at the timeout, not at the run's deadline.
+func TestSignTimesOut(t *testing.T) {
+	inActions(t)
+	dir := t.TempDir()
+	script := filepath.Join(dir, "cosign")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'Non-interactive mode detected, using device flow.' >&2\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err := (Cosign{Path: script, Timeout: 200 * time.Millisecond}).Sign(context.Background(), script)
+	if err == nil || !strings.Contains(err.Error(), "did not finish within") || !strings.Contains(err.Error(), "device flow") {
+		t.Fatalf("got %v, want a timeout naming what cosign was doing", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("Sign returned after %s", d)
 	}
 }

@@ -328,11 +328,16 @@ func TestIndexIsNotWrittenOverABrokenArchive(t *testing.T) {
 // fails, counting calls.
 type fakeSigner struct {
 	fail  bool
+	hang  bool // wait for the context to end, as cosign in a device flow does
 	calls int
 }
 
-func (s *fakeSigner) Sign(_ context.Context, path string) ([]byte, error) {
+func (s *fakeSigner) Sign(ctx context.Context, path string) ([]byte, error) {
 	s.calls++
+	if s.hang {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	if s.fail {
 		return nil, errors.New("no OIDC token")
 	}
@@ -345,7 +350,7 @@ func (s *fakeSigner) Sign(_ context.Context, path string) ([]byte, error) {
 		"mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
 		"verificationMaterial": map[string]any{
 			"certificate": map[string]any{"rawBytes": "MIIC"},
-			"tlogEntries": []any{map[string]any{"logIndex": "1"}},
+			"tlogEntries": []any{map[string]any{"logIndex": "1", "integratedTime": "1796630000"}},
 		},
 		"messageSignature": map[string]any{
 			"messageDigest": map[string]any{"algorithm": "SHA2_256", "digest": base64.StdEncoding.EncodeToString(d[:])},
@@ -410,5 +415,34 @@ func TestCompleteRecordsTimestampFailure(t *testing.T) {
 	s.fail = false
 	if bad := completeRecords(context.Background(), root, domain, nil, nil, f, s, late); bad != 0 || !archive.HasTimestamp(dir) {
 		t.Fatalf("retry: %d errors, timestamp filed %v", bad, archive.HasTimestamp(dir))
+	}
+}
+
+// A signer that hangs until the run's deadline is tried once, after every record's
+// collateral, so it cannot cost a record its capture; the records it did not reach
+// are still reported.
+func TestCompleteRecordsStopsSigningAfterAFailure(t *testing.T) {
+	root := t.TempDir()
+	b := storeSide(t, root, "side-b")
+	c := storeSide(t, root, "side-c")
+	f := &collateral.Fetcher{HTTP: &http.Client{Transport: newReplay(t)}}
+	s := &fakeSigner{hang: true}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	bad := completeRecords(ctx, root, domain, nil, nil, f, s, fixtureNow)
+	if s.calls != 1 {
+		t.Fatalf("%d signing attempts, want 1", s.calls)
+	}
+	if bad != 2 {
+		t.Fatalf("%d errors, want one per young record without a timestamp", bad)
+	}
+	// The replay serves side-b's platform only, so side-c has no capture either way.
+	if !archive.HasCollateral(b) {
+		t.Error("side-b: no collateral; signing must not cost a record its capture")
+	}
+	for _, dir := range []string{b, c} {
+		if archive.HasTimestamp(dir) {
+			t.Errorf("%s: a timestamp was filed", dir)
+		}
 	}
 }
