@@ -42,6 +42,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -300,10 +301,13 @@ func readFiles(dir string) (map[string][]byte, error) {
 
 // Companions of the records (GATEWAY-EVIDENCE.md §4, §5).
 const (
-	AppComposeDir  = "app-compose" // per domain, one file per compose hash
-	CollateralDir  = "collateral"  // per record
-	IndexName      = "index.json"  // per domain
-	appComposePath = "/v1/gateway/app-compose"
+	AppComposeDir = "app-compose" // per domain, one file per compose hash
+	CollateralDir = "collateral"  // per record
+	TimestampDir  = "timestamps"  // per record
+	// TimestampSuffix ends every timestamp file's name (GATEWAY-EVIDENCE.md §5.4).
+	TimestampSuffix = ".sigstore.json"
+	IndexName       = "index.json" // per domain
+	appComposePath  = "/v1/gateway/app-compose"
 )
 
 // DomainDir is the directory holding every record for domain.
@@ -393,6 +397,42 @@ func AddAppCompose(root, platform, domain string, b []byte) error {
 		return err
 	}
 	return addFile(filepath.Dir(f), filepath.Base(f), b)
+}
+
+// HasTimestamp reports whether the record in dir has at least one timestamp.
+func HasTimestamp(dir string) bool {
+	return len(timestampNames(dir)) > 0
+}
+
+// timestampNames lists the record's timestamp files, oldest first (by name).
+func timestampNames(dir string) []string {
+	ents, err := os.ReadDir(filepath.Join(dir, TimestampDir))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range ents {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), TimestampSuffix) && !strings.HasPrefix(e.Name(), ".") {
+			out = append(out, e.Name())
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// TimestampFileName is the name a timestamp obtained at t is stored under.
+func TimestampFileName(t time.Time) string {
+	return t.UTC().Format("20060102T150405Z") + TimestampSuffix
+}
+
+// AddTimestamp files a timestamp (a Sigstore bundle over the record's quote.json)
+// obtained at now, and returns its name.
+func AddTimestamp(dir string, b []byte, now time.Time) (string, error) {
+	if err := os.MkdirAll(filepath.Join(dir, TimestampDir), 0o755); err != nil {
+		return "", err
+	}
+	name := TimestampFileName(now)
+	return name, addFile(dir, filepath.Join(TimestampDir, name), b)
 }
 
 // AddCollateral files a collateral capture in the record.
