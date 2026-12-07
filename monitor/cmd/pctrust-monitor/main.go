@@ -17,10 +17,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -74,10 +76,9 @@ func runArchive(args []string) int {
 	zone := fs.String("dstack-zone", "", "Phala blue/green delegation zone; enables side discovery")
 	labels := fs.String("dstack-labels", "a,b,c", "side labels to discover")
 	suffixes := fs.String("platform-suffix", "phala.network", "accepted cluster domains, comma-separated")
-	skipDomain := fs.Bool("skip-domain", false, "do not fetch https://<domain>/evidences/")
 	timeout := fs.Duration("timeout", 2*time.Minute, "overall timeout")
 	var endpoints listFlag
-	fs.Var(&endpoints, "endpoint", "extra evidence URL ending in /evidences/ (repeatable)")
+	fs.Var(&endpoints, "endpoint", "extra evidence URL ending in /evidences/, at a platform address, never at the domain itself (repeatable)")
 	fs.Parse(args)
 	if *domain == "" || *out == "" {
 		fs.Usage()
@@ -87,11 +88,18 @@ func runArchive(args []string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 
+	// Bundles are taken only from platform addresses, which the platform routes
+	// by app id, and never from https://<domain>/evidences/. Whoever holds a
+	// mis-issued certificate for the domain and can steer the archiver's
+	// connection to it (DNS or HTTP-01 hijack) could otherwise serve a bundle of
+	// their own there and have it filed as the explanation for their own
+	// certificate. Every serving CVM is also a side, so nothing is lost.
 	var eps []discover.Endpoint
-	if !*skipDomain {
-		eps = append(eps, discover.Endpoint{Name: "domain", URL: "https://" + *domain + "/evidences/"})
-	}
 	for _, u := range endpoints {
+		if err := checkEndpoint(u, *domain); err != nil {
+			fmt.Fprintf(os.Stderr, "-endpoint %s: %v\n", u, err)
+			return 2
+		}
 		eps = append(eps, discover.Endpoint{Name: u, URL: u})
 	}
 	if *zone != "" {
@@ -142,11 +150,28 @@ func runArchive(args []string) int {
 	}
 	if bad > 0 || ok == 0 {
 		if ok == 0 {
-			fmt.Fprintln(os.Stderr, "FAIL: no endpoint served a verifiable bundle")
+			fmt.Fprintln(os.Stderr, "FAIL: no side served a bundle that passes its checks")
 		}
 		return 1
 	}
 	return 0
+}
+
+// checkEndpoint refuses an evidence URL served under the gateway domain.
+func checkEndpoint(raw, domain string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return err
+	}
+	if u.Scheme != "https" {
+		return errors.New("not https")
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	d := strings.ToLower(domain)
+	if host == d || strings.HasSuffix(host, "."+d) {
+		return errors.New("served under the gateway domain; use the side's platform address")
+	}
+	return nil
 }
 
 func runCTCheck(args []string) int {

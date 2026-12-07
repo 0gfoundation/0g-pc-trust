@@ -15,8 +15,10 @@ Open source, so that anyone can run an independent copy.
 > measurements. A bundle for any certificate can be made by anyone, so a green run
 > today means *every certificate is accounted for*, not *every certificate came
 > from a CVM*. In particular it does not detect a certificate obtained by whoever
-> controls DNS, the archive's branch, or the network path to the archiver, if
-> they also plant a bundle for it. Quote verification (DCAP signature, then
+> can also plant a bundle for it: anyone who can write to the archive's branch,
+> control the zone the side records are published in, or intercept the
+> archiver's connections to the platform (a side presents the domain's
+> certificate, so that connection authenticates the domain, not the side). Quote verification (DCAP signature, then
 > measurements and compose hash against the registry) comes with `pcverify cert`;
 > DCAP alone would not be enough, since anyone can rent a TDX machine.
 
@@ -41,15 +43,21 @@ certificate, and that bundle exists only while the CVM is running. Archiving is
 what makes later checks possible: certificates issued before archiving began can
 never be checked.
 
-`archive` fetches from:
+`archive` fetches only from each blue/green side's platform address,
+`https://<app_id>-443s.<cluster>/evidences/`, which the platform routes by app id.
+Sides are found through the public DNS records the deploy scripts publish
+(`_dstack-app-address.<domain>.<label>.<zone>` and the side's cluster alias);
+`-endpoint` adds more platform addresses. A standby side obtained its certificate
+when it booted, and that certificate is valid for the domain whether or not
+traffic reaches it.
 
-- `https://<domain>/evidences/`, whichever side is serving;
-- each blue/green side directly, at `https://<app_id>-443s.<cluster>/evidences/`,
-  found through the public DNS records the deploy scripts publish
-  (`_dstack-app-address.<domain>.<label>.<zone>` and the side's cluster alias).
-  A standby side obtained its certificate when it booted, and that certificate is
-  valid for the domain whether or not traffic reaches it;
-- any extra `-endpoint` URL.
+It never fetches from `https://<domain>/evidences/`, and refuses an `-endpoint`
+under the domain. The certificate this check hunts is a mis-issued one for the
+domain, and whoever holds one can often also steer connections to the domain
+(DNS or HTTP-01 hijack). Fetching there would let them serve a bundle of their
+own and have the archiver file it as the explanation for their own certificate,
+in the same run that checks it. Every CVM that serves the domain is a side, so
+nothing is lost. If no side can be reached, the run fails.
 
 Each bundle is checked before it is stored: every file in `sha256sum.txt` is
 present and matches, the `report_data` field of the TDX quote is SHA-256 of

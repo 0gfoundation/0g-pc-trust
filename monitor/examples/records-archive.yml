@@ -7,16 +7,19 @@
 # the archive. A red run is the alert.
 #
 # Every 15 minutes, and on demand (the deploy scripts trigger it after a side
-# comes up), it fetches the evidence bundle from the gateway domain and from every
-# blue/green side, commits any new one to the `evidence` branch, then lists every
-# certificate CT knows for the domain and fails on any it cannot explain.
+# comes up), it fetches the evidence bundle from every blue/green side at its
+# platform address (never from the gateway domain, where a holder of a mis-issued
+# certificate could serve one of their own), commits any new one to the
+# `evidence` branch, then lists every certificate CT knows for the domain and
+# fails on any it cannot explain.
 #
 # Bundles go to the `evidence` branch, not main: main takes changes only through
 # pull requests, and the bot writes without review.
 #
 # Quotes are not verified yet. A bundle on file is not evidence that a
 # certificate came from a CVM, and anyone who can write to the evidence branch,
-# or steer what the archiver fetches, can file one. A green run means every
+# control the zone the side records are in, or intercept the archiver's
+# connections to the platform can file one. A green run means every
 # certificate is accounted for, nothing more. See the README.
 name: archive
 
