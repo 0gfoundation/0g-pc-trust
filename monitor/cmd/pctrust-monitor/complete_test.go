@@ -330,10 +330,12 @@ type fakeSigner struct {
 	fail  bool
 	hang  bool // wait for the context to end, as cosign in a device flow does
 	calls int
+	paths []string
 }
 
 func (s *fakeSigner) Sign(ctx context.Context, path string) ([]byte, error) {
 	s.calls++
+	s.paths = append(s.paths, path)
 	if s.hang {
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -419,9 +421,10 @@ func TestCompleteRecordsTimestampFailure(t *testing.T) {
 }
 
 // A signer that hangs until the run's deadline is tried once, after every record's
-// collateral, so it cannot cost a record its capture; the records it did not reach
-// are still reported.
-func TestCompleteRecordsStopsSigningAfterAFailure(t *testing.T) {
+// collateral, so it cannot cost a record its capture. The deadline is not the
+// records' fault: those it kept from a timestamp only warn, and the next run takes
+// them up.
+func TestCompleteRecordsSigningStopsAtTheRunDeadline(t *testing.T) {
 	root := t.TempDir()
 	b := storeSide(t, root, "side-b")
 	c := storeSide(t, root, "side-c")
@@ -433,8 +436,8 @@ func TestCompleteRecordsStopsSigningAfterAFailure(t *testing.T) {
 	if s.calls != 1 {
 		t.Fatalf("%d signing attempts, want 1", s.calls)
 	}
-	if bad != 2 {
-		t.Fatalf("%d errors, want one per young record without a timestamp", bad)
+	if bad != 0 {
+		t.Fatalf("%d errors, want none: a record the deadline kept from a timestamp only warns", bad)
 	}
 	// The replay serves side-b's platform only, so side-c has no capture either way.
 	if !archive.HasCollateral(b) {
@@ -444,5 +447,43 @@ func TestCompleteRecordsStopsSigningAfterAFailure(t *testing.T) {
 		if archive.HasTimestamp(dir) {
 			t.Errorf("%s: a timestamp was filed", dir)
 		}
+	}
+}
+
+// A record written this run is timestamped first, and the deadline keeping it from
+// one fails the run: otherwise a run that always runs out would never say so.
+func TestCompleteRecordsTimestampsNewRecordsFirst(t *testing.T) {
+	root := t.TempDir()
+	b := storeSide(t, root, "side-b")
+	c := storeSide(t, root, "side-c")
+	f := &collateral.Fetcher{HTTP: &http.Client{Transport: newReplay(t)}}
+	for _, newDir := range []string{b, c} {
+		s := &fakeSigner{fail: true}
+		completeRecords(context.Background(), root, domain, nil, map[string]bool{newDir: true}, f, s, fixtureNow)
+		if len(s.paths) != 1 || !strings.HasPrefix(s.paths[0], newDir) {
+			t.Errorf("new record %s: signed %v first", filepath.Base(newDir), s.paths)
+		}
+	}
+
+	s := &fakeSigner{hang: true}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	// As a new record side-c already fails twice (no side served its app-compose, and
+	// the replay has no collateral for its platform); its timestamp makes the third.
+	if bad := completeRecords(ctx, root, domain, nil, map[string]bool{c: true}, f, s, fixtureNow); bad != 3 {
+		t.Errorf("new record cut off by the deadline: %d errors, want 3", bad)
+	}
+}
+
+// A signer that fails on its own, not at the deadline, fails the run once while the
+// record is young; the records it kept from being tried only warn.
+func TestCompleteRecordsSignerFailureFailsOnce(t *testing.T) {
+	root := t.TempDir()
+	storeSide(t, root, "side-b")
+	storeSide(t, root, "side-c")
+	f := &collateral.Fetcher{HTTP: &http.Client{Transport: newReplay(t)}}
+	s := &fakeSigner{fail: true}
+	if bad := completeRecords(context.Background(), root, domain, nil, nil, f, s, fixtureNow); bad != 1 || s.calls != 1 {
+		t.Fatalf("%d errors, %d signing attempts; want 1 and 1", bad, s.calls)
 	}
 }

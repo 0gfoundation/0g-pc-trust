@@ -70,6 +70,10 @@ func (c Cosign) Sign(ctx context.Context, path string) ([]byte, error) {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("the run's deadline came before signing: %w", err)
+	}
+	run := ctx
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	dir, err := os.MkdirTemp("", "stamp-")
@@ -84,6 +88,10 @@ func (c Cosign) Sign(ctx context.Context, path string) ([]byte, error) {
 	cmd.Stderr = &stderr
 	cmd.WaitDelay = time.Second // do not wait on a child that still holds the pipes
 	if err := cmd.Run(); err != nil {
+		// The run's deadline first: it ends this context too, and is not cosign's fault.
+		if run.Err() != nil {
+			return nil, fmt.Errorf("the run's deadline came before cosign finished (%w): %s", run.Err(), lastLine(stderr.String()))
+		}
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("cosign sign-blob did not finish within %s: %s", timeout, lastLine(stderr.String()))
 		}

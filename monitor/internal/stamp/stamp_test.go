@@ -208,3 +208,23 @@ func TestSignTimesOut(t *testing.T) {
 		t.Fatalf("Sign returned after %s", d)
 	}
 }
+
+// When the run's deadline ends the signing, the error says so rather than blaming
+// cosign's own timeout.
+func TestSignNamesTheRunDeadline(t *testing.T) {
+	inActions(t)
+	dir := t.TempDir()
+	script := filepath.Join(dir, "cosign")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	_, err := (Cosign{Path: script, Timeout: time.Minute}).Sign(ctx, script)
+	if err == nil || !strings.Contains(err.Error(), "run's deadline") || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v, want the run's deadline", err)
+	}
+	if _, err := (Cosign{Path: script}).Sign(ctx, script); err == nil || !strings.Contains(err.Error(), "before signing") {
+		t.Fatalf("after the deadline: %v", err)
+	}
+}

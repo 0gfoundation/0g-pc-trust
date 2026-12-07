@@ -119,7 +119,12 @@ needs three things the bundle does not contain, and all are filed next to it:
   Anywhere else cosign would wait for a browser login, so the monitor refuses
   instead. Timestamps are taken after every record's collateral, each signing is
   bounded by `-cosign-timeout` (one minute), and the first failure stops signing
-  for the run, so a signer that hangs cannot cost a record its collateral. The
+  for the run, so a signer that hangs cannot cost a record its collateral. They go
+  newest first, and each takes a few seconds (Fulcio, Rekor, a timestamp
+  authority), so the first run with `-cosign` on an existing archive may run out of
+  `-timeout` before every record has one: the rest are only warned about and the
+  following runs finish them. A record written in the run itself is the exception,
+  since a run that always runs out would otherwise never say so. The
   monitor stays standard-library only; the signing is cosign's. It checks that the
   result is a bundle over that `quote.json` with a log entry and a time (an
   integrated time, or a timestamp-authority token, which is all a Rekor v2 entry
