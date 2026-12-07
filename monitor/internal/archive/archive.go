@@ -381,3 +381,16 @@ func addFile(dir, name string, b []byte) error {
 	}
 	return os.Rename(tmp.Name(), dst)
 }
+
+// FirstSeen returns when the record in dir was first stored, from its meta.json.
+func FirstSeen(dir string) (time.Time, error) {
+	b, err := os.ReadFile(filepath.Join(dir, "meta.json"))
+	if err != nil {
+		return time.Time{}, err
+	}
+	var m Meta
+	if err := json.Unmarshal(b, &m); err != nil {
+		return time.Time{}, fmt.Errorf("meta.json: %w", err)
+	}
+	return m.FirstSeen, nil
+}
