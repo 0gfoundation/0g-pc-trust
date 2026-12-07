@@ -19,6 +19,9 @@ import (
 
 const domain = "router-api.0g.ai"
 
+// fixtureNow is when the collateral fixture is current.
+var fixtureNow = time.Date(2026, 12, 7, 6, 0, 0, 0, time.UTC)
+
 // replayTransport serves a real collateral capture (testdata, taken from Intel PCS
 // for side-b's platform) by URL, the way a verifier replays one.
 type replayTransport struct {
@@ -28,7 +31,7 @@ type replayTransport struct {
 
 func newReplay(t *testing.T) *replayTransport {
 	t.Helper()
-	b, err := os.ReadFile("testdata/collateral-20a06f000000-platform.json")
+	b, err := os.ReadFile("../../internal/collateral/testdata/collateral-20a06f000000-platform.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +132,7 @@ func TestCompleteRecordsRefusesAnAppComposeThatDoesNotMatch(t *testing.T) {
 	f := &collateral.Fetcher{HTTP: &http.Client{Transport: newReplay(t)}}
 
 	// Written this run, and no side served its manifest: that is an error.
-	bad := completeRecords(context.Background(), root, domain, sideBCompose(t), map[string]bool{dir: true}, f, time.Now())
+	bad := completeRecords(context.Background(), root, domain, sideBCompose(t), map[string]bool{dir: true}, f, fixtureNow)
 	if archive.HasAppCompose(dir) {
 		t.Fatal("filed an app-compose.json that does not hash to the record's compose hash")
 	}
@@ -140,7 +143,7 @@ func TestCompleteRecordsRefusesAnAppComposeThatDoesNotMatch(t *testing.T) {
 	}
 
 	// An older record whose CVM is gone is not an error for lacking it.
-	if bad := completeRecords(context.Background(), root, domain, nil, nil, f, time.Now()); bad != 1 {
+	if bad := completeRecords(context.Background(), root, domain, nil, nil, f, fixtureNow); bad != 1 {
 		t.Errorf("old record: %d errors, want 1 (collateral only)", bad)
 	}
 }

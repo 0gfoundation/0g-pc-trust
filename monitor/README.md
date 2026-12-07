@@ -98,6 +98,13 @@ needs two things the bundle does not contain, and both are filed next to it:
   run: every run it stays missing is history that cannot be fetched again.
   `-pccs <url>` fetches through a PCCS mirror instead of Intel PCS; responses are
   recorded under the Intel URLs either way, and are signed by Intel either way.
+  Because a capture is never replaced, each response is checked before it is
+  filed: TCB Info is TDX TCB Info for the quote's FMSPC, QE Identity is the TD
+  QE's, both CRLs parse and come from the expected Intel CA, every item is
+  current (`nextUpdate` after now, not issued in the future), and the issuer
+  chains are present. An error page served with status 200, the wrong item or an
+  expired cache is refused and retried on the next run. Intel's signatures are
+  left to the verifier.
 
 Neither is trusted for being in the archive. The verifier checks the manifest's
 hash against the quote and the collateral's signatures against Intel's root, and
