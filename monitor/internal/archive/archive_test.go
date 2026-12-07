@@ -2,6 +2,7 @@ package archive
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -167,21 +168,44 @@ func TestAppComposeURL(t *testing.T) {
 	}
 }
 
-func TestAddAppComposeNeverReplaces(t *testing.T) {
-	dir := t.TempDir()
-	if HasAppCompose(dir) {
-		t.Fatal("empty record reports an app-compose.json")
+func TestAddAppComposeFilesByHash(t *testing.T) {
+	root := t.TempDir()
+	b := []byte("manifest")
+	h := sha256.Sum256(b)
+	if HasAppCompose(root, "dstack", "d.example", h) {
+		t.Fatal("empty archive reports an app-compose")
 	}
-	if err := AddAppCompose(dir, []byte("first")); err != nil {
+	if err := AddAppCompose(root, "dstack", "d.example", b); err != nil {
 		t.Fatal(err)
 	}
-	if err := AddAppCompose(dir, []byte("second")); err == nil {
-		t.Fatal("replaced an existing app-compose.json")
+	if err := AddAppCompose(root, "dstack", "d.example", b); err == nil {
+		t.Fatal("wrote an app-compose that was already on file")
 	}
-	if b, _ := os.ReadFile(filepath.Join(dir, AppComposeName)); string(b) != "first" || !HasAppCompose(dir) {
-		t.Fatalf("app-compose.json = %q", b)
+	f := AppComposeFile(root, "dstack", "d.example", h)
+	if got, _ := os.ReadFile(f); string(got) != "manifest" || !HasAppCompose(root, "dstack", "d.example", h) {
+		t.Fatalf("%s = %q", f, got)
 	}
-	if ents, _ := os.ReadDir(dir); len(ents) != 1 {
-		t.Errorf("record holds %d entries, want 1 (temporary file left behind?)", len(ents))
+	if filepath.Base(f) != hex.EncodeToString(h[:])+".json" {
+		t.Errorf("filed as %s", f)
+	}
+	if ents, _ := os.ReadDir(filepath.Dir(f)); len(ents) != 1 {
+		t.Errorf("app-compose/ holds %d entries, want 1 (temporary file left behind?)", len(ents))
+	}
+}
+
+func TestLoadRefusesAMisnamedAppCompose(t *testing.T) {
+	root := t.TempDir()
+	if err := AddAppCompose(root, "dstack", "d.example", []byte("manifest")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(root, "dstack", "d.example"); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	other := sha256.Sum256([]byte("other"))
+	if err := os.WriteFile(AppComposeFile(root, "dstack", "d.example", other), []byte("manifest"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(root, "dstack", "d.example"); err == nil {
+		t.Fatal("Load accepted an app-compose not named by its SHA-256")
 	}
 }
