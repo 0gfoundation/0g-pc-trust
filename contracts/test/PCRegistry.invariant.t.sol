@@ -82,9 +82,9 @@ contract Handler is Test {
         bytes32 id = _id(idSeed);
         bool wasOpen;
         try reg.getRecord(id) returns (PCRegistry.Record memory r) {
-            wasOpen = r.ret == 0 && r.rev == 0;
-            // Around the valid range [eff, min(end, now)], a few blocks either side.
-            uint64 end = r.ret != 0 ? r.ret : r.rev != 0 ? r.rev : uint64(block.number);
+            wasOpen = r.rev == 0;
+            // Around the valid range [eff, rev or now], a few blocks either side.
+            uint64 end = r.rev != 0 ? r.rev : uint64(block.number);
             uint64 lo = r.eff > 3 ? r.eff - 3 : 0;
             fromBlock = uint64(bound(fromBlock, lo, uint256(end) + 3));
         } catch {}
@@ -180,11 +180,11 @@ contract PCRegistryInvariantTest is Test {
             assertLe(r.rev, block.number);
             if (r.compromisedFrom != 0) {
                 assertGe(r.compromisedFrom, r.eff);
-                uint64 end = r.ret != 0 ? r.ret : r.rev;
-                assertTrue(end != 0, "a compromised record has ended");
-                // Within the approval period. A record that was still open when
-                // marked was revoked by that same call, at that block.
-                assertLe(r.compromisedFrom, end);
+                // A compromised record is always revoked, and the compromise lies
+                // within its trust period: [eff, rev]. A record not yet revoked
+                // when marked was revoked by that same call, at that block.
+                assertTrue(r.rev != 0, "a compromised record is revoked");
+                assertLe(r.compromisedFrom, r.rev);
                 uint64 markAt = handler.revokedByMarkAt(id);
                 if (markAt != 0) assertEq(r.rev, markAt);
             }

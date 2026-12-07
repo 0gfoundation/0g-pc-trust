@@ -89,10 +89,14 @@ sequences of every call, from every role and from strangers.
 - **Compromise is the one deliberate exception, and it is separate.**
   `markCompromised(record, fromBlock)` can be called once per record, at any time,
   including long after the record was retired or revoked. It requires
-  `eff <= fromBlock <= min(end, current block)`, where `end` is `ret` if set,
-  else `rev` if set. If the record is still approved, the same call also revokes
-  it. It never alters `eff`, `ret` or `rev`, so the approval history stays intact
-  while verifiers can reject the compromised period after the fact.
+  `eff <= fromBlock <= rev`, or `<= current block` when the record is not
+  revoked: the bound is the end of trust, not the end of approval. A retired
+  record stays trusted for the certificates issued before retirement, so a
+  compromise after retirement (a key stolen from a decommissioned machine) has
+  to be expressible. If the record is not yet revoked, the same call revokes it,
+  so a compromised record is always revoked. It never alters a block already
+  written, so the approval history stays intact while verifiers can reject the
+  compromised period after the fact.
 - **Approved and trusted are different.** At block `B`, a record is *approved* if
   `eff <= B` and it was not yet retired or revoked at `B`. It is *trusted* for a
   given certificate if the certificate was issued while it was approved, `B` is
