@@ -1,0 +1,264 @@
+// Command pctrust-monitor archives gateway evidence bundles and checks
+// Certificate Transparency against the archive.
+//
+//	pctrust-monitor archive -domain router-api.0g.ai -out <records checkout> \
+//	    -dstack-zone integratenetwork.work -dstack-labels a,b,c
+//	pctrust-monitor ctcheck -domain router-api.0g.ai -archive <records checkout> \
+//	    -known <records checkout>/ct/known.json
+//
+// Exit status: 0 nothing to report, 1 something needs a human (a bundle that
+// fails its checks, a second bundle for a certificate, nothing reachable, or an
+// unexplained certificate), 2 usage error.
+//
+// Neither command verifies quotes yet. A green run means every certificate is
+// accounted for, not that any came from a CVM; see the README.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/0gfoundation/0g-pc-trust/monitor/internal/archive"
+	"github.com/0gfoundation/0g-pc-trust/monitor/internal/bundle"
+	"github.com/0gfoundation/0g-pc-trust/monitor/internal/ct"
+	"github.com/0gfoundation/0g-pc-trust/monitor/internal/discover"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+	}
+	var code int
+	switch os.Args[1] {
+	case "archive":
+		code = runArchive(os.Args[2:])
+	case "ctcheck":
+		code = runCTCheck(os.Args[2:])
+	default:
+		usage()
+	}
+	os.Exit(code)
+}
+
+func usage() {
+	fmt.Fprintln(os.Stderr, "usage: pctrust-monitor archive|ctcheck [flags]  (-h for flags)")
+	os.Exit(2)
+}
+
+type listFlag []string
+
+func (l *listFlag) String() string     { return strings.Join(*l, ",") }
+func (l *listFlag) Set(v string) error { *l = append(*l, v); return nil }
+
+func splitList(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func runArchive(args []string) int {
+	fs := flag.NewFlagSet("archive", flag.ExitOnError)
+	domain := fs.String("domain", "", "gateway domain, e.g. router-api.0g.ai (required)")
+	out := fs.String("out", "", "archive root, normally a checkout of 0g-pc-records (required)")
+	zone := fs.String("dstack-zone", "", "Phala blue/green delegation zone; enables side discovery")
+	labels := fs.String("dstack-labels", "a,b,c", "side labels to discover")
+	suffixes := fs.String("platform-suffix", "phala.network", "accepted cluster domains, comma-separated")
+	timeout := fs.Duration("timeout", 2*time.Minute, "overall timeout")
+	var endpoints listFlag
+	fs.Var(&endpoints, "endpoint", "extra evidence URL ending in /evidences/, at a platform address, never at the domain itself (repeatable)")
+	fs.Parse(args)
+	if *domain == "" || *out == "" {
+		fs.Usage()
+		return 2
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+
+	// Bundles are taken only from platform addresses, which the platform routes
+	// by app id, and never from https://<domain>/evidences/. Whoever holds a
+	// mis-issued certificate for the domain and can steer the archiver's
+	// connection to it (DNS or HTTP-01 hijack) could otherwise serve a bundle of
+	// their own there and have it filed as the explanation for their own
+	// certificate. Every serving CVM is also a side, so nothing is lost.
+	var eps []discover.Endpoint
+	for _, u := range endpoints {
+		if err := checkEndpoint(u, *domain); err != nil {
+			fmt.Fprintf(os.Stderr, "-endpoint %s: %v\n", u, err)
+			return 2
+		}
+		eps = append(eps, discover.Endpoint{Name: u, URL: u})
+	}
+	if *zone != "" {
+		found, errs := discover.DstackSides(ctx, net.DefaultResolver, *domain, *zone, splitList(*labels), splitList(*suffixes))
+		for _, err := range errs {
+			fmt.Fprintf(os.Stderr, "warn: discovery: %v\n", err)
+		}
+		eps = append(eps, found...)
+	}
+
+	client := archive.NewClient(*domain, 30*time.Second)
+	now := time.Now()
+	ok, bad := 0, 0
+	for _, ep := range eps {
+		files, err := archive.Fetch(ctx, client, ep.URL)
+		if err != nil {
+			// Unreachable is not evidence of anything; a standby can be down.
+			fmt.Fprintf(os.Stderr, "warn: %s: %v\n", ep.Name, err)
+			continue
+		}
+		s, err := bundle.Verify(*domain, files)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "FAIL: %s (%s): bundle does not verify: %v\n", ep.Name, ep.URL, err)
+			bad++
+			continue
+		}
+		ok++
+		wrote, others, err := archive.Store(*out, files, s, ep.URL, now)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "FAIL: %s: store: %v\n", ep.Name, err)
+			bad++
+			continue
+		}
+		state := "already archived"
+		if wrote {
+			state = "ARCHIVED"
+		}
+		fmt.Printf("%s: cert %s quote %s not_before %s: %s\n",
+			ep.Name, s.CertSHA256, s.QuoteSHA256, s.NotBefore.Format(time.RFC3339), state)
+		if wrote && others > 0 {
+			// Raised once, on the run that stores it. The certificate is public,
+			// so a second bundle may be a forgery written to shadow the real one,
+			// or the same CVM regenerating its quote; a human decides which.
+			fmt.Fprintf(os.Stderr, "ALERT: %s: certificate %s now has %d different bundles (new: %s)\n",
+				ep.Name, s.CertSHA256, others+1, archive.Dir(*out, s))
+			bad++
+		}
+	}
+	if bad > 0 || ok == 0 {
+		if ok == 0 {
+			fmt.Fprintln(os.Stderr, "FAIL: no side served a bundle that passes its checks")
+		}
+		return 1
+	}
+	return 0
+}
+
+// checkEndpoint refuses an evidence URL served under the gateway domain.
+func checkEndpoint(raw, domain string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return err
+	}
+	if u.Scheme != "https" {
+		return errors.New("not https")
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	d := strings.ToLower(domain)
+	if host == d || strings.HasSuffix(host, "."+d) {
+		return errors.New("served under the gateway domain; use the side's platform address")
+	}
+	return nil
+}
+
+func runCTCheck(args []string) int {
+	fs := flag.NewFlagSet("ctcheck", flag.ExitOnError)
+	domain := fs.String("domain", "", "gateway domain (required)")
+	root := fs.String("archive", "", "archive root (required)")
+	knownPath := fs.String("known", "", "known-certificates JSON file")
+	baselineOut := fs.String("write-baseline", "", "write the known file plus every unexplained certificate to this file, and exit 0; run once when archiving begins, then review and commit it")
+	jsonOut := fs.String("json", "", "also write the full report as JSON to this file")
+	endpoint := fs.String("certspotter", ct.DefaultEndpoint, "Cert Spotter issuances endpoint")
+	fs.Parse(args)
+	if *domain == "" || *root == "" {
+		fs.Usage()
+		return 2
+	}
+	known, err := ct.LoadKnown(*knownPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
+		return 1
+	}
+	entries, err := archive.Load(*root, "dstack", *domain)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "FAIL: archive: %v\n", err)
+		return 1
+	}
+	idx := ct.Index{Certs: map[string]int{}, SPKIs: map[string]bool{}}
+	for _, e := range entries {
+		idx.Certs[e.Summary.CertSHA256]++
+		idx.SPKIs[e.Summary.SPKISHA256] = true
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	c := &ct.Client{HTTP: &http.Client{Timeout: 60 * time.Second}, Endpoint: *endpoint, Token: os.Getenv("CERTSPOTTER_API_TOKEN")}
+	iss, err := c.Issuances(ctx, *domain)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
+		return 1
+	}
+	results := ct.Classify(*domain, iss, idx, known)
+	if *baselineOut != "" {
+		base := ct.Baseline(results, time.Now().UTC().Format("2006-01-02"))
+		b, _ := json.MarshalIndent(ct.KnownFile{Certs: append(known, base...)}, "", "  ")
+		if err := os.WriteFile(*baselineOut, append(b, '\n'), 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
+			return 1
+		}
+		fmt.Printf("wrote %s: %d known certificates, %d of them new\n", *baselineOut, len(known)+len(base), len(base))
+		return 0
+	}
+
+	counts := map[ct.Status]int{}
+	var md strings.Builder
+	fmt.Fprintf(&md, "### Certificate Transparency: %s\n\n%d unexpired certificates; %d bundles archived.\n\n"+
+		"Quotes are not verified yet: `bundle_unverified` means a bundle is on file, not that the certificate came from a CVM.\n\n",
+		*domain, len(results), len(entries))
+	md.WriteString("| not before | issuer | names | status | cert sha256 |\n|---|---|---|---|---|\n")
+	for _, r := range results {
+		counts[r.Status]++
+		status := string(r.Status)
+		if r.Reason != "" && r.Status != ct.WildcardGap && r.Status != ct.Known {
+			status += " (" + r.Reason + ")"
+		}
+		fmt.Fprintf(&md, "| %s | %s | %s | %s | `%.16s…` |\n", r.NotBefore.Format("2006-01-02"),
+			r.Issuer.FriendlyName, strings.Join(r.DNSNames, " "), status, r.CertSHA256)
+	}
+	fmt.Print(md.String())
+	fmt.Printf("\nsummary: %v\n", counts)
+	if p := os.Getenv("GITHUB_STEP_SUMMARY"); p != "" {
+		if f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+			f.WriteString(md.String())
+			f.Close()
+		}
+	}
+	if *jsonOut != "" {
+		b, _ := json.MarshalIndent(results, "", "  ")
+		if err := os.WriteFile(*jsonOut, append(b, '\n'), 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
+			return 1
+		}
+	}
+	if f := ct.Failing(results); len(f) > 0 {
+		for _, r := range f {
+			fmt.Fprintf(os.Stderr, "ALERT: unexplained certificate for %s: %s issued %s by %s (spki %s)\n",
+				*domain, r.CertSHA256, r.NotBefore.Format(time.RFC3339), r.Issuer.Name, r.PubkeySHA256)
+		}
+		return 1
+	}
+	return 0
+}

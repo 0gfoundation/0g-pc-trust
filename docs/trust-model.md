@@ -4,9 +4,11 @@ This document states what the 0G Private Computer's public verification proves,
 what it does not, and what you still have to trust. It is the public counterpart
 of the internal design; where the two disagree, this document is the commitment.
 
-> **Status:** this describes the target design. None of it is in production yet:
-> the registry contract, the evidence archive, the monitors and the SDKs are still
-> to be built. Each guarantee applies from the date its component ships; in
+> **Status:** this describes the target design. None of it is in production yet.
+> The evidence archive and the Certificate Transparency check exist but do not
+> verify quotes, so they show that every certificate is accounted for, not that
+> any came from a CVM; the registry contract, quote verification and the SDKs are
+> still to be built. Each guarantee applies from the date its component ships; in
 > particular, certificate checks cover only certificates issued after evidence
 > archiving begins.
 
@@ -142,8 +144,10 @@ given connection-time guarantees without running verification code.
   them is public and permanent.
 - **0G's control of DNS and certificate issuance policy (CAA).** With it, 0G can
   obtain a new certificate for the domain. Any such certificate appears in
-  Certificate Transparency and has no evidence bundle, so it is detected after
-  the fact rather than prevented.
+  Certificate Transparency without an evidence bundle that passes the checks
+  above, since no approved deployment obtained it, so it is detected after the
+  fact rather than prevented. Filing a bundle for it is not enough: its quote
+  would have to verify and name approved measurements.
 
 ## Known gaps
 

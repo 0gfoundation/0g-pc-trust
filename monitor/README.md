@@ -3,17 +3,150 @@
 Watches the public endpoint and its certificates, and publishes what it sees.
 Open source, so that anyone can run an independent copy.
 
-Not implemented yet.
+`pctrust-monitor` (Go, standard library only) does two jobs:
 
-## Certificate Transparency monitor
+- **`archive`** fetches the evidence bundle of every gateway CVM and stores each
+  new one in the records repository, write-once.
+- **`ctcheck`** lists every certificate Certificate Transparency knows for the
+  gateway domain and checks each one against the archive.
 
-Follows Certificate Transparency in near real time for every certificate valid
-for the gateway domain, including wildcard certificates that cover it. A
-certificate without a matching evidence bundle raises an alert and is listed
-publicly. Aggregators such as crt.sh can lag by days, so the monitor reads from a
-real-time source.
+> **Quotes are not verified yet.** Both commands check that a bundle is
+> internally consistent, not that its quote is a genuine TDX quote with approved
+> measurements. A bundle for any certificate can be made by anyone, so a green run
+> today means *every certificate is accounted for*, not *every certificate came
+> from a CVM*. In particular it does not detect a certificate obtained by whoever
+> can also plant a bundle for it: anyone who can write to the archive's branch,
+> control the zone the side records are published in, or intercept the
+> archiver's connections to the platform (a side presents the domain's
+> certificate, so that connection authenticates the domain, not the side). Quote verification (DCAP signature, then
+> measurements and compose hash against the registry) comes with `pcverify cert`;
+> DCAP alone would not be enough, since anyone can rent a TDX machine.
 
-## Endpoint prober (optional)
+Both run every 15 minutes from a workflow in the records repository, which
+commits bundles to its `evidence` branch
+([`examples/records-archive.yml`](examples/records-archive.yml)). A red run is the
+alert.
+
+```sh
+go install github.com/0gfoundation/0g-pc-trust/monitor/cmd/pctrust-monitor@<commit>
+
+pctrust-monitor archive -domain router-api.0g.ai -out <records checkout> \
+    -dstack-zone integratenetwork.work
+pctrust-monitor ctcheck -domain router-api.0g.ai -archive <records checkout> \
+    -known <records checkout>/ct/known.json
+```
+
+## Archiving evidence bundles
+
+A certificate check needs the evidence bundle of the CVM that obtained the
+certificate, and that bundle exists only while the CVM is running. Archiving is
+what makes later checks possible: certificates issued before archiving began can
+never be checked.
+
+`archive` fetches only from each blue/green side's platform address,
+`https://<app_id>-443s.<cluster>/evidences/`, which the platform routes by app id.
+Sides are found through the public DNS records the deploy scripts publish
+(`_dstack-app-address.<domain>.<label>.<zone>` and the side's cluster alias);
+`-endpoint` adds more platform addresses. A standby side obtained its certificate
+when it booted, and that certificate is valid for the domain whether or not
+traffic reaches it.
+
+It never fetches from `https://<domain>/evidences/`, and refuses an `-endpoint`
+under the domain. The certificate this check hunts is a mis-issued one for the
+domain, and whoever holds one can often also steer connections to the domain
+(DNS or HTTP-01 hijack). Fetching there would let them serve a bundle of their
+own and have the archiver file it as the explanation for their own certificate,
+in the same run that checks it. Every CVM that serves the domain is a side, so
+nothing is lost. If no side can be reached, the run fails.
+
+Each bundle is checked before it is stored: every file in `sha256sum.txt` is
+present and matches, the `report_data` field of the TDX quote is SHA-256 of
+`sha256sum.txt` (read from the quote bytes), and the certificate names the
+domain. These are consistency checks only: the quote's signature, its
+measurements and the certificate chain are not checked, so they reject damaged
+or mismatched bundles, not forged ones. A bundle that fails them is not stored
+and fails the run.
+
+A certificate is public, so anyone can build a bundle for it. Bundles are
+therefore stored per certificate *and* per quote, and nothing already stored is
+replaced: a forged bundle written first cannot shut out the genuine one. The run
+that stores a second, different bundle for a certificate fails, once, so a human
+looks at it. The same CVM regenerating its quote also causes this.
+
+An unreachable endpoint is only a warning: a standby can be down.
+
+### Layout in the records repository
+
+```
+evidence/<platform>/<domain>/<cert_sha256>/<quote_sha256>/   (on the evidence branch)
+    bundle/            every bundle file, byte for byte as served
+    meta.json          first seen, source URL, and a summary of the bundle
+ct/known.json          certificates explained by hand (see below), on main
+```
+
+`<cert_sha256>` is the SHA-256 of the leaf certificate in DER form, the value
+Certificate Transparency tools call the certificate's SHA-256; `<quote_sha256>`
+is the SHA-256 of `quote.json` as served. Directories are written once and never
+changed. `meta.json` is a convenience; `ctcheck` recomputes everything from
+`bundle/` and fails if a stored bundle no longer passes or sits under the wrong
+names.
+
+## Checking Certificate Transparency
+
+`ctcheck` queries [Cert Spotter](https://sslmate.com/certspotter/api/) for every
+unexpired certificate valid for the domain, including wildcard certificates that
+cover it, from every publicly trusted CA. It does not filter by issuer: the
+certificate worth finding is the one another CA issued. Cert Spotter allows
+cross-origin requests, so the verification website runs the same query in the
+browser.
+
+Each certificate gets one status:
+
+| Status | Meaning | Fails the run |
+| --- | --- | --- |
+| `bundle_unverified` | a bundle for its certificate, or for a certificate with the same public key, is on file; **not** evidence it came from a CVM (see above) | no |
+| `known` | listed in `ct/known.json`, with a label shown publicly | no |
+| `wildcard_gap` | a wildcard certificate covering the domain, a documented gap ([trust model](../docs/trust-model.md#known-gaps)) | no |
+| `unexplained` | none of the above | **yes** |
+
+`bundle_unverified` will split into an attested status and a failing one once
+quotes are verified.
+
+`ct/known.json` explains certificates that are legitimately not from a CVM, for
+example a failover target outside a TEE, and the certificates that predate the
+archive. Each entry names exactly one `cert_sha256` or `spki_sha256` and a label:
+
+```json
+{"certs": [{"cert_sha256": "…", "label": "failover (non-TEE)", "note": "why, and the incident it belongs to"}]}
+```
+
+There is no date cut-off. A certificate's `not_before` is chosen by the CA that
+issued it, the party this check watches, so excusing certificates by date would
+excuse a back-dated one. Instead, when archiving begins, run once with
+`-write-baseline <file>`: it writes the known file plus every certificate that is
+unexplained at that moment, labelled `issued before archiving began`. Review it
+and commit it; from then on older certificates are recognised by hash. Because
+every change to `ct/known.json` silences an alert, it changes only through
+reviewed pull requests.
+
+For notification independent of this workflow, enable Cert Spotter's own email
+monitoring for the domain as well.
+
+### Limits
+
+- **Replicas.** A side with several replicas answers from whichever wins the
+  connection, so a run sees one replica's bundle per endpoint. Every replica's
+  certificate is in Certificate Transparency, so one missed by archiving shows up
+  as `unexplained` rather than passing silently.
+- **Short-lived CVMs.** A CVM that obtains a certificate and is gone before the
+  next run is never archived and shows up the same way. Triggering the workflow
+  after each deploy narrows the window.
+- **Wildcard certificates** are reported but do not fail the run, because they are
+  a known gap until the gateway's name is no longer covered by them.
+- **Unauthenticated Cert Spotter use is rate limited.** One query every 15 minutes
+  is well within it; set `CERTSPOTTER_API_TOKEN` to lift it.
+
+## Endpoint prober (optional, not implemented)
 
 Periodically resolves the domain and performs a TLS handshake from several regions
 and networks, recording the resolved address and the certificate actually served.
@@ -22,9 +155,6 @@ expected gateway, raises an alert. Third-party measurement networks (for example
 Globalping or RIPE Atlas) can supplement our own probes.
 
 Probes only show what a probe saw at that moment; they complement Certificate
-Transparency, they do not replace it.
-
-## Publishing results
-
-Results are appended to a public log. Periodically anchoring a hash of the log on
-chain makes later edits detectable.
+Transparency, they do not replace it. If probing is run, its raw results stay out
+of git and only daily summaries, with their hashes anchored on chain, go into the
+records repository.

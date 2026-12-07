@@ -1,0 +1,88 @@
+# Example: the workflow as deployed in github.com/0gfoundation/0g-pc-records
+# (.github/workflows/archive.yml). Copy it to run an independent archive of your
+# own: change MONITOR_REF to the commit you reviewed, and before the first
+# scheduled run freeze your baseline with `ctcheck -write-baseline`.
+#
+# Archives gateway evidence bundles and checks Certificate Transparency against
+# the archive. A red run is the alert.
+#
+# Every 15 minutes, and on demand (the deploy scripts trigger it after a side
+# comes up), it fetches the evidence bundle from every blue/green side at its
+# platform address (never from the gateway domain, where a holder of a mis-issued
+# certificate could serve one of their own), commits any new one to the
+# `evidence` branch, then lists every certificate CT knows for the domain and
+# fails on any it cannot explain.
+#
+# Bundles go to the `evidence` branch, not main: main takes changes only through
+# pull requests, and the bot writes without review.
+#
+# Quotes are not verified yet. A bundle on file is not evidence that a
+# certificate came from a CVM, and anyone who can write to the evidence branch,
+# control the zone the side records are in, or intercept the archiver's
+# connections to the platform can file one. A green run means every
+# certificate is accounted for, nothing more. See the README.
+name: archive
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: archive
+  cancel-in-progress: false
+
+env:
+  # pctrust-monitor from github.com/0gfoundation/0g-pc-trust, pinned to a reviewed
+  # commit. Change it only in a pull request.
+  MONITOR_REF: "<reviewed 0g-pc-trust commit SHA>"
+  DOMAIN: router-api.0g.ai
+  DSTACK_ZONE: integratenetwork.work
+  EVIDENCE_BRANCH: evidence
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+
+      - name: Install pctrust-monitor
+        run: go install "github.com/0gfoundation/0g-pc-trust/monitor/cmd/pctrust-monitor@${MONITOR_REF}"
+
+      - name: Check out the evidence branch
+        run: |
+          if git ls-remote --exit-code --heads origin "$EVIDENCE_BRANCH" >/dev/null; then
+            git fetch --depth=1 origin "$EVIDENCE_BRANCH"
+            git worktree add -B "$EVIDENCE_BRANCH" store FETCH_HEAD
+          else
+            git worktree add --orphan -b "$EVIDENCE_BRANCH" store
+          fi
+
+      - name: Archive evidence bundles
+        run: pctrust-monitor archive -domain "$DOMAIN" -out store -dstack-zone "$DSTACK_ZONE"
+
+      - name: Commit new bundles
+        if: always()
+        run: |
+          [ -d store/evidence ] || exit 0
+          git -C store add evidence
+          if git -C store diff --cached --quiet; then exit 0; fi
+          git -C store -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "evidence: archive new bundles"
+          git -C store push origin "HEAD:refs/heads/$EVIDENCE_BRANCH"
+
+      - name: Check Certificate Transparency
+        if: always()
+        env:
+          CERTSPOTTER_API_TOKEN: ${{ secrets.CERTSPOTTER_API_TOKEN }}
+        run: |
+          pctrust-monitor ctcheck -domain "$DOMAIN" -archive store -known ct/known.json
