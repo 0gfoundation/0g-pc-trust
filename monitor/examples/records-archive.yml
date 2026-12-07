@@ -1,6 +1,6 @@
-# Example: the workflow as deployed in github.com/0gfoundation/0g-pc-records
-# (.github/workflows/archive.yml). Copy it to run an independent archive of your
-# own: change MONITOR_REF to the commit you reviewed, and before the first
+# Example: a single-domain version of the workflow deployed in
+# github.com/0gfoundation/0g-pc-records (.github/workflows/_archive.yml, called
+# once per environment). Copy it to run an independent archive of your own: change MONITOR_REF to the commit you reviewed, and before the first
 # scheduled run freeze your baseline with `ctcheck -write-baseline`.
 #
 # Archives gateway evidence bundles and checks Certificate Transparency against
@@ -10,8 +10,9 @@
 # comes up), it fetches the evidence bundle from every blue/green side at its
 # platform address (never from the gateway domain, where a holder of a mis-issued
 # certificate could serve one of their own), commits any new one to the
-# `evidence` branch, then lists every certificate CT knows for the domain and
-# fails on any it cannot explain.
+# `evidence` branch with its app-compose.json and Intel's DCAP collateral, then
+# lists every certificate CT knows for the domain and fails on any it cannot
+# explain.
 #
 # Bundles go to the `evidence` branch, not main: main takes changes only through
 # pull requests, and the bot writes without review.
@@ -77,7 +78,7 @@ jobs:
           if git -C store diff --cached --quiet; then exit 0; fi
           git -C store -c user.name="github-actions[bot]" \
             -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -q -m "evidence: archive new bundles"
+            commit -q -m "evidence: archive new bundles for $DOMAIN"
           git -C store push origin "HEAD:refs/heads/$EVIDENCE_BRANCH"
 
       - name: Check Certificate Transparency
@@ -85,4 +86,4 @@ jobs:
         env:
           CERTSPOTTER_API_TOKEN: ${{ secrets.CERTSPOTTER_API_TOKEN }}
         run: |
-          pctrust-monitor ctcheck -domain "$DOMAIN" -archive store -known ct/known.json
+          pctrust-monitor ctcheck -domain "$DOMAIN" -archive store -known "ct/$DOMAIN.json"

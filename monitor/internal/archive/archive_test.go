@@ -150,3 +150,38 @@ func TestLoadMissingArchive(t *testing.T) {
 		t.Fatalf("got %v, %v", got, err)
 	}
 }
+
+func TestAppComposeURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://9a2ad9-443s.dstack-pha1-prod5.phala.network/evidences/": "https://9a2ad9-443s.dstack-pha1-prod5.phala.network/v1/gateway/app-compose",
+		"https://h.example/evidences":                                    "https://h.example/v1/gateway/app-compose",
+		"https://h.example/x/evidences/?q=1":                             "https://h.example/x/v1/gateway/app-compose",
+	} {
+		got, err := AppComposeURL(in)
+		if err != nil || got != want {
+			t.Errorf("AppComposeURL(%s) = %s, %v; want %s", in, got, err, want)
+		}
+	}
+	if _, err := AppComposeURL("https://h.example/other/"); err == nil {
+		t.Error("accepted a URL that is not an evidence directory")
+	}
+}
+
+func TestAddAppComposeNeverReplaces(t *testing.T) {
+	dir := t.TempDir()
+	if HasAppCompose(dir) {
+		t.Fatal("empty record reports an app-compose.json")
+	}
+	if err := AddAppCompose(dir, []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddAppCompose(dir, []byte("second")); err == nil {
+		t.Fatal("replaced an existing app-compose.json")
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, AppComposeName)); string(b) != "first" || !HasAppCompose(dir) {
+		t.Fatalf("app-compose.json = %q", b)
+	}
+	if ents, _ := os.ReadDir(dir); len(ents) != 1 {
+		t.Errorf("record holds %d entries, want 1 (temporary file left behind?)", len(ents))
+	}
+}

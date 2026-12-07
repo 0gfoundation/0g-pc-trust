@@ -1,0 +1,146 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/0gfoundation/0g-pc-trust/monitor/internal/archive"
+	"github.com/0gfoundation/0g-pc-trust/monitor/internal/bundle"
+	"github.com/0gfoundation/0g-pc-trust/monitor/internal/collateral"
+)
+
+const domain = "router-api.0g.ai"
+
+// replayTransport serves a real collateral capture (testdata, taken from Intel PCS
+// for side-b's platform) by URL, the way a verifier replays one.
+type replayTransport struct {
+	pages map[string]collateral.Response
+	calls int
+}
+
+func newReplay(t *testing.T) *replayTransport {
+	t.Helper()
+	b, err := os.ReadFile("testdata/collateral-20a06f000000-platform.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c collateral.Capture
+	if err := json.Unmarshal(b, &c); err != nil {
+		t.Fatal(err)
+	}
+	r := &replayTransport{pages: map[string]collateral.Response{}}
+	for _, x := range c.Responses {
+		r.pages[x.URL] = x
+	}
+	return r
+}
+
+func (r *replayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.calls++
+	x, ok := r.pages[req.URL.String()]
+	if !ok {
+		return &http.Response{StatusCode: 404, Status: "404 Not Found", Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+	}
+	h := http.Header{}
+	for k, v := range x.Headers {
+		h.Set(k, v)
+	}
+	return &http.Response{StatusCode: 200, Status: "200 OK", Header: h, Body: io.NopCloser(strings.NewReader(string(x.Body))), Request: req}, nil
+}
+
+// storeSide files a testdata side's bundle and returns its record directory.
+func storeSide(t *testing.T, root, side string) string {
+	t.Helper()
+	dir := filepath.Join("..", "..", "internal", "bundle", "testdata", side)
+	files := map[string][]byte{}
+	ents, _ := os.ReadDir(dir)
+	for _, e := range ents {
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[e.Name()] = b
+	}
+	s, err := bundle.Verify(domain, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := archive.Store(root, files, s, "test", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	return archive.Dir(root, s)
+}
+
+func sideBCompose(t *testing.T) map[[sha256.Size]byte][]byte {
+	t.Helper()
+	ac, err := os.ReadFile("testdata/app-compose-side-b.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[[sha256.Size]byte][]byte{sha256.Sum256(ac): ac}
+}
+
+func TestCompleteRecordsAddsCompanionsOnce(t *testing.T) {
+	root := t.TempDir()
+	dir := storeSide(t, root, "side-b")
+	rt := newReplay(t)
+	f := &collateral.Fetcher{HTTP: &http.Client{Transport: rt}}
+	now := time.Date(2026, 12, 7, 6, 0, 0, 0, time.UTC)
+
+	if bad := completeRecords(context.Background(), root, domain, sideBCompose(t), map[string]bool{dir: true}, f, now); bad != 0 {
+		t.Fatalf("completeRecords reported %d errors", bad)
+	}
+	want, _ := os.ReadFile("testdata/app-compose-side-b.json")
+	got, err := os.ReadFile(filepath.Join(dir, archive.AppComposeName))
+	if err != nil || string(got) != string(want) {
+		t.Fatalf("app-compose.json not filed verbatim: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, archive.CollateralDir, "20261207T060000Z.json")); err != nil {
+		t.Fatalf("collateral capture not filed: %v", err)
+	}
+	if rt.calls != 4 {
+		t.Errorf("fetched %d collateral items, want 4", rt.calls)
+	}
+
+	// A second run finds both present, fetches nothing and replaces nothing.
+	calls := rt.calls
+	if bad := completeRecords(context.Background(), root, domain, nil, nil, f, now.Add(time.Hour)); bad != 0 {
+		t.Fatalf("second run reported %d errors", bad)
+	}
+	if rt.calls != calls {
+		t.Error("second run fetched collateral again")
+	}
+	if ents, _ := os.ReadDir(filepath.Join(dir, archive.CollateralDir)); len(ents) != 1 {
+		t.Errorf("collateral/ holds %d files after the second run, want 1", len(ents))
+	}
+}
+
+func TestCompleteRecordsRefusesAnAppComposeThatDoesNotMatch(t *testing.T) {
+	root := t.TempDir()
+	dir := storeSide(t, root, "side-c") // compose hash 777e1d…, not side-b's
+	f := &collateral.Fetcher{HTTP: &http.Client{Transport: newReplay(t)}}
+
+	// Written this run, and no side served its manifest: that is an error.
+	bad := completeRecords(context.Background(), root, domain, sideBCompose(t), map[string]bool{dir: true}, f, time.Now())
+	if archive.HasAppCompose(dir) {
+		t.Fatal("filed an app-compose.json that does not hash to the record's compose hash")
+	}
+	// Two errors: the missing manifest, and collateral for side-c's platform
+	// (fmspc 90c06f…), which the side-b replay does not hold.
+	if bad != 2 {
+		t.Errorf("completeRecords reported %d errors, want 2", bad)
+	}
+
+	// An older record whose CVM is gone is not an error for lacking it.
+	if bad := completeRecords(context.Background(), root, domain, nil, nil, f, time.Now()); bad != 1 {
+		t.Errorf("old record: %d errors, want 1 (collateral only)", bad)
+	}
+}
