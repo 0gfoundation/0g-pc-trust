@@ -8,7 +8,9 @@ OPS=$(cd "$(dirname "$0")" && pwd)
 PORT=${PORT:-8595}
 export RPC_URL=http://127.0.0.1:$PORT
 WORK=$(mktemp -d)
-anvil --chain-id 16602 --port "$PORT" --silent &
+# anvil keeps state under $HOME/.foundry/anvil/tmp and leaves it when killed (about 2 GB
+# a run here): give it this run's directory, which the trap removes.
+HOME=$WORK anvil --chain-id 16602 --port "$PORT" --silent &
 ANVIL=$!
 trap 'kill $ANVIL; rm -rf "$WORK"' EXIT
 for _ in $(seq 50); do cast chain-id --rpc-url "$RPC_URL" >/dev/null 2>&1 && break; sleep 0.2; done
@@ -205,25 +207,52 @@ printf '{"name":"gateway","v":1} ' >"$SD/gateway/v1.json"
 refuses "changed; a merged record's file is what was reviewed" sbase
 git -C "$REPO" checkout -q -- registry
 
-# Retiring is deleting the line (and, here, the file); the pull request says so.
+V1=$(cast keccak "$(cast abi-encode 'f(uint8,bytes32,bytes32,bytes32)' 0 "$(cast format-bytes32-string dstack)" "$GW1" "$(cast keccak 0x)")")
+ret_of() { cast call --json --rpc-url "$RPC_URL" "$(jq -r '.staging.deployments[-1].address' "$DEPLOYMENTS")" 'getRecord(bytes32)((uint8,bytes32,bytes32,bytes32,uint64,uint64,uint64,uint64))' "$1" | jq -r '.[0][5]'; }
+
+# Replacing a version in one pull request is refused: the fleet may not run the new
+# one yet. The new version comes first; the old one is retired in a later pull request.
 rm "$SD/gateway/v1.json"
 printf '{"name":"gateway","v":2}' >"$SD/gateway/v2.json"
 manifest '[{"kind":"OS_IMAGE","version":"dstack-0.6.5","file":"os-image/dstack-0.6.5.json"},{"kind":"GATEWAY","version":"v2","file":"gateway/v2.json"}]'
+refuses "retired by the pull request that adds v2, of the same kind" env PR_LABELS=registry-retire BASE="$BASE_SHA" "$OPS/sync.sh" staging check
+# Merged anyway (the check is not required): apply publishes v2 and holds v1.
+commit "replace v1 by v2" https://github.com/example/trust/pull/20 registry-retire
+n=$(nonce)
+refuses "held beside its replacement (v2, published in this same run)" sync apply
+[ "$(( $(nonce) - n ))" = 1 ] && [ "$(ret_of "$V1")" = 0 ] && ok "apply publishes the new version and holds the old one beside it" || bad "same-run replace"
+git -C "$REPO" reset -q --hard HEAD~1
+
+# First pull request: v2 alongside v1.
+printf '{"name":"gateway","v":2}' >"$SD/gateway/v2.json"
+manifest '[{"kind":"OS_IMAGE","version":"dstack-0.6.5","file":"os-image/dstack-0.6.5.json"},{"kind":"GATEWAY","version":"v1","file":"gateway/v1.json"},{"kind":"GATEWAY","version":"v2","file":"gateway/v2.json"}]'
+# (v2 is already on chain: the held run above published it.)
+out=$(sbase) && grep -q "| v2 |" <<<"$out" && ! grep -q "retire" <<<"$out" && ok "a new version beside the old needs no label" || bad "add v2: $out"
+commit "add v2" https://github.com/example/trust/pull/2
+sync apply >/dev/null 2>&1 || bad "apply add v2"
+# Second pull request, after the rollback window: delete v1's line (and file).
+BASE_SHA=$(git -C "$REPO" rev-parse HEAD)
+rm "$SD/gateway/v1.json"
+manifest '[{"kind":"OS_IMAGE","version":"dstack-0.6.5","file":"os-image/dstack-0.6.5.json"},{"kind":"GATEWAY","version":"v2","file":"gateway/v2.json"}]'
 refuses "has no registry-retire label" sbase
 out=$(PR_LABELS=other,registry-retire sbase)
-grep -q '| v1 (gateway/v1.json) |.*| \*\*to retire\*\* |' <<<"$out" && grep -q "| v2 |.*| to publish |" <<<"$out" && grep -q "would retire 1 record(s) in force" <<<"$out" &&
-	ok "check names what a deleted line retires, and passes with the label" || bad "retire and add: $out"
-# Merged without the label: v2 is published, v1 is not retired.
-commit "retire v1, add v2" https://github.com/example/trust/pull/2
-V1=$(cast keccak "$(cast abi-encode 'f(uint8,bytes32,bytes32,bytes32)' 0 "$(cast format-bytes32-string dstack)" "$GW1" "$(cast keccak 0x)")")
-ret_of() { cast call --json --rpc-url "$RPC_URL" "$(jq -r '.staging.deployments[-1].address' "$DEPLOYMENTS")" 'getRecord(bytes32)((uint8,bytes32,bytes32,bytes32,uint64,uint64,uint64,uint64))' "$1" | jq -r '.[0][5]'; }
+grep -q '| v1 (gateway/v1.json) |.*| \*\*to retire\*\* |' <<<"$out" && grep -q "would retire 1 record(s) in force" <<<"$out" &&
+	ok "check names what a deleted line retires, and passes with the label" || bad "retire v1: $out"
+# Merged without the label: nothing is retired.
+commit "retire v1" https://github.com/example/trust/pull/8
 n=$(nonce)
 refuses 'which has no `registry-retire` label: not retired' sync apply
-[ "$(( $(nonce) - n ))" = 1 ] && [ "$(ret_of "$V1")" = 0 ] && ok "unlabelled: the new record is published, nothing retired" || bad "unlabelled retire"
+[ "$(nonce)" = "$n" ] && [ "$(ret_of "$V1")" = 0 ] && ok "unlabelled: nothing retired" || bad "unlabelled retire"
+# Meanwhile an unrelated pull request is not asked for the label: it deleted nothing.
+BASE_SHA=$(git -C "$REPO" rev-parse HEAD)
+echo notes >"$SD/NOTES.md"
+out=$(sbase) && grep -q '| v1 (gateway/v1.json) |.*| awaiting apply: the line was deleted on main by' <<<"$out" && ! grep -q "would retire" <<<"$out" &&
+	ok "an unrelated pull request passes while an earlier deletion awaits its label" || bad "unrelated PR: $out"
+rm "$SD/NOTES.md"
 # Labelling the merged pull request and rerunning retires it.
-jq -c 'if .pr.html_url == "https://github.com/example/trust/pull/2" then .pr.labels = [{name: "registry-retire"}] else . end' "$WORK/prs" >"$WORK/prs.new" && mv "$WORK/prs.new" "$WORK/prs"
+jq -c 'if .pr.html_url == "https://github.com/example/trust/pull/8" then .pr.labels = [{name: "registry-retire"}] else . end' "$WORK/prs" >"$WORK/prs.new" && mv "$WORK/prs.new" "$WORK/prs"
 out=$(sync apply 2>/dev/null)
-grep -q '| v1 (gateway/v1.json) |.*| retired now (line deleted by https://github.com/example/trust/pull/2) |' <<<"$out" && [ "$(ret_of "$V1")" != 0 ] &&
+grep -q '| v1 (gateway/v1.json) |.*| retired now (line deleted by https://github.com/example/trust/pull/8) |' <<<"$out" && [ "$(ret_of "$V1")" != 0 ] &&
 	ok "labelled: apply retires the deleted line's record" || bad "apply retire: $out"
 n=$(nonce)
 sync apply >/dev/null 2>&1 && [ "$(nonce)" = "$n" ] && ok "apply again retires nothing" || bad "second apply after retire"
@@ -381,5 +410,24 @@ out=$(sync apply 2>/dev/null)
 git -C "$REPO" show "HEAD~1:registry/staging/records.json" >"$SD/records.json"
 refuses "in \`$OLD\`: a record is never approved again" sync check
 git -C "$REPO" checkout -q -- registry
+
+# With a timelock, a retirement waits until its replacement is in force: no gap in
+# which neither is approved.
+REG=$(jq -r '.staging.deployments[-1].address' "$DEPLOYMENTS")
+mine() { cast rpc --rpc-url "$RPC_URL" anvil_mine "$1" >/dev/null; }
+cast send -q --rpc-url "$RPC_URL" --private-key "$REGISTRY_PUBLISHER_KEY" "$REG" 'setTimelock(uint8,uint64)' 0 20 >/dev/null
+mine 0x14
+printf '{"name":"gateway","v":8}' >"$SD/gateway/v8.json"
+jq '.records += [{"kind":"GATEWAY","version":"v8","file":"gateway/v8.json"}]' "$SD/records.json" >"$WORK/r.json" && mv "$WORK/r.json" "$SD/records.json"
+commit "add v8" https://github.com/example/trust/pull/9
+out=$(sync apply 2>/dev/null) && grep -q "| v8 |.*published now" <<<"$out" || bad "publish v8: $out"
+jq '.records |= map(select(.version != "v3"))' "$SD/records.json" >"$WORK/r.json" && mv "$WORK/r.json" "$SD/records.json"
+commit "retire v3" https://github.com/example/trust/pull/10 registry-retire
+V3=$(cast keccak "$(cast abi-encode 'f(uint8,bytes32,bytes32,bytes32)' 0 "$(cast format-bytes32-string dstack)" "$GW3" "$(cast keccak 0x)")")
+refuses "held beside its replacement (v8, not in force until block" sync apply
+[ "$(ret_of "$V3")" = 0 ] && ok "a retirement waits while its replacement is in its timelock" || bad "retired during the timelock"
+mine 0x14
+out=$(sync apply 2>/dev/null) && grep -q "| v3 (gateway/v3.json) |.*| retired now" <<<"$out" && [ "$(ret_of "$V3")" != 0 ] &&
+	ok "and goes ahead once it is in force" || bad "after the timelock: $out"
 
 exit $fail

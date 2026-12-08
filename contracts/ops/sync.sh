@@ -266,8 +266,13 @@ summary "| --- | --- | --- | --- | --- |"
 fail=0
 NOW=0
 [ -z "$REG" ] || NOW=$(cast block-number --rpc-url "$RPC") || die "cannot read the block number"
+# Per scope (kind, and provider for PROVIDER_COMPOSE; "KIND:keccak(scope)"), the
+# listed records this change adds (check) or that are not in force yet (apply): an old
+# record of the same scope is not retired beside them.
+declare -A ADDED HELD
 for row in "${ROWS[@]}"; do
 	IFS=$'\t' read -r i kind digest scope id version file <<<"$row"
+	key="$kind:$(cast keccak "$scope")"
 	# Retired or revoked in any deployment: not approved again.
 	ended=''
 	for a in "${DEPS[@]}"; do
@@ -281,21 +286,29 @@ for row in "${ROWS[@]}"; do
 		state="no deployment yet"
 	elif lookup "$REG" "$id"; then
 		eff=$(jq -r '.[4]' <<<"$R")
-		if [ "$eff" -gt "$NOW" ]; then state="published, effective at block $eff (timelock)"; else state="published, effective from block $eff"; fi
+		if [ "$eff" -gt "$NOW" ]; then
+			state="published, effective at block $eff (timelock)"
+			HELD[$key]="$version, not in force until block $eff"
+		else
+			state="published, effective from block $eff"
+		fi
 	elif [ "$MODE" = apply ]; then
 		entry=$(jq -c ".records[$i]" "$MANIFEST")
 		read -r sha url < <(reviewed "$entry" "$file") || exit 1
 		uri="$SERVER/$GITHUB_REPOSITORY/blob/$sha/$PREFIX$file"
 		"$OPS_DIR/op.sh" "$ENV" publish "$kind" "$digest" "$scope" "$version" "$uri" "$url" >&2
 		state="published now (review: $url)"
+		lookup "$REG" "$id" || die "published $id, but cannot find it"
+		HELD[$key]="$version, published in this same run"
 	else
 		state="to publish"
+		ADDED[$key]=$version
 	fi
 	summary "| \`${id:0:10}…\` | $kind | $version | \`$digest\` | $state |"
 done
 
 # The registry's records still in force that the manifest no longer lists: retired, if
-# deleting the line was reviewed and meant (the label).
+# deleting the line was reviewed and meant (the label), and not beside its replacement.
 retiring=0
 if [ -n "$REG" ]; then
 	n=$(call_json "$REG" 'recordCount()(uint256)') || die "cannot read recordCount() of $REG"
@@ -305,6 +318,7 @@ if [ -n "$REG" ]; then
 		lookup "$REG" "$id" || die "$REG lists $id, but has no such record"
 		[ "$(jq -r '.[5]' <<<"$R")" = 0 ] && [ "$(jq -r '.[6]' <<<"$R")" = 0 ] || continue
 		kind=$(jq -r '.[0]' <<<"$R") digest=$(jq -r '.[2]' <<<"$R") eff=$(jq -r '.[4]' <<<"$R")
+		key="$kind:$(jq -r '.[3]' <<<"$R")"
 		if ! removed_by "$id"; then
 			summary "| \`${id:0:10}…\` | $kind | (never listed) | \`$digest\` | **in force, but never listed: published outside this repository; the guardian revokes it** |"
 			fail=1
@@ -312,24 +326,32 @@ if [ -n "$REG" ]; then
 		fi
 		if [ "$eff" -gt "$NOW" ]; then
 			state="**not listed, but not effective until block $eff: retire it from then on, or the guardian revokes it to cancel**" fail=1
-		elif [ "$MODE" = apply ]; then
+		elif [ "$MODE" = check ] && [ "$GONE" != worktree ] && [ -n "${BASE:-}" ] && "${GIT[@]}" merge-base --is-ancestor "$GONE" "$BASE"; then
+			# Deleted before this pull request: not its to label.
+			state="awaiting apply: the line was deleted on $BRANCH by \`${GONE:0:10}\`, whose pull request needs the \`$RETIRE_LABEL\` label"
+		elif [ "$MODE" = check ] && [ -n "${ADDED[$key]:-}" ]; then
+			state="**retired by the pull request that adds ${ADDED[$key]}, of the same kind: add the new version first, and retire this one in a later pull request (after any rollback window)**" fail=1
+		elif [ "$MODE" = check ]; then
+			state="**to retire**"
+			retiring=$((retiring + 1))
+		elif [ -n "${HELD[$key]:-}" ]; then
+			state="**held beside its replacement (${HELD[$key]}): rerun apply once that is in force and the fleet runs it; if the fleet still runs this version, put its line back**" fail=1
+		else
 			pr=$(pr_info "$GONE") || exit 1
 			if [[ ",${pr#* }," == *",$RETIRE_LABEL,"* ]]; then
 				"$OPS_DIR/op.sh" "$ENV" retire "$id" >&2
 				state="retired now (line deleted by ${pr%% *})"
+				retiring=$((retiring + 1))
 			else
 				state="**line deleted by ${pr%% *}, which has no \`$RETIRE_LABEL\` label: not retired. Label it and rerun, or put the line back**" fail=1
 			fi
-		else
-			state="**to retire**"
 		fi
-		retiring=$((retiring + 1))
 		summary "| \`${id:0:10}…\` | $kind | $NAME | \`$digest\` | $state |"
 	done
 fi
 if [ "$retiring" -gt 0 ]; then
 	summary ""
-	summary "**This $([ "$MODE" = apply ] && echo retires || echo would retire) $retiring record(s) in force.** A retired record is never approved again, and certificates issued after it are not approved by it. The pull request deleting the line needs the \`$RETIRE_LABEL\` label."
+	summary "**This $([ "$MODE" = apply ] && echo retired || echo would retire) $retiring record(s) in force.** A retired record is never approved again, and certificates issued after it are not approved by it. The pull request deleting the line needs the \`$RETIRE_LABEL\` label."
 	if [ "$MODE" = check ] && [ -n "${BASE:-}" ] && [[ ",${PR_LABELS:-}," != *",$RETIRE_LABEL,"* ]]; then
 		summary ""
 		summary "**Refused: this pull request retires records but has no \`$RETIRE_LABEL\` label.**"
