@@ -40,7 +40,9 @@ publish)
 	plain "$CONTENT" "content URI"
 	plain "$REVIEW" "review URI"
 	ID=$(cast call --rpc-url "$RPC" "$REG" 'recordId(uint8,bytes32,bytes32,bytes)(bytes32)' "$KIND" "$DSTACK" "$DIGEST" "$SCOPE")
-	if R=$(record "$ID"); then
+	R=$(record "$ID") && rc=0 || rc=$?
+	[ "$rc" != 2 ] || exit 1
+	if [ "$rc" = 0 ]; then
 		summary "record \`$ID\` is already published in $ENV ($REG): $R"
 	else
 		info "publishing kind $KIND digest $DIGEST in $ENV ($REG)"
@@ -63,7 +65,7 @@ retire)
 	[ $# -eq 1 ] || die "usage: op.sh ENV retire RECORD_ID"
 	ID=$1
 	is_bytes32 "$ID" || die "record id '$ID' is not 0x and 64 hex digits"
-	record "$ID" >/dev/null || die "record $ID is not in $ENV ($REG)"
+	record "$ID" >/dev/null || { [ $? = 1 ] || exit 1; die "record $ID is not in $ENV ($REG)"; }
 	TX=$(send "$REG" 'retire(bytes32)' "$ID" | jq -r .transactionHash)
 	summary "retired record \`$ID\` in **$ENV** ($REG), transaction \`$TX\`"
 	;;
