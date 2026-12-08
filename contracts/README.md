@@ -46,8 +46,11 @@ Kinds so far:
 
 For these three kinds, `scope` is `abi.encode(string network, address[] providers)`:
 the network the deployment serves (`mainnet`, `testnet`) and, for provider
-records, the provider addresses in strictly increasing order. The order matters:
-the id is computed from the scope's bytes, so one meaning must have one encoding.
+records, the provider address. A provider record names exactly one provider: a
+compose shared by several providers is published once per provider, and verifiers
+reject any other count. The id is computed from the scope's bytes, so one meaning
+must have one encoding; should a later kind allow several addresses, it must fix
+their order (strictly increasing) for the same reason.
 
 Numbers are never reused. A kind whose rule changes gets a new number, and the
 old number keeps its old meaning for the records already published under it.
