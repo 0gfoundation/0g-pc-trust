@@ -195,8 +195,9 @@ A defect is handled by deploying a new contract. The old one stays on chain,
 readable, and keeps the history of the blocks it covered. So an environment has a list
 of deployments, each covering a block range, and a verifier reads the deployment
 whose range contains the block it is checking. The contract does not carry records
-over: after a replacement, the next run of the records workflow publishes into the new
-deployment the manifest's records still in service, and none that were retired or
+over: after a replacement, the records workflow, which runs when the pull request
+recording the new deployment is merged, publishes into the new deployment the
+manifest's records still in service, and none that were retired or
 revoked in any deployment ([Publishing records](#publishing-records)). Approving one of
 those again in a new deployment is a new record and a new review. The intent is that an environment keeps one deployment for as
 long as possible; the list exists for the case where it cannot.
