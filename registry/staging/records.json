@@ -1,3 +1,5 @@
 {
-  "records": []
+  "records": [
+    {"kind": "GATEWAY", "version": "release-2026.12.03.1", "file": "gateway/release-2026.12.03.1.json"}
+  ]
 }
