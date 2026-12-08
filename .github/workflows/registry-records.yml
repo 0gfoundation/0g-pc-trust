@@ -3,9 +3,12 @@ name: registry records
 # Keeps each environment's registry in step with registry/<environment>/records.json
 # (contracts/ops/sync.sh; contracts/README.md, Publishing records).
 #
+# registry/<environment>/records.json lists the records in service, nothing else:
+# deleting a line retires that record.
+#
 # On a pull request: check, with no secret. It works out each record's digest and id
-# from its file, refuses changes to merged records (they can only be retired), and
-# lists what merging would do in the job summary.
+# from its file, refuses changes to a merged record's file, and lists what merging
+# would do in the job summary: what it publishes, and what it retires.
 #
 # On a push to main: apply, in the GitHub environment registry-<environment>, whose
 # REGISTRY_PUBLISHER_KEY signs. A record is published only if the commit that added
@@ -78,6 +81,8 @@ jobs:
           version: v1.5.1
       - name: Apply
         env:
+          # What main held before this push: names the records a deleted line retires.
+          BASE: ${{ github.event.before }}
           REGISTRY_PUBLISHER_KEY: ${{ secrets.REGISTRY_PUBLISHER_KEY }}
           RPC_URL: ${{ vars.REGISTRY_RPC_URL }}
           GH_TOKEN: ${{ github.token }}
