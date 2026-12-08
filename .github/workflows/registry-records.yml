@@ -10,18 +10,24 @@ name: registry records
 # On a push to main: apply, in the GitHub environment registry-<environment>, whose
 # REGISTRY_PUBLISHER_KEY signs. A record is published only if the commit that added
 # its file came through a merged pull request; that pull request becomes its
-# reviewURI. Run by hand (from main) to retry after a failure: apply is idempotent.
+# reviewURI. A change to contracts/deployments.json (a new or replacement deployment)
+# runs apply too, so a new contract receives the records in service at once. Run by
+# hand (from main) to retry after a failure: apply is idempotent.
 
 on:
   pull_request:
     paths:
       - "registry/**"
+      - "contracts/deployments.json"
       - "contracts/ops/**"
       - ".github/workflows/registry-records.yml"
   push:
     branches: [main]
     paths:
       - "registry/**"
+      # A replacement deployment lands as a change to this file: apply then fills the
+      # new contract with the records in service, so it is never left empty.
+      - "contracts/deployments.json"
       - ".github/workflows/registry-records.yml"
   workflow_dispatch:
 
