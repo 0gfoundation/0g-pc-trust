@@ -7,9 +7,12 @@
 #           (a git ref, the pull request's base), also refuses changes to records
 #           already merged: they can only gain "retired": true.
 #   apply   publishes the records not yet in the registry and retires the ones marked
-#           retired. A record is published only if the commit that added its file came
-#           through a merged pull request: contentURI is the file at that commit,
-#           reviewURI the pull request. Signed by REGISTRY_PUBLISHER_KEY.
+#           retired. Digests come from the committed files, not the working tree. A
+#           record is published only if the commit that added it to the manifest came
+#           through a merged pull request, and its file's content too (the same pull
+#           request, or an earlier one): reviewURI is that pull request, contentURI
+#           the file at a commit of it that holds the content published. Signed by
+#           REGISTRY_PUBLISHER_KEY.
 #
 # Environment, besides lib.sh's:
 #   REGISTRY_DIR       the registry/ directory (default: beside contracts/)
@@ -42,13 +45,35 @@ jq -e '.records | all(type == "object" and (keys - ["kind", "version", "file", "
 
 sha256_hex() { printf '%b' "$(sed 's/../\\x&/g' <<<"$1")" | sha256sum | cut -c1-64; }
 
+# content FILE [REV]: the bytes a record's digest is computed from. check reads the
+# working tree (the pull request as it would merge); apply reads the file committed at
+# REV (default HEAD), so what is published is what git holds.
+content() {
+	if [ "$MODE" = apply ]; then "${GIT[@]}" cat-file blob "${2:-HEAD}:./$1"; else cat -- "$ENV_DIR/$1"; fi
+}
+
+# regular FILE [REV]: FILE is a regular file, not a symlink and not under one: a link
+# could keep its own text while what it points to changes. In apply, at REV.
+regular() {
+	if [ "$MODE" = apply ]; then
+		[[ "$("${GIT[@]}" ls-tree "${2:-HEAD}" -- "./$1" | cut -c1-6)" =~ ^100(644|755)$ ]]
+	else
+		[ -f "$ENV_DIR/$1" ] && [ "$(realpath -- "$ENV_DIR/$1")" = "$(realpath -- "$ENV_DIR")/$1" ]
+	fi
+}
+
 # digest_of KIND FILE: the record's digest, from the file (README, Records).
 digest_of() {
+	local h
 	case "$1" in
-	0 | 2) echo "0x$(sha256sum <"$2" | cut -c1-64)" ;;
+	0 | 2)
+		h=$(content "$2" | sha256sum) || die "cannot read $2"
+		echo "0x${h:0:64}"
+		;;
 	1)
-		local m r1 r2
-		m=$(jq -r '.mrtd // empty' "$2") r1=$(jq -r '.rtmr1 // empty' "$2") r2=$(jq -r '.rtmr2 // empty' "$2")
+		local c m r1 r2
+		c=$(content "$2") || die "cannot read $2"
+		m=$(jq -r '.mrtd // empty' <<<"$c") r1=$(jq -r '.rtmr1 // empty' <<<"$c") r2=$(jq -r '.rtmr2 // empty' <<<"$c")
 		for v in "$m" "$r1" "$r2"; do [[ "$v" =~ ^[0-9a-f]{96}$ ]] || die "$2: mrtd, rtmr1 and rtmr2 must each be 96 lowercase hex digits"; done
 		echo "0x$(sha256_hex "$m$r1$r2")"
 		;;
@@ -75,8 +100,9 @@ for ((i = 0; i < N; i++)); do
 	provider=$(jq -r '.provider // empty' <<<"$e")
 	[ -n "$version" ] || die "$where: no version"
 	[[ "$version" != *[\"\\]* ]] || die "$where: the version must not contain a quote or backslash"
-	[[ "$file" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ && "/$file/" != */../* ]] || die "$where: file '$file' is not a path inside $ENV_DIR"
-	[ -f "$ENV_DIR/$file" ] || die "$where: no file $ENV_DIR/$file"
+	[[ "$file" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ && "/$file/" != */../* && "/$file/" != */./* ]] || die "$where: file '$file' is not a path inside $ENV_DIR"
+	[ -e "$ENV_DIR/$file" ] || die "$where: no file $ENV_DIR/$file"
+	regular "$file" || die "$where: $file must be a regular file$([ "$MODE" = apply ] && echo " committed at HEAD"), not a symlink or under one"
 	[[ "$retired" = true || "$retired" = false ]] || die "$where: retired must be true or false"
 	if [ "$kind" = 2 ]; then
 		is_address "$provider" || die "$where: a PROVIDER_COMPOSE record needs a provider address"
@@ -85,7 +111,7 @@ for ((i = 0; i < N; i++)); do
 		[ -z "$provider" ] || die "$where: only PROVIDER_COMPOSE records have a provider"
 		scope=0x
 	fi
-	digest=$(digest_of "$kind" "$ENV_DIR/$file")
+	digest=$(digest_of "$kind" "$file")
 	id=$(cast keccak "$(cast abi-encode 'f(uint8,bytes32,bytes32,bytes32)' "$kind" "$DSTACK" "$digest" "$(cast keccak "$scope")")")
 	[ -z "${SEEN[$id]:-}" ] || die "$where: the same record as record ${SEEN[$id]}"
 	SEEN[$id]=$i
@@ -93,32 +119,63 @@ for ((i = 0; i < N; i++)); do
 done
 
 # Records already merged can only be retired: their file, kind, version and provider
-# are what was reviewed, and may already be on chain.
+# are what was reviewed, and may already be on chain. A record is matched by all of
+# these, not by its file alone: two records may share a file (one compose, two
+# providers), and entries may be reordered.
 if [ "$MODE" = check ] && [ -n "${BASE:-}" ]; then
 	if old=$("${GIT[@]}" show "$BASE:./records.json" 2>/dev/null); then
 		M=$(jq '.records | length' <<<"$old")
 		for ((j = 0; j < M; j++)); do
 			o=$(jq -c ".records[$j]" <<<"$old")
 			f=$(jq -r .file <<<"$o")
-			n=$(jq -c --arg f "$f" '[.records[] | select(.file == $f)][0] // empty' "$MANIFEST")
-			[ -n "$n" ] || die "the record for $f was removed; merged records stay, set \"retired\": true instead"
-			jq -e -n --argjson o "$o" --argjson n "$n" '($o | del(.retired)) == ($n | del(.retired)) and (($o.retired // false) | not or ($n.retired // false))' >/dev/null ||
-				die "the record for $f changed; a merged record can only gain \"retired\": true"
-			"${GIT[@]}" diff --quiet "$BASE" -- "$f" || die "$f changed; a merged record's file is what was reviewed: add a new file and record"
+			what="the merged record $(jq -r '"\(.kind) \(.version) (\(.file)\(if .provider then ", provider \(.provider)" else "" end))"' <<<"$o")"
+			jq -e --argjson o "$o" 'any(.records[]; del(.retired) == ($o | del(.retired)))' "$MANIFEST" >/dev/null ||
+				die "$what was removed or changed; a merged record can only gain \"retired\": true (add a new record instead)"
+			jq -e --argjson o "$o" '($o.retired // false | not) or any(.records[]; del(.retired) == ($o | del(.retired)) and .retired == true)' "$MANIFEST" >/dev/null ||
+				die "$what is retired; a merged record can only gain \"retired\": true, not lose it"
+			"${GIT[@]}" diff --quiet "$BASE" -- "./$f" || die "$f changed; a merged record's file is what was reviewed: add a new file and record"
 		done
 	fi
 fi
 
-# pr_of FILE: prints "COMMIT PR_URL" for the commit that added FILE and the merged
-# pull request it came through; fails if there is none.
+# pr_of COMMIT: the merged pull request COMMIT came through; fails if there is none.
+# Works for rebase merges: GitHub maps each replayed commit to its pull request.
 pr_of() {
-	local sha url
-	sha=$("${GIT[@]}" log --diff-filter=A --format=%H -- "$1" | tail -1)
-	[ -n "$sha" ] || die "$1 is not committed"
-	url=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/pulls" --jq "[.[] | select(.merged_at != null and .base.ref == \"$BRANCH\")][0].html_url // empty") ||
-		die "cannot look up the pull request of $sha"
-	[ -n "$url" ] || die "$1 was added by $sha, which came through no pull request merged into $BRANCH: not publishing it"
-	echo "$sha $url"
+	local url
+	url=$(gh api "repos/$GITHUB_REPOSITORY/commits/$1/pulls" --jq "[.[] | select(.merged_at != null and .base.ref == \"$BRANCH\")][0].html_url // empty") ||
+		die "cannot look up the pull request of $1"
+	[ -n "$url" ] || die "$1 came through no pull request merged into $BRANCH: not publishing what it added"
+	echo "$url"
+}
+
+# has REV ENTRY: the manifest at REV holds ENTRY (a record without "retired").
+has() {
+	"${GIT[@]}" show "$1:./records.json" 2>/dev/null | jq -e --argjson e "$2" 'any(.records[]?; del(.retired) == $e)' >/dev/null 2>&1
+}
+
+# reviewed ENTRY FILE: prints "COMMIT PR_URL". PR_URL is the merged pull request whose
+# commit added ENTRY to the manifest; COMMIT is where FILE got the content it has at
+# HEAD, if that is later and in the same pull request, else that adding commit. Fails
+# if the record, or FILE's current content, reached the branch any other way.
+reviewed() {
+	local c='' r f x u url
+	# The newest commit, on the first-parent line, at which the manifest gained ENTRY.
+	for r in $("${GIT[@]}" log --first-parent --format=%H -- ./records.json); do
+		has "$r^" "$1" || { c=$r && break; }
+	done
+	[ -n "$c" ] || die "the record for $2 is not committed"
+	url=$(pr_of "$c") || exit 1
+	f=$("${GIT[@]}" log --first-parent -1 --format=%H -- "./$2")
+	[ -n "$f" ] || die "$2 is not committed"
+	x=$c
+	if [ "$f" != "$c" ] && ! "${GIT[@]}" merge-base --is-ancestor "$f" "$c"; then
+		u=$(pr_of "$f") || exit 1
+		[ "$u" = "$url" ] || die "$2 was changed by $f ($u), after its record was added through $url: a published file is what its record's pull request reviewed"
+		x=$f
+	fi
+	regular "$2" "$x" || die "$2 is not a regular file at $x"
+	[ "$("${GIT[@]}" rev-parse "$x:./$2")" = "$("${GIT[@]}" rev-parse "HEAD:./$2")" ] || die "$2 at $x is not $2 at HEAD"
+	echo "$x $url"
 }
 
 summary "registry records for **$ENV** ($MODE${REG:+, contract \`$REG\` on chain $CHAIN})"
@@ -152,7 +209,8 @@ for row in "${ROWS[@]}"; do
 	elif [ "$retired" = true ]; then
 		state="**marked retired, but never published**" fail=1
 	elif [ "$MODE" = apply ]; then
-		read -r sha url < <(pr_of "$file") || exit 1
+		entry=$(jq -c ".records[$i] | del(.retired)" "$MANIFEST")
+		read -r sha url < <(reviewed "$entry" "$file") || exit 1
 		uri="$SERVER/$GITHUB_REPOSITORY/blob/$sha/$PREFIX$file"
 		"$OPS_DIR/op.sh" "$ENV" publish "$kind" "$digest" "$scope" "$version" "$uri" "$url" >&2
 		state="published now (review: $url)"

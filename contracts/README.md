@@ -277,14 +277,24 @@ digest is SHA-256(MRTD ‖ RTMR1 ‖ RTMR2).
   change or disappear: its file, kind, version and provider are what was reviewed.
   It can only gain `"retired": true`. A changed compose is a new file and a new record.
 - **On the push to `main`**, it publishes each record not yet in the registry and
-  retires each one marked retired. A record is published only if the commit that
-  added its file came through a pull request merged into `main`: `contentURI` is the
-  file at that commit, and `reviewURI` is that pull request, whose description is the
-  review report ([Records](#records)). A file pushed to `main` directly is refused.
+  retires each one marked retired, computing digests from the committed files. A
+  record is published only if the commit that added it to the manifest (its kind,
+  version, file and provider, all together) came through a pull request merged into
+  `main`, and the file's current content too: added by that pull request, or by an
+  earlier one and unchanged since. `reviewURI` is that pull request, whose
+  description is the review report ([Records](#records)); `contentURI` is the file at
+  the commit of it that holds the content published. A record or a file change that
+  reached `main` any other way is refused, and so is a symlink.
 - **Revocation** is not here: the guardian sends it directly.
 
 Apply is idempotent; if it fails part way (an RPC error), run the workflow again from
 `main`.
+
+Apply does not rely on the pull request `check` for any of this: a change that slips
+past it (an unreviewed record, a merged file edited later) is refused when applied.
+What `check` adds is the early warning, and keeping merged records as they were. All
+of it holds only while `main` takes changes through pull requests, which the
+organization's ruleset requires today.
 
 Gas on Galileo costs about 500 times mainnet's (a priority fee near 2,000 gwei
 against 4 gwei, measured on both endpoints): a deployment, about 1.66M gas, costs
