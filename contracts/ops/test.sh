@@ -15,8 +15,8 @@ for _ in $(seq 50); do cast chain-id --rpc-url "$RPC_URL" >/dev/null 2>&1 && bre
 export DEPLOYMENTS=$WORK/deployments.json
 cp "$OPS/../deployments.json" "$DEPLOYMENTS"
 # anvil's well-known development keys
-export REGISTRY_KEY=0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
-PUB=$(cast wallet address --private-key "$REGISTRY_KEY")
+export REGISTRY_PUBLISHER_KEY=0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
+PUB=$(cast wallet address --private-key "$REGISTRY_PUBLISHER_KEY")
 GUARD=0x70997970C51812dc3A010C7d01b50e0d17dc79C8
 DIGEST=0x$(printf 'ab%.0s' {1..32})
 
@@ -38,7 +38,7 @@ refuses "must not be the publisher" "$OPS/deploy.sh" staging "$PUB"
 refuses "has no deployment yet" "$OPS/op.sh" staging publish 0 "$DIGEST" 0x v u r
 jq '.staging.chainId = 16661' "$DEPLOYMENTS" >"$WORK/wrong.json"
 refuses "serves chain 16602, but staging is on chain 16661" env DEPLOYMENTS="$WORK/wrong.json" "$OPS/deploy.sh" staging "$GUARD"
-refuses "REGISTRY_KEY is not set" env REGISTRY_KEY= "$OPS/deploy.sh" staging "$GUARD"
+refuses "REGISTRY_PUBLISHER_KEY is not set" env REGISTRY_PUBLISHER_KEY= "$OPS/deploy.sh" staging "$GUARD"
 
 # Deploy.
 "$OPS/deploy.sh" staging "$GUARD" >/dev/null

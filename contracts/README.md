@@ -235,7 +235,7 @@ not decided yet.
 | `registry op` | `publish` a record (republishing an existing one sends nothing) or `retire` one | [`ops/op.sh`](ops/op.sh) |
 
 Each environment needs a GitHub environment named `registry-<environment>` holding
-the secret `REGISTRY_KEY`: that environment's publisher key, which also pays for gas.
+the secret `REGISTRY_PUBLISHER_KEY`: that environment's publisher key, which also pays for gas.
 The optional variable `REGISTRY_RPC_URL` overrides the chain's public endpoint. The
 guardian is an address given at deployment, held by someone else and never by CI: it
 is what can still revoke if the CI-held publisher key is stolen. `deploy.sh` refuses a

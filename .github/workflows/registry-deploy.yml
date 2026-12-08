@@ -4,7 +4,7 @@ name: registry deploy
 # request adding it to contracts/deployments.json. Run by hand, once per environment.
 #
 # Needs a GitHub environment named registry-<environment> holding the secret
-# REGISTRY_KEY: that environment's publisher key, which also pays for gas. Optional
+# REGISTRY_PUBLISHER_KEY: that environment's publisher key, which also pays for gas. Optional
 # variable REGISTRY_RPC_URL overrides the chain's public endpoint. mainnet is not
 # offered: its publisher is not decided yet.
 
@@ -49,7 +49,7 @@ jobs:
       - name: Deploy
         id: deploy
         env:
-          REGISTRY_KEY: ${{ secrets.REGISTRY_KEY }}
+          REGISTRY_PUBLISHER_KEY: ${{ secrets.REGISTRY_PUBLISHER_KEY }}
           RPC_URL: ${{ vars.REGISTRY_RPC_URL }}
           ENVIRONMENT: ${{ inputs.environment }}
           GUARDIAN: ${{ inputs.guardian }}

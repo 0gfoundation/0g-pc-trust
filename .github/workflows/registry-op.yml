@@ -62,7 +62,7 @@ jobs:
           version: v1.5.1
       - name: ${{ inputs.action }}
         env:
-          REGISTRY_KEY: ${{ secrets.REGISTRY_KEY }}
+          REGISTRY_PUBLISHER_KEY: ${{ secrets.REGISTRY_PUBLISHER_KEY }}
           RPC_URL: ${{ vars.REGISTRY_RPC_URL }}
           ENVIRONMENT: ${{ inputs.environment }}
           ACTION: ${{ inputs.action }}

@@ -2,7 +2,7 @@
 # deploy.sh ENV GUARDIAN — deploy PCRegistry for one environment and record it in
 # deployments.json.
 #
-# The signing key (REGISTRY_KEY) becomes the publisher and pays for the
+# The signing key (REGISTRY_PUBLISHER_KEY) becomes the publisher and pays for the
 # transaction; GUARDIAN is a different party's address (see README, Permissions).
 # An environment that already has a deployment is refused unless REPLACE=1, which
 # ends the current deployment where the new one starts (README, Not upgradeable).
@@ -26,7 +26,7 @@ fi
 info "deploying PCRegistry for $ENV on chain $CHAIN: publisher $SIGNER, guardian $GUARDIAN"
 cd "$CONTRACTS_DIR" || die "cannot enter $CONTRACTS_DIR"
 PUBLISHER=$SIGNER GUARDIAN=$GUARDIAN forge script script/Deploy.s.sol:Deploy \
-	--rpc-url "$RPC" --private-key "$REGISTRY_KEY" --broadcast >&2
+	--rpc-url "$RPC" --private-key "$REGISTRY_PUBLISHER_KEY" --broadcast >&2
 RUN="broadcast/Deploy.s.sol/$CHAIN/run-latest.json"
 ADDR=$(jq -r '[.receipts[] | select(.contractAddress != null)][0].contractAddress' "$RUN")
 TX=$(jq -r '[.receipts[] | select(.contractAddress != null)][0].transactionHash' "$RUN")

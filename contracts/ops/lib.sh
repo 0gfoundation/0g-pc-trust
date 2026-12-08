@@ -2,7 +2,7 @@
 # Shared by deploy.sh and op.sh. Sourced, not run.
 #
 # Environment:
-#   REGISTRY_KEY   private key that signs (the environment's publisher; it also pays gas)
+#   REGISTRY_PUBLISHER_KEY   private key that signs (the environment's publisher; it also pays gas)
 #   RPC_URL        JSON-RPC endpoint; default: the public endpoint of the environment's chain
 #   DEPLOYMENTS    deployments.json to read and update; default: the one beside this directory
 
@@ -46,8 +46,8 @@ setup() {
 	local got
 	got=$(cast chain-id --rpc-url "$RPC") || die "cannot reach $RPC"
 	[ "$got" = "$CHAIN" ] || die "$RPC serves chain $got, but $1 is on chain $CHAIN"
-	[ -n "${REGISTRY_KEY:-}" ] || die "REGISTRY_KEY is not set"
-	SIGNER=$(cast wallet address --private-key "$REGISTRY_KEY")
+	[ -n "${REGISTRY_PUBLISHER_KEY:-}" ] || die "REGISTRY_PUBLISHER_KEY is not set"
+	SIGNER=$(cast wallet address --private-key "$REGISTRY_PUBLISHER_KEY")
 }
 
 # current ENV: the address of the deployment in use, or empty.
@@ -65,7 +65,7 @@ send() {
 	local to=$1
 	shift
 	local r
-	r=$(cast send --json --rpc-url "$RPC" --private-key "$REGISTRY_KEY" "$to" "$@") || die "transaction failed: $1"
+	r=$(cast send --json --rpc-url "$RPC" --private-key "$REGISTRY_PUBLISHER_KEY" "$to" "$@") || die "transaction failed: $1"
 	[ "$(jq -r .status <<<"$r")" = "0x1" ] || die "transaction reverted: $(jq -r .transactionHash <<<"$r")"
 	echo "$r"
 }
