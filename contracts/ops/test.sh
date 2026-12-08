@@ -14,7 +14,9 @@ trap 'kill $ANVIL; rm -rf "$WORK"' EXIT
 for _ in $(seq 50); do cast chain-id --rpc-url "$RPC_URL" >/dev/null 2>&1 && break; sleep 0.2; done
 
 export DEPLOYMENTS=$WORK/deployments.json
-cp "$OPS/../deployments.json" "$DEPLOYMENTS"
+# The real file's environments, with no deployments: the test deploys its own, and
+# must not depend on what has been deployed for real.
+jq --indent 2 'map_values(.deployments = [])' "$OPS/../deployments.json" >"$DEPLOYMENTS"
 # anvil's well-known development keys
 export REGISTRY_PUBLISHER_KEY=0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
 PUB=$(cast wallet address --private-key "$REGISTRY_PUBLISHER_KEY")
