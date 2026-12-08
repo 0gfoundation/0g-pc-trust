@@ -13,7 +13,7 @@ on:
       environment:
         description: Environment
         type: choice
-        options: [staging, testnet]
+        options: [staging]
       action:
         type: choice
         options: [publish, retire]
