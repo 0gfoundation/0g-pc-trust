@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # op.sh ENV ACTION ARGS... — publish or retire a record in one environment's registry,
 # signed by its publisher (REGISTRY_PUBLISHER_KEY), against the deployment in use.
+# sync.sh calls it; records are published through registry/ (README, Publishing
+# records), not by running this by hand.
 #
 #   op.sh ENV publish KIND DIGEST SCOPE VERSION CONTENT_URI REVIEW_URI
 #   op.sh ENV retire RECORD_ID
@@ -22,11 +24,7 @@ REG=$(current "$ENV")
 [ -n "$REG" ] || die "$ENV has no deployment yet"
 DSTACK=$(cast format-bytes32-string dstack)
 
-# record ID: the record as JSON [kind, platform, digest, scopeHash, eff, ret, rev,
-# compromisedFrom]; fails when there is none.
-record() {
-	cast call --json --rpc-url "$RPC" "$REG" 'getRecord(bytes32)((uint8,bytes32,bytes32,bytes32,uint64,uint64,uint64,uint64))' "$1" 2>/dev/null | jq -c '.[0]'
-}
+record() { get_record "$REG" "$1"; }
 
 # Info strings go into a cast tuple literal: no quote, backslash or line break.
 plain() { [[ "$1" != *[\"\\]* && "$1" != *$'\n'* ]] || die "$2 must not contain a quote, backslash or line break"; }

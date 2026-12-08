@@ -226,14 +226,13 @@ at a released version.
 
 ## Operating a registry
 
-Deployments and publications for **staging** run in GitHub Actions,
-by hand. mainnet is not operated from here: whether its publisher is a multisig is
-not decided yet.
+The **staging** registry is operated from GitHub Actions. mainnet is not operated
+from here: whether its publisher is a multisig is not decided yet.
 
 | Workflow | Does | Script |
 | --- | --- | --- |
-| `registry deploy` | deploys the contract for one environment and opens a pull request adding it to `deployments.json` | [`ops/deploy.sh`](ops/deploy.sh) |
-| `registry op` | `publish` a record (republishing an existing one sends nothing) or `retire` one | [`ops/op.sh`](ops/op.sh) |
+| `registry deploy` | by hand: deploys the contract for one environment and opens a pull request adding it to `deployments.json` | [`ops/deploy.sh`](ops/deploy.sh) |
+| `registry records` | on every pull request and push to `main` touching [`../registry/`](../registry): publishes and retires records as the manifests say | [`ops/sync.sh`](ops/sync.sh) |
 
 Each environment needs a GitHub environment named `registry-<environment>` holding
 the secret `REGISTRY_PUBLISHER_KEY`: that environment's publisher key, which also pays for gas.
@@ -251,11 +250,47 @@ if the signer created it, its runtime code is this repository's `PCRegistry` byt
 byte (with the `deployedAt` immutable filled in), and its roles are the signer and the
 given guardian.
 
+### Publishing records
+
+Records are published by merging a pull request, never by hand. Each environment has
+a manifest, `registry/<environment>/records.json`, and the files it points to:
+
+```json
+{
+  "records": [
+    {"kind": "OS_IMAGE", "version": "dstack-0.6.5", "file": "os-image/dstack-0.6.5.json"},
+    {"kind": "GATEWAY", "version": "release-2026.12.03.1", "file": "gateway/release-2026.12.03.1.json"},
+    {"kind": "PROVIDER_COMPOSE", "version": "…", "file": "…", "provider": "0x…"}
+  ]
+}
+```
+
+The digest is never written down: it is computed from the file, so what was reviewed
+is what is published. For `GATEWAY` and `PROVIDER_COMPOSE` the file is the
+`app-compose.json` itself, byte for byte, and the digest its SHA-256. For `OS_IMAGE`
+it is a JSON object with `mrtd`, `rtmr1` and `rtmr2` (96 lowercase hex digits each)
+and anything else worth keeping beside them (where the image comes from), and the
+digest is SHA-256(MRTD ‖ RTMR1 ‖ RTMR2).
+
+- **On the pull request**, the workflow checks the manifest with no secret and lists
+  every record's digest, id and what merging will do. A record already merged cannot
+  change or disappear: its file, kind, version and provider are what was reviewed.
+  It can only gain `"retired": true`. A changed compose is a new file and a new record.
+- **On the push to `main`**, it publishes each record not yet in the registry and
+  retires each one marked retired. A record is published only if the commit that
+  added its file came through a pull request merged into `main`: `contentURI` is the
+  file at that commit, and `reviewURI` is that pull request, whose description is the
+  review report ([Records](#records)). A file pushed to `main` directly is refused.
+- **Revocation** is not here: the guardian sends it directly.
+
+Apply is idempotent; if it fails part way (an RPC error), run the workflow again from
+`main`.
+
 Gas on Galileo costs about 500 times mainnet's (a priority fee near 2,000 gwei
 against 4 gwei, measured on both endpoints): a deployment, about 1.66M gas, costs
 about 3.3 testnet 0G, and a publication (about 180k gas) about 0.35.
 
-The scripts run anywhere with Foundry and `jq`, and
+The scripts run anywhere with Foundry, `jq` and git, and
 [`ops/test.sh`](ops/test.sh) runs them against a local anvil (CI does too).
 Without the scripts, the contract deploys with:
 

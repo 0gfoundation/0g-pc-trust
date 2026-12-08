@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# test.sh — runs deploy.sh and op.sh against a local anvil (chain id 16602) on a copy
+# test.sh — runs deploy.sh, op.sh and sync.sh against a local anvil (chain id 16602) on a copy
 # of deployments.json: every refusal, then a deployment, publications, a retirement,
 # a deployment that fails after sending and its recovery, and a replacement. CI runs
 # it; so can you, with Foundry on PATH.
@@ -122,5 +122,108 @@ refuses "is not this repository's PCRegistry" env DEPLOYMENTS="$WORK/empty.json"
 REPLACE=1 "$OPS/deploy.sh" staging "$GUARD" >/dev/null
 jq -e --arg l "$LOST" '.staging.deployments | length == 3 and .[1].address == $l and .[1].toBlock == .[2].fromBlock and .[2].toBlock == null' "$DEPLOYMENTS" >/dev/null &&
 	ok "replacement closes the previous deployment" || bad "after replace: $(jq -c .staging "$DEPLOYMENTS")"
+
+# --- sync.sh: registry/ENV/records.json, against the staging deployment above.
+REPO=$WORK/repo
+SD=$REPO/registry/staging
+mkdir -p "$SD/os-image" "$SD/gateway" "$WORK/gh"
+git -C "$REPO" init -q -b main
+git -C "$REPO" config user.email t@example.com
+git -C "$REPO" config user.name test
+git -C "$REPO" commit -q --allow-empty -m "initial"
+export REGISTRY_DIR=$REPO/registry GITHUB_REPOSITORY=example/trust
+# gh stands in for the GitHub API: commit SHA -> merged pull request, from $WORK/prs.
+touch "$WORK/prs"
+printf '#!/bin/sh\nsha=$(echo "$2" | cut -d/ -f5)\ngrep "^$sha " "%s" | cut -d" " -f2\n' "$WORK/prs" >"$WORK/gh/gh"
+chmod +x "$WORK/gh/gh"
+export PATH=$WORK/gh:$PATH
+# commit MSG [PR_URL]: commits everything; with PR_URL, as if merged through it.
+commit() {
+	git -C "$REPO" add -A && git -C "$REPO" commit -q -m "$1"
+	[ -z "${2:-}" ] || echo "$(git -C "$REPO" rev-parse HEAD) $2" >>"$WORK/prs"
+}
+sync() { "$OPS/sync.sh" staging "$@"; }
+manifest() { jq -n --argjson r "$1" '{records: $r}' >"$SD/records.json"; }
+pub_events() { cast logs --json --rpc-url "$RPC_URL" --address "$(jq -r '.staging.deployments[-1].address' "$DEPLOYMENTS")" --from-block 0 'Published(bytes32 indexed,uint8 indexed,bytes32 indexed,bytes32,bytes,uint64,(string,string,string))'; }
+
+# dstack-0.6.5 as staging runs it: its digest is known independently (e2ee's allowlist
+# and the quote, SHA-256(MRTD || RTMR1 || RTMR2)).
+cat >"$SD/os-image/dstack-0.6.5.json" <<'J'
+{"mrtd": "83baf004a06c83f6371d4d9e19c8bb1ead734ba7696e56d6b52271011394a6f24efecc27af3b5c1da41594dbfa706e97",
+ "rtmr1": "2f72a4db2f7de90adeabe55607b0c1cf209fc243bc773f5862d1b00d3bb198e835e99d502e90a24005f0d1368dd24f29",
+ "rtmr2": "3d9910a33a26a769c5146dea31bea0d2924a7746ad09e121dabe709eddd5c647716f4d89279e0e24d8dbb93f9cdb605b"}
+J
+printf '{"name":"gateway","v":1}' >"$SD/gateway/v1.json"
+GW1=0x$(sha256sum <"$SD/gateway/v1.json" | cut -c1-64)
+manifest '[{"kind":"OS_IMAGE","version":"dstack-0.6.5","file":"os-image/dstack-0.6.5.json"},{"kind":"GATEWAY","version":"v1","file":"gateway/v1.json"}]'
+
+out=$(sync check)
+grep -q 0x8c79554388166a9b2484a13ea4ccce08a81854a0993dc27b5c3b6adcfacc9d34 <<<"$out" && grep -q "$GW1" <<<"$out" && [ "$(grep -c "to publish" <<<"$out")" = 2 ] &&
+	ok "check: digests from the files, both to publish" || bad "check: $out"
+refuses "REGISTRY_PUBLISHER_KEY is not set" env REGISTRY_PUBLISHER_KEY= "$OPS/sync.sh" staging apply
+env REGISTRY_PUBLISHER_KEY= "$OPS/sync.sh" staging check >/dev/null && ok "check needs no key" || bad "check wanted a key"
+
+# Committed outside a pull request: nothing is published.
+commit "direct"
+n=$(nonce)
+refuses "came through no pull request" sync apply
+[ "$(nonce)" = "$n" ] && ok "nothing published without a pull request" || bad "published without a pull request"
+
+# The same files, added through a pull request instead.
+git -C "$REPO" reset -q HEAD~1
+commit "via PR 1" https://github.com/example/trust/pull/1
+ADDED=$(git -C "$REPO" rev-parse HEAD)
+out=$(sync apply 2>/dev/null)
+[ "$(grep -c "published now (review: https://github.com/example/trust/pull/1)" <<<"$out")" = 2 ] && ok "apply publishes both" || bad "apply: $out"
+INFO=$(cast abi-decode 'f()(bytes32,bytes,uint64,(string,string,string))' "$(pub_events | jq -r '.[-1].data')" | tail -1)
+[ "$INFO" = "(\"v1\", \"https://github.com/example/trust/blob/$ADDED/registry/staging/gateway/v1.json\", \"https://github.com/example/trust/pull/1\")" ] &&
+	ok "Info: version, the file at the commit that added it, the pull request" || bad "Info: $INFO"
+n=$(nonce)
+out=$(sync apply 2>/dev/null)
+[ "$(nonce)" = "$n" ] && [ "$(grep -c "published, effective from block" <<<"$out")" = 2 ] && ok "apply again sends nothing" || bad "second apply: $out"
+
+# What a pull request may change in merged records.
+BASE_SHA=$(git -C "$REPO" rev-parse HEAD)
+sbase() { BASE=$BASE_SHA sync check; }
+cp "$SD/records.json" "$WORK/records.json"
+printf '{"name":"gateway","v":1} ' >"$SD/gateway/v1.json"
+refuses "changed; a merged record's file is what was reviewed" sbase
+git -C "$REPO" checkout -q -- registry
+jq '.records[1].version = "v1.0"' "$WORK/records.json" >"$SD/records.json"
+refuses "a merged record can only gain" sbase
+jq 'del(.records[1])' "$WORK/records.json" >"$SD/records.json"
+refuses "was removed" sbase
+jq '.records[1].retired = true' "$WORK/records.json" >"$SD/records.json"
+printf '{"name":"gateway","v":2}' >"$SD/gateway/v2.json"
+jq '.records += [{"kind":"GATEWAY","version":"v2","file":"gateway/v2.json"}]' "$SD/records.json" >"$WORK/r2.json" && mv "$WORK/r2.json" "$SD/records.json"
+out=$(sbase)
+grep -q "| v1 |.*| to retire |" <<<"$out" && grep -q "| v2 |.*| to publish |" <<<"$out" && ok "a pull request can retire one record and add another" || bad "retire and add: $out"
+commit "retire v1, add v2" https://github.com/example/trust/pull/2
+out=$(sync apply 2>/dev/null)
+grep -q "| v1 |.*| retired now |" <<<"$out" && grep -q "| v2 |.*review: https://github.com/example/trust/pull/2" <<<"$out" && ok "apply retires and publishes" || bad "apply retire: $out"
+jq '.records[1].retired = false' "$SD/records.json" >"$WORK/r.json" && mv "$WORK/r.json" "$SD/records.json"
+refuses "a merged record can only gain" env BASE=HEAD "$OPS/sync.sh" staging check
+refuses "but not in the manifest" sync check
+git -C "$REPO" checkout -q -- registry
+
+# Malformed manifests.
+cp "$SD/records.json" "$WORK/good.json"
+for c in 'unknown kind|.records[0].kind = "OTHER"' \
+	'only PROVIDER_COMPOSE records have a provider|.records[1].provider = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"' \
+	'needs a provider address|.records[1].kind = "PROVIDER_COMPOSE"' \
+	'is not a path inside|.records[0].file = "../staging/os-image/dstack-0.6.5.json"' \
+	'no file|.records[0].file = "os-image/none.json"' \
+	'the same record as record|.records += [.records[2] | .version = "again"]' \
+	'a field other than|.records[0].note = "x"' \
+	'never published|.records += [{"kind":"GATEWAY","version":"v3","file":"os-image/dstack-0.6.5.json","retired":true}]'; do
+	jq "${c#*|}" "$WORK/good.json" >"$SD/records.json"
+	want=${c%%|*}
+	[ "$want" = "unknown kind" ] && want="is not GATEWAY, OS_IMAGE or PROVIDER_COMPOSE"
+	refuses "$want" sync check
+done
+cp "$WORK/good.json" "$SD/records.json"
+jq '.mrtd = "83BAF0"' "$SD/os-image/dstack-0.6.5.json" >"$WORK/os.json" && cp "$WORK/os.json" "$SD/os-image/dstack-0.6.5.json"
+refuses "must each be 96 lowercase hex digits" sync check
+git -C "$REPO" checkout -q -- registry
 
 exit $fail
