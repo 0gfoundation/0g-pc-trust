@@ -47,8 +47,8 @@ contract Handler is Test {
         vm.roll(block.number + uint256(blocks) + 1);
     }
 
-    function publish(uint256 actorSeed, uint8 kind, uint256 digestSeed, bool testnet) external {
-        bytes memory s = abi.encode(testnet ? "testnet" : "mainnet", new address[](0));
+    function publish(uint256 actorSeed, uint8 kind, uint256 digestSeed, bool provider) external {
+        bytes memory s = provider ? abi.encode(address(0xA11CE)) : bytes("");
         bytes32 digest = keccak256(abi.encode(digestSeed % 64));
         vm.prank(_actor(actorSeed));
         try reg.publish(kind % 5, bytes32("dstack"), digest, s, PCRegistry.Info("", "", "")) returns (bytes32 id) {

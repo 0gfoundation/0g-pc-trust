@@ -22,8 +22,10 @@ contract PCRegistryTest is Test {
     uint8 constant OS_IMAGE = 1;
     uint8 constant PROVIDER_COMPOSE = 2;
 
+    // Gateway and OS image records have an empty scope; a provider record's scope is
+    // abi.encode(address).
     function _scope() internal pure returns (bytes memory) {
-        return abi.encode("mainnet", new address[](0));
+        return "";
     }
 
     function _publish(bytes32 digest) internal returns (bytes32) {
@@ -104,7 +106,7 @@ contract PCRegistryTest is Test {
         bytes32 a = _publish(DIGEST);
         vm.startPrank(publisher);
         bytes32 b =
-            reg.publish(GATEWAY, DSTACK, DIGEST, abi.encode("testnet", new address[](0)), PCRegistry.Info("", "", ""));
+            reg.publish(PROVIDER_COMPOSE, DSTACK, DIGEST, abi.encode(address(0xA11CE)), PCRegistry.Info("", "", ""));
         bytes32 c = reg.publish(PROVIDER_COMPOSE, DSTACK, DIGEST, _scope(), PCRegistry.Info("", "", ""));
         bytes32 d = reg.publish(GATEWAY, bytes32("tapp"), DIGEST, _scope(), PCRegistry.Info("", "", ""));
         vm.stopPrank();
