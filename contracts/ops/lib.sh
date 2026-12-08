@@ -20,9 +20,9 @@ info() { echo "$*" >&2; }
 # holds a mainnet key.
 check_env() {
 	case "$1" in
-	staging | testnet) ;;
+	staging) ;;
 	mainnet) die "mainnet is not operated by these scripts (its publisher is not decided)" ;;
-	*) die "unknown environment '$1' (staging or testnet)" ;;
+	*) die "unknown environment '$1' (only staging)" ;;
 	esac
 	jq -e --arg e "$1" 'has($e)' "$DEPLOYMENTS" >/dev/null || die "$DEPLOYMENTS has no environment '$1'"
 }

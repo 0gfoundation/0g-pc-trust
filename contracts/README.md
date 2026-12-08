@@ -51,7 +51,7 @@ Scopes:
 | `GATEWAY`, `OS_IMAGE` | empty |
 | `PROVIDER_COMPOSE` | `abi.encode(address provider)`: exactly one provider. A compose run by several providers is published once per provider |
 
-The environment (mainnet, testnet, staging) is not in the scope: each environment
+The environment (mainnet, staging) is not in the scope: each environment
 has its own deployment of this contract (see [Deployments](#deployments)), so a
 record's environment is the contract it is in. That lets each environment have its
 own publisher and guardian, so staging never needs mainnet's keys, and leaves no
@@ -205,15 +205,16 @@ lives in the verifiers, which can be fixed by a release.
 ## Deployments
 
 [`deployments.json`](deployments.json) lists, per environment, the chain it is on
-and its deployments, oldest first. 0G Galileo (16602) carries two environments,
-testnet and staging, so that chain has two contracts:
+and its deployments, oldest first. staging's contract is on 0G Galileo (16602):
+a testnet chain is cheaper, and staging needs no mainnet key. An environment is
+added here when it has a service to verify; a Galileo-based one would get its own
+contract on the same chain.
 
 ```json
 {
   "mainnet": {"chainId": 16661, "deployments": [
     {"address": "0x…", "fromBlock": 123, "toBlock": null}
   ]},
-  "testnet": {"chainId": 16602, "deployments": []},
   "staging": {"chainId": 16602, "deployments": []}
 }
 ```
@@ -225,7 +226,7 @@ at a released version.
 
 ## Operating a registry
 
-Deployments and publications for **staging** and **testnet** run in GitHub Actions,
+Deployments and publications for **staging** run in GitHub Actions,
 by hand. mainnet is not operated from here: whether its publisher is a multisig is
 not decided yet.
 

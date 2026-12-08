@@ -16,7 +16,7 @@ on:
       environment:
         description: Environment to deploy for
         type: choice
-        options: [staging, testnet]
+        options: [staging]
       guardian:
         description: Guardian address (not the publisher; held outside CI)
         type: string
