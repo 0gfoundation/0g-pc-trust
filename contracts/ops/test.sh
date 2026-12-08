@@ -132,15 +132,22 @@ git -C "$REPO" config user.email t@example.com
 git -C "$REPO" config user.name test
 git -C "$REPO" commit -q --allow-empty -m "initial"
 export REGISTRY_DIR=$REPO/registry GITHUB_REPOSITORY=example/trust
-# gh stands in for the GitHub API: commit SHA -> merged pull request, from $WORK/prs.
+# gh stands in for the GitHub API: `gh api repos/R/commits/SHA/pulls --jq FILTER` runs
+# FILTER over the pull requests $WORK/prs maps SHA to, as GitHub returns them.
 touch "$WORK/prs"
-printf '#!/bin/sh\nsha=$(echo "$2" | cut -d/ -f5)\ngrep "^$sha " "%s" | cut -d" " -f2\n' "$WORK/prs" >"$WORK/gh/gh"
+cat >"$WORK/gh/gh" <<GH
+#!/bin/bash
+sha=\$(echo "\$2" | cut -d/ -f5)
+jq -r -s --arg s "\$sha" "[.[] | select(.sha == \\\$s) | .pr] | \$4" "$WORK/prs"
+GH
 chmod +x "$WORK/gh/gh"
 export PATH=$WORK/gh:$PATH
-# commit MSG [PR_URL]: commits everything; with PR_URL, as if merged through it.
+# commit MSG [PR_URL [LABELS]]: commits everything; with PR_URL, as if merged through
+# that pull request, carrying LABELS (comma-separated).
 commit() {
 	git -C "$REPO" add -A && git -C "$REPO" commit -q -m "$1"
-	[ -z "${2:-}" ] || echo "$(git -C "$REPO" rev-parse HEAD) $2" >>"$WORK/prs"
+	[ -z "${2:-}" ] || jq -cn --arg s "$(git -C "$REPO" rev-parse HEAD)" --arg u "$2" --arg l "${3:-}" \
+		'{sha: $s, pr: {html_url: $u, merged_at: "2026-12-01T00:00:00Z", base: {ref: "main"}, labels: ($l | split(",") | map(select(. != "") | {name: .}))}}' >>"$WORK/prs"
 }
 sync() { "$OPS/sync.sh" staging "$@"; }
 manifest() { jq -n --argjson r "$1" '{records: $r}' >"$SD/records.json"; }
@@ -182,6 +189,15 @@ n=$(nonce)
 out=$(sync apply 2>/dev/null)
 [ "$(nonce)" = "$n" ] && [ "$(grep -c "published, effective from block" <<<"$out")" = 2 ] && ok "apply again sends nothing" || bad "second apply: $out"
 
+# A line deleted on main directly retires nothing: a retired record is never approved
+# again, and an OS image cannot even come back with other bytes.
+manifest '[{"kind":"GATEWAY","version":"v1","file":"gateway/v1.json"}]'
+commit "direct: delete the OS image's line"
+n=$(nonce)
+refuses "came through no pull request" sync apply
+[ "$(nonce)" = "$n" ] && ok "a line deleted outside a pull request retires nothing" || bad "retired on a direct deletion"
+git -C "$REPO" reset -q --hard HEAD~1
+
 # A merged record's file is what was reviewed: changed in place, refused.
 BASE_SHA=$(git -C "$REPO" rev-parse HEAD)
 sbase() { BASE=$BASE_SHA sync check; }
@@ -193,15 +209,22 @@ git -C "$REPO" checkout -q -- registry
 rm "$SD/gateway/v1.json"
 printf '{"name":"gateway","v":2}' >"$SD/gateway/v2.json"
 manifest '[{"kind":"OS_IMAGE","version":"dstack-0.6.5","file":"os-image/dstack-0.6.5.json"},{"kind":"GATEWAY","version":"v2","file":"gateway/v2.json"}]'
-out=$(sbase)
-grep -q '| v1 (gateway/v1.json) |.*| \*\*to retire\*\* |' <<<"$out" && grep -q "| v2 |.*| to publish |" <<<"$out" && grep -q "retires 1 record(s) in force" <<<"$out" &&
-	ok "check names what a deleted line retires" || bad "retire and add: $out"
+refuses "has no registry-retire label" sbase
+out=$(PR_LABELS=other,registry-retire sbase)
+grep -q '| v1 (gateway/v1.json) |.*| \*\*to retire\*\* |' <<<"$out" && grep -q "| v2 |.*| to publish |" <<<"$out" && grep -q "would retire 1 record(s) in force" <<<"$out" &&
+	ok "check names what a deleted line retires, and passes with the label" || bad "retire and add: $out"
+# Merged without the label: v2 is published, v1 is not retired.
 commit "retire v1, add v2" https://github.com/example/trust/pull/2
-out=$(BASE=$BASE_SHA sync apply 2>/dev/null)
 V1=$(cast keccak "$(cast abi-encode 'f(uint8,bytes32,bytes32,bytes32)' 0 "$(cast format-bytes32-string dstack)" "$GW1" "$(cast keccak 0x)")")
-grep -q '| v1 (gateway/v1.json) |.*| retired now |' <<<"$out" && grep -q "| v2 |.*review: https://github.com/example/trust/pull/2" <<<"$out" &&
-	[ "$(cast call --json --rpc-url "$RPC_URL" "$(jq -r '.staging.deployments[-1].address' "$DEPLOYMENTS")" 'getRecord(bytes32)((uint8,bytes32,bytes32,bytes32,uint64,uint64,uint64,uint64))' "$V1" | jq -r '.[0][5]')" != 0 ] &&
-	ok "apply retires the deleted line's record and publishes the new one" || bad "apply retire: $out"
+ret_of() { cast call --json --rpc-url "$RPC_URL" "$(jq -r '.staging.deployments[-1].address' "$DEPLOYMENTS")" 'getRecord(bytes32)((uint8,bytes32,bytes32,bytes32,uint64,uint64,uint64,uint64))' "$1" | jq -r '.[0][5]'; }
+n=$(nonce)
+refuses 'which has no `registry-retire` label: not retired' sync apply
+[ "$(( $(nonce) - n ))" = 1 ] && [ "$(ret_of "$V1")" = 0 ] && ok "unlabelled: the new record is published, nothing retired" || bad "unlabelled retire"
+# Labelling the merged pull request and rerunning retires it.
+jq -c 'if .pr.html_url == "https://github.com/example/trust/pull/2" then .pr.labels = [{name: "registry-retire"}] else . end' "$WORK/prs" >"$WORK/prs.new" && mv "$WORK/prs.new" "$WORK/prs"
+out=$(sync apply 2>/dev/null)
+grep -q '| v1 (gateway/v1.json) |.*| retired now (line deleted by https://github.com/example/trust/pull/2) |' <<<"$out" && [ "$(ret_of "$V1")" != 0 ] &&
+	ok "labelled: apply retires the deleted line's record" || bad "apply retire: $out"
 n=$(nonce)
 sync apply >/dev/null 2>&1 && [ "$(nonce)" = "$n" ] && ok "apply again retires nothing" || bad "second apply after retire"
 # A retired record is never approved again: putting the line back is refused.
@@ -272,7 +295,7 @@ jq '.records = [{"kind":"GATEWAY","version":"v3","file":"gateway/v3.json"}] + .r
 out=$(sbase) && grep -q "| v3 |.*| to publish |" <<<"$out" && ! grep -q "to retire" <<<"$out" && ok "check passes beside records that share a file" || bad "shared file check: $out"
 # Moving one of them to another provider retires that one only.
 jq --arg c "$GUARD" --arg d 0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC '(.records[] | select(.provider == $c)).provider = $d' "$WORK/shared.json" >"$SD/records.json"
-out=$(sbase) && [ "$(grep -c '| p1 (gateway/v2.json) |.*to retire' <<<"$out")" = 1 ] && [ "$(grep -c '| p1 |.*| to publish |' <<<"$out")" = 1 ] &&
+out=$(PR_LABELS=registry-retire sbase) && [ "$(grep -c '| p1 (gateway/v2.json) |.*to retire' <<<"$out")" = 1 ] && [ "$(grep -c '| p1 |.*| to publish |' <<<"$out")" = 1 ] &&
 	ok "a changed provider: one record retired, one published" || bad "changed provider: $out"
 git -C "$REPO" checkout -q -- registry
 rm -f "$SD/gateway/v3.json"
@@ -293,6 +316,17 @@ grep -q "| v3 | \`$GW3\` | published now" <<<"$out" &&
 	[ "0x$(git -C "$REPO" show "$FIXED:registry/staging/gateway/v3.json" | sha256sum | cut -c1-64)" = "$GW3" ] &&
 	ok "a file fixed within its pull request: the final content, at the commit that holds it" || bad "fixed within PR: $out / $INFO"
 
+# A file pushed to main directly, then a pull request adding only its line: the file's
+# content was never reviewed, refused.
+printf '{"name":"gateway","v":4}' >"$SD/gateway/v4.json"
+commit "direct: a file with no line"
+jq '.records += [{"kind":"GATEWAY","version":"v4","file":"gateway/v4.json"}]' "$SD/records.json" >"$WORK/r.json" && mv "$WORK/r.json" "$SD/records.json"
+commit "v4's line" https://github.com/example/trust/pull/7
+n=$(nonce)
+refuses "came through no pull request" sync apply
+[ "$(nonce)" = "$n" ] && ok "a directly pushed file is not published by a later line" || bad "published a directly pushed file"
+git -C "$REPO" reset -q --hard HEAD~2
+
 # The same file changed later by another pull request: refused, its record was
 # reviewed with other content.
 printf '{"name":"gateway","v":3,"later":true}' >"$SD/gateway/v3.json"
@@ -310,13 +344,19 @@ lib get_record "$REG" "$DIGEST" >/dev/null 2>&1 && rc=0 || rc=$?
 lib get_record 0x000000000000000000000000000000000000dEaD "$DIGEST" >/dev/null 2>&1 && rc=0 || rc=$?
 [ $rc = 2 ] && ok "get_record: an unreadable registry is 2, not 'none'" || bad "get_record unreadable: $rc"
 
-# A record in force that the manifest never listed (published by hand) is retired.
+# A record in force that the manifest never listed (published by hand, or by a stolen
+# key) is not CI's to retire: an error until the guardian revokes it.
+GKEY=0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d
 "$OPS/op.sh" staging publish 0 "$DIGEST" 0x hand https://example.com/c https://example.com/r >/dev/null 2>&1
-out=$(sync check) && grep -q '| (not listed) | `0xabab.*| \*\*to retire\*\* |' <<<"$out" && ok "check: an unlisted record in force is to retire" || bad "unlisted: $out"
-out=$(sync apply 2>/dev/null) && grep -q '| (not listed) |.*| retired now |' <<<"$out" && ok "apply retires it" || bad "unlisted apply: $out"
+HAND=$(cast keccak "$(cast abi-encode 'f(uint8,bytes32,bytes32,bytes32)' 0 "$(cast format-bytes32-string dstack)" "$DIGEST" "$(cast keccak 0x)")")
+refuses "in force, but never listed" sync check
+n=$(nonce)
+refuses "in force, but never listed" sync apply
+[ "$(nonce)" = "$n" ] && [ "$(ret_of "$HAND")" = 0 ] && ok "a never-listed record is not retired" || bad "retired a never-listed record"
+cast send -q --rpc-url "$RPC_URL" --private-key "$GKEY" "$REG" 'revoke(bytes32,string)' "$HAND" "not ours" >/dev/null
+sync check >/dev/null 2>&1 && ok "clear once the guardian revokes it" || bad "still failing after the revoke"
 
 # The guardian revokes v2. Until its line is deleted, check and apply refuse.
-GKEY=0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d
 V2=$(cast keccak "$(cast abi-encode 'f(uint8,bytes32,bytes32,bytes32)' 0 "$(cast format-bytes32-string dstack)" "0x$(sha256sum <"$SD/gateway/v2.json" | cut -c1-64)" "$(cast keccak 0x)")")
 cast send -q --rpc-url "$RPC_URL" --private-key "$GKEY" "$REG" 'revoke(bytes32,string)' "$V2" "test" >/dev/null
 refuses "but revoked at block" sync check

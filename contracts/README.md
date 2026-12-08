@@ -279,16 +279,18 @@ digest is SHA-256(MRTD ‖ RTMR1 ‖ RTMR2).
 | To | In a pull request |
 | --- | --- |
 | approve a version | add its file and a line |
-| retire one (after any rollback window) | delete its line; its file may go too |
+| retire one (after any rollback window) | delete its line, and label the pull request `registry-retire`; its file may go too |
 | follow a guardian revocation | delete its line |
 
 The history is not kept in the manifest: it is on chain (`Published`, `Retired`,
 `Revoked`) and in git. A deleted file stays reachable: `contentURI` names the commit.
 
 - **On the pull request**, the workflow checks the manifest with no secret and lists
-  every record's digest, id and what merging will do: what it publishes, and, named
-  from the base's manifest, what it retires. A file a merged record points to cannot
-  change: a changed compose is a new file and a new record.
+  every record's digest, id and what merging will do: what it publishes, and what it
+  retires. A file a merged record points to cannot change: a changed compose is a new
+  file and a new record. A pull request that retires anything fails unless it carries
+  the `registry-retire` label: retiring cannot be undone (below), and a deleted line
+  is easy to miss, in a conflict resolution for one.
 - **On the push to `main`**, it publishes each listed record not yet in the registry
   and retires each record in force that is no longer listed (one not yet effective,
   still in its timelock, is an error: the guardian's `revoke` cancels it). Digests come
@@ -297,8 +299,14 @@ The history is not kept in the manifest: it is on chain (`Published`, `Retired`,
   merged into `main`, and the file's current content too: added by that pull request,
   or by an earlier one and unchanged since. `reviewURI` is that pull request, whose
   description is the review report ([Records](#records)); `contentURI` is the file at
-  the commit of it that holds the content published. A record or a file change that
-  reached `main` any other way is refused, and so is a symlink.
+  the commit of it that holds the content published. A record is retired only if the
+  commit that deleted its line came through a pull request merged into `main` that
+  carries the `registry-retire` label; otherwise apply retires nothing and fails, and
+  labelling the merged pull request and rerunning, or putting the line back, clears it.
+  A record in force that the manifest never listed (published by hand, or with a
+  stolen key) is an error, for the guardian to revoke. A record, a file change or a
+  deleted line that reached `main` any other way is refused, and so is a symlink.
+  These hold on whatever branch apply runs on.
 - **A record retired or revoked in any deployment is never approved again.** Both
   modes read every deployment of the environment, and a listed record that ended in
   any of them is an error. So after a guardian revocation (sent directly, outside CI)
@@ -309,7 +317,8 @@ Apply is idempotent; if it fails part way (an RPC error), run the workflow again
 `main`.
 
 Apply does not rely on the pull request `check` for any of this: a change that slips
-past it (an unreviewed record, a merged file edited later) is refused when applied.
+past it (an unreviewed record, a merged file edited later, a deleted line) is refused
+when applied.
 What `check` adds is the early warning, and keeping merged records as they were. All
 of it holds only while `main` takes changes through pull requests, which the
 organization's ruleset requires today.

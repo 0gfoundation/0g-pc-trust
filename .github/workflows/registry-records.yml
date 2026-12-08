@@ -8,17 +8,22 @@ name: registry records
 #
 # On a pull request: check, with no secret. It works out each record's digest and id
 # from its file, refuses changes to a merged record's file, and lists what merging
-# would do in the job summary: what it publishes, and what it retires.
+# would do in the job summary: what it publishes, and what it retires. A pull request
+# that retires (deletes a line) must carry the registry-retire label: a retired record
+# is never approved again.
 #
 # On a push to main: apply, in the GitHub environment registry-<environment>, whose
 # REGISTRY_PUBLISHER_KEY signs. A record is published only if the commit that added
-# its file came through a merged pull request; that pull request becomes its
-# reviewURI. A change to contracts/deployments.json (a new or replacement deployment)
+# its line came through a merged pull request, which becomes its reviewURI; it is
+# retired only if the commit that deleted its line came through a merged pull request
+# labelled registry-retire. Both hold on any branch apply runs on. A change to contracts/deployments.json (a new or replacement deployment)
 # runs apply too, so a new contract receives the records in service at once. Run by
 # hand (from main) to retry after a failure: apply is idempotent.
 
 on:
   pull_request:
+    # labeled/unlabeled: the registry-retire label is part of what check reads.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
     paths:
       - "registry/**"
       - "contracts/deployments.json"
@@ -53,6 +58,7 @@ jobs:
       - name: Check
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
           RPC_URL: ${{ vars.REGISTRY_RPC_URL }}
         run: |
           for dir in registry/*/; do
@@ -81,8 +87,6 @@ jobs:
           version: v1.5.1
       - name: Apply
         env:
-          # What main held before this push: names the records a deleted line retires.
-          BASE: ${{ github.event.before }}
           REGISTRY_PUBLISHER_KEY: ${{ secrets.REGISTRY_PUBLISHER_KEY }}
           RPC_URL: ${{ vars.REGISTRY_RPC_URL }}
           GH_TOKEN: ${{ github.token }}
