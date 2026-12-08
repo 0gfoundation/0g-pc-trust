@@ -196,11 +196,10 @@ readable, and keeps the history of the blocks it covered. So an environment has 
 of deployments, each covering a block range, and a verifier reads the deployment
 whose range contains the block it is checking. The contract does not carry records
 over: after a replacement, the records workflow, which runs when the pull request
-recording the new deployment is merged, publishes into the new deployment the
-manifest's records still in service, and none that were retired or
-revoked in any deployment ([Publishing records](#publishing-records)). Approving one of
-those again in a new deployment is a new record and a new review. The intent is that an environment keeps one deployment for as
-long as possible; the list exists for the case where it cannot.
+recording the new deployment is merged, publishes into it the records the manifest
+lists, which are those in service ([Publishing records](#publishing-records)). The
+intent is that an environment keeps one deployment for as long as possible; the list
+exists for the case where it cannot.
 
 To keep the chance of a second deployment low, the contract holds as little logic
 as possible: everything about how digests are computed and certificates judged
@@ -257,7 +256,8 @@ given guardian.
 ### Publishing records
 
 Records are published by merging a pull request, never by hand. Each environment has
-a manifest, `registry/<environment>/records.json`, and the files it points to:
+a manifest, `registry/<environment>/records.json`, and the files it points to. The
+manifest lists the records in service now, and nothing else:
 
 ```json
 {
@@ -276,27 +276,34 @@ it is a JSON object with `mrtd`, `rtmr1` and `rtmr2` (96 lowercase hex digits ea
 and anything else worth keeping beside them (where the image comes from), and the
 digest is SHA-256(MRTD ‖ RTMR1 ‖ RTMR2).
 
+| To | In a pull request |
+| --- | --- |
+| approve a version | add its file and a line |
+| retire one (after any rollback window) | delete its line; its file may go too |
+| follow a guardian revocation | delete its line |
+
+The history is not kept in the manifest: it is on chain (`Published`, `Retired`,
+`Revoked`) and in git. A deleted file stays reachable: `contentURI` names the commit.
+
 - **On the pull request**, the workflow checks the manifest with no secret and lists
-  every record's digest, id and what merging will do. A record already merged cannot
-  change or disappear: its file, kind, version and provider are what was reviewed.
-  It can only gain `"retired": true` or `"revoked": true`. A changed compose is a new
-  file and a new record.
-- **On the push to `main`**, it publishes each record not yet in the registry and
-  retires each one marked retired, computing digests from the committed files. A
-  record is published only if the commit that added it to the manifest (its kind,
-  version, file and provider, all together) came through a pull request merged into
-  `main`, and the file's current content too: added by that pull request, or by an
-  earlier one and unchanged since. `reviewURI` is that pull request, whose
+  every record's digest, id and what merging will do: what it publishes, and, named
+  from the base's manifest, what it retires. A file a merged record points to cannot
+  change: a changed compose is a new file and a new record.
+- **On the push to `main`**, it publishes each listed record not yet in the registry
+  and retires each record in force that is no longer listed (one not yet effective,
+  still in its timelock, is an error: the guardian's `revoke` cancels it). Digests come
+  from the committed files. A record is published only if the commit that added its
+  line (kind, version, file and provider, all together) came through a pull request
+  merged into `main`, and the file's current content too: added by that pull request,
+  or by an earlier one and unchanged since. `reviewURI` is that pull request, whose
   description is the review report ([Records](#records)); `contentURI` is the file at
   the commit of it that holds the content published. A record or a file change that
   reached `main` any other way is refused, and so is a symlink.
-- **Revocation** is not here: the guardian sends it directly. The manifest then has to
-  follow: a pull request marks the record `"revoked": true`. Until it is merged, check
-  and apply fail, and so they do while a record is marked revoked that is still
-  trusted on chain. Both look at every deployment of the environment, not only the
-  current one, so a replacement deployment never receives a record that was revoked
-  (or retired) in an earlier one; such a record missing from the new deployment is
-  reported, not an error.
+- **A record retired or revoked in any deployment is never approved again.** Both
+  modes read every deployment of the environment, and a listed record that ended in
+  any of them is an error. So after a guardian revocation (sent directly, outside CI)
+  check and apply fail until a pull request deletes its line, and a replacement
+  deployment receives exactly the records in service.
 
 Apply is idempotent; if it fails part way (an RPC error), run the workflow again from
 `main`.
