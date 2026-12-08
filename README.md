@@ -72,7 +72,7 @@ The full model, including what remains trusted and the known gaps, is in
 
 | Path | What it holds |
 | --- | --- |
-| [`contracts/`](contracts/) | The registry contract, deployment scripts and per-network addresses |
+| [`contracts/`](contracts/) | The registry contract, deployment scripts and per-environment addresses |
 | [`sdk/python/`](sdk/python/), [`sdk/node/`](sdk/node/) | Local verification SDKs |
 | [`web/`](web/) | The verification website |
 | [`monitor/`](monitor/) | Certificate Transparency monitor and active endpoint prober |
@@ -109,7 +109,7 @@ So the SDKs here have prerequisites in `0g-pc-e2ee`:
 Dependency direction:
 
 - `0g-pc-e2ee` does **not** depend on this repository. The registry's ABI and
-  per-network addresses are published from [`contracts/`](contracts/), and the
+  per-environment addresses are published from [`contracts/`](contracts/), and the
   gateway imports them at a pinned version.
 - `pcverify`, the command-line verifier, stays in `0g-pc-e2ee` for now because it
   shares packages with the gateway.

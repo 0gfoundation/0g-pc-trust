@@ -24,7 +24,7 @@ A record's key has four parts. The contract interprets none of them:
 | `kind` | `uint8` | what the record approves; numbered below |
 | `platform` | `bytes32` | which platform's rule computes the digest: `dstack`, later others such as 0G tapp, which measures a deployment differently. A left-aligned, zero-padded string |
 | `digest` | `bytes32` | the measurement, reduced to 32 bytes by the rule for this kind and platform |
-| `scope` | `bytes` | where the record applies, encoded by the rule for this kind |
+| `scope` | `bytes` | what else the record is bound to, encoded by the rule for this kind (empty for most kinds) |
 
 A record's id is `keccak256(abi.encode(kind, platform, digest, keccak256(scope)))`.
 An id can be published once, ever.
@@ -44,21 +44,49 @@ Kinds so far:
 | 1 | `OS_IMAGE` | guest-OS measurement: SHA-256(MRTD ‖ RTMR1 ‖ RTMR2), 144 bytes in. RTMR0 records VM shape and is left out. Verifiers must check it alongside the compose hash: the compose hash recovered from `mr_config_id` is only meaningful if an approved guest OS enforced it |
 | 2 | `PROVIDER_COMPOSE` | compose hash of a provider (broker) CVM, defined as for `GATEWAY` |
 
-For these three kinds, `scope` is `abi.encode(string network, address[] providers)`:
-the network the deployment serves (`mainnet`, `testnet`) and, for provider
-records, the provider address. A provider record names exactly one provider: a
-compose shared by several providers is published once per provider. Verifiers
-compute the id from one address, so a record naming several matches nothing.
-The id is computed from the scope's bytes, so one meaning must have one encoding;
-should a later kind allow several addresses, it must fix their order (strictly
-increasing) for the same reason.
+Scopes:
+
+| Kind | `scope` |
+| --- | --- |
+| `GATEWAY`, `OS_IMAGE` | empty |
+| `PROVIDER_COMPOSE` | `abi.encode(address provider)`: exactly one provider. A compose run by several providers is published once per provider |
+
+The environment (mainnet, testnet, staging) is not in the scope: each environment
+has its own deployment of this contract (see [Deployments](#deployments)), so a
+record's environment is the contract it is in. That lets each environment have its
+own publisher and guardian, so staging never needs mainnet's keys, and leaves no
+network name to get wrong. The id is computed from the scope's bytes, so one meaning
+must have one encoding; a later kind that binds several addresses must fix their
+order (strictly increasing) for the same reason.
+
+### What a `PROVIDER_COMPOSE` record approves
+
+A provider's CVM is run by a third-party operator, and its compose hash does not
+cover everything that matters to its security: values of environment variables are
+not in it, what the compose lets the operator change at runtime (images, the set of
+upstreams) is recorded only in the runtime measurement (RTMR3), and an operator with
+physical access to the machine may be able to forge attestation. So a provider record
+states two things at once:
+
+1. **the compose is reviewed**: its review report says what it leaves to the
+   operator (see `reviewURI` below); and
+2. **this operator is admitted** to serve this environment with it.
+
+The second is why the scope names the provider: one operator's admission can be
+revoked without touching anyone else's. Who admits an operator, and by what process,
+is decided by the publisher's owner and must be written down before the first
+provider record is published: **not yet defined**.
 
 Numbers are never reused. A kind whose rule changes gets a new number, and the
 old number keeps its old meaning for the records already published under it.
 
 Each record also carries an `Info` (a human-readable version, a URI for the
 original and a URI for the review report). It is emitted in the `Published`
-event for people to read, not stored, and never read by verifiers.
+event for people to read, not stored, and never read by verifiers. For a compose
+(`GATEWAY`, `PROVIDER_COMPOSE`), the review report at `reviewURI` must list the
+freedom the compose leaves to whoever runs it: which environment variables can be
+set and what they change, what can be replaced at runtime, and whether the upstreams
+can be changed.
 
 ## Lifecycle
 
@@ -86,6 +114,13 @@ Edge cases, as implemented:
   certificates) and on a record not yet effective (cancelling it).
 - `markCompromised` on a record that is not yet effective always fails: no block
   is in its approval period yet.
+- A record's key can be published once, ever, and `revoke` is final. A compose
+  (`GATEWAY`, `PROVIDER_COMPOSE`) can be approved again by changing its
+  `app-compose.json`, which gives a new digest. An `OS_IMAGE` cannot: its digest is
+  the upstream image's measurement, so once revoked (or retired), that image can be
+  approved again only in a new deployment of this contract. `Info` is not part of
+  the key, and verifiers do not read it, so a mistake in it does not call for
+  `revoke`.
 
 ## Invariants
 
@@ -157,10 +192,10 @@ with code that rewrites history, and the invariants above would then rest on
 trusting that party instead of on the code.
 
 A defect is handled by deploying a new contract. The old one stays on chain,
-readable, and keeps the history of the blocks it covered. So a network has a list
+readable, and keeps the history of the blocks it covered. So an environment has a list
 of deployments, each covering a block range, and a verifier reads the deployment
 whose range contains the block it is checking. Records are not copied from one
-deployment to the next. The intent is that a network keeps one deployment for as
+deployment to the next. The intent is that an environment keeps one deployment for as
 long as possible; the list exists for the case where it cannot.
 
 To keep the chance of a second deployment low, the contract holds as little logic
@@ -169,15 +204,17 @@ lives in the verifiers, which can be fixed by a release.
 
 ## Deployments
 
-[`deployments.json`](deployments.json) lists every deployment per chain id
-(16661: 0G mainnet; 16602: 0G Galileo testnet, which also carries staging),
-oldest first:
+[`deployments.json`](deployments.json) lists, per environment, the chain it is on
+and its deployments, oldest first. 0G Galileo (16602) carries two environments,
+testnet and staging, so that chain has two contracts:
 
 ```json
 {
-  "16661": [
+  "mainnet": {"chainId": 16661, "deployments": [
     {"address": "0x…", "fromBlock": 123, "toBlock": null}
-  ]
+  ]},
+  "testnet": {"chainId": 16602, "deployments": []},
+  "staging": {"chainId": 16602, "deployments": []}
 }
 ```
 
