@@ -1,3 +1,6 @@
 {
-  "records": []
+  "records": [
+    {"kind": "OS_IMAGE", "version": "dstack-0.6.5", "file": "os-image/dstack-0.6.5.json"},
+    {"kind": "GATEWAY", "version": "release-2026.12.03.1", "file": "gateway/release-2026.12.03.1.json"}
+  ]
 }
