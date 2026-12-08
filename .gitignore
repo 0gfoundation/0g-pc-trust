@@ -37,7 +37,7 @@ venv/
 # Foundry (contracts)
 contracts/out/
 contracts/cache/
-contracts/broadcast/*/31337/
+contracts/broadcast/
 
 # Secrets: never commit keys or local environment files.
 # Certificates (*.pem) are NOT ignored: public certificates are test fixtures here.

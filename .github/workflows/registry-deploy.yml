@@ -1,0 +1,79 @@
+name: registry deploy
+
+# Deploys PCRegistry for one environment (contracts/ops/deploy.sh) and opens a pull
+# request adding it to contracts/deployments.json. Run by hand, once per environment.
+#
+# Needs a GitHub environment named registry-<environment> holding the secret
+# REGISTRY_KEY: that environment's publisher key, which also pays for gas. Optional
+# variable REGISTRY_RPC_URL overrides the chain's public endpoint. mainnet is not
+# offered: its publisher is not decided yet.
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to deploy for
+        type: choice
+        options: [staging, testnet]
+      guardian:
+        description: Guardian address (not the publisher; held outside CI)
+        type: string
+        required: true
+      replace:
+        description: Replace the environment's current deployment
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: registry-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: registry-${{ inputs.environment }}
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: v1.5.1
+      - name: Deploy
+        id: deploy
+        env:
+          REGISTRY_KEY: ${{ secrets.REGISTRY_KEY }}
+          RPC_URL: ${{ vars.REGISTRY_RPC_URL }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          GUARDIAN: ${{ inputs.guardian }}
+          REPLACE: ${{ inputs.replace && '1' || '' }}
+        run: contracts/ops/deploy.sh "$ENVIRONMENT" "$GUARDIAN"
+      - name: Open a pull request for deployments.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          ADDRESS: ${{ steps.deploy.outputs.address }}
+          FROM_BLOCK: ${{ steps.deploy.outputs.from_block }}
+        run: |
+          branch="registry/deploy-$ENVIRONMENT-$GITHUB_RUN_ID"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add contracts/deployments.json
+          git commit -m "chore(contracts): $ENVIRONMENT registry at $ADDRESS from block $FROM_BLOCK"
+          git push origin "$branch"
+          body="Deployed by run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. Verifiers pin this file: after merging, copy it to 0g-pc-e2ee's client/registry/deployments.json."
+          # Creating a pull request needs "Allow GitHub Actions to create and approve
+          # pull requests". Without it the branch is still pushed: open it by hand.
+          if ! gh api "repos/$GITHUB_REPOSITORY/pulls" -f title="chore(contracts): $ENVIRONMENT registry deployment" \
+              -f head="$branch" -f base="${GITHUB_REF_NAME}" -f body="$body" --jq .html_url >>"$GITHUB_STEP_SUMMARY"; then
+            echo "Could not open the pull request; open it from branch \`$branch\`: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/${GITHUB_REF_NAME}...$branch" >>"$GITHUB_STEP_SUMMARY"
+            echo "::warning::pull request not opened; branch $branch is pushed"
+          fi

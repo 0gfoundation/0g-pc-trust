@@ -223,14 +223,39 @@ in use; when it is replaced, it becomes the block the next deployment starts at.
 Verifiers pin this file, and the ABI in [`abi/PCRegistry.json`](abi/PCRegistry.json),
 at a released version.
 
-Deploy with:
+## Operating a registry
+
+Deployments and publications for **staging** and **testnet** run in GitHub Actions,
+by hand. mainnet is not operated from here: whether its publisher is a multisig is
+not decided yet.
+
+| Workflow | Does | Script |
+| --- | --- | --- |
+| `registry deploy` | deploys the contract for one environment and opens a pull request adding it to `deployments.json` | [`ops/deploy.sh`](ops/deploy.sh) |
+| `registry op` | `publish` a record (republishing an existing one sends nothing) or `retire` one | [`ops/op.sh`](ops/op.sh) |
+
+Each environment needs a GitHub environment named `registry-<environment>` holding
+the secret `REGISTRY_KEY`: that environment's publisher key, which also pays for gas.
+The optional variable `REGISTRY_RPC_URL` overrides the chain's public endpoint. The
+guardian is an address given at deployment, held by someone else and never by CI: it
+is what can still revoke if the CI-held publisher key is stolen. `deploy.sh` refuses a
+guardian equal to the publisher. Revocation is not a workflow: the guardian sends it
+directly.
+
+Gas on Galileo costs about 500 times mainnet's (a priority fee near 2,000 gwei
+against 4 gwei, measured on both endpoints): a deployment, about 1.66M gas, costs
+about 3.3 testnet 0G, and a publication (about 180k gas) about 0.35.
+
+The scripts run anywhere with Foundry and `jq`, and
+[`ops/test.sh`](ops/test.sh) runs them against a local anvil (CI does too).
+Without the scripts, the contract deploys with:
 
 ```
 PUBLISHER=0x… GUARDIAN=0x… forge script script/Deploy.s.sol \
   --rpc-url <rpc> --broadcast --account <keystore name>
 ```
 
-The deploying key gets no role. Regenerate the ABI after any change to the
+With this command the deploying key gets no role. Regenerate the ABI after any change to the
 contract: `forge inspect PCRegistry abi --json > abi/PCRegistry.json`. CI fails
 when it is out of date.
 
