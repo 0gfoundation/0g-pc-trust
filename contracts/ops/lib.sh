@@ -58,9 +58,22 @@ setup() {
 }
 
 # get_record ADDRESS ID: the record as JSON [kind, platform, digest, scopeHash, eff,
-# ret, rev, compromisedFrom]; fails when there is none.
+# ret, rev, compromisedFrom]. Returns 1 when the registry has no such record (getRecord
+# reverts with UnknownRecord(id), selector 0xb21a3f05), and 2, saying why, when it
+# cannot be read: an RPC failure must not pass for "not published".
 get_record() {
-	cast call --json --rpc-url "$RPC" "$1" 'getRecord(bytes32)((uint8,bytes32,bytes32,bytes32,uint64,uint64,uint64,uint64))' "$2" 2>/dev/null | jq -c '.[0]'
+	local out err
+	err=$(mktemp)
+	if out=$(cast call --json --rpc-url "$RPC" "$1" 'getRecord(bytes32)((uint8,bytes32,bytes32,bytes32,uint64,uint64,uint64,uint64))' "$2" 2>"$err") &&
+		jq -ec '.[0] | arrays' <<<"$out"; then
+		rm -f "$err"
+		return 0
+	fi
+	out=$(cat "$err") && rm -f "$err"
+	local id=${2,,}
+	[[ "${out,,}" != *"0xb21a3f05${id#0x}"* ]] || return 1
+	echo "error: cannot read record $2 from $1: $out" >&2
+	return 2
 }
 
 # current ENV: the address of the deployment in use, or empty.

@@ -5,7 +5,7 @@
 #   check   reads only, needs no key. Validates the manifest, works out each record's
 #           digest and id from its file, and says what apply would do. With BASE set
 #           (a git ref, the pull request's base), also refuses changes to records
-#           already merged: they can only gain "retired": true.
+#           already merged: they can only gain "retired": true or "revoked": true.
 #   apply   publishes the records not yet in the registry and retires the ones marked
 #           retired. Digests come from the committed files, not the working tree. A
 #           record is published only if the commit that added it to the manifest came
@@ -13,6 +13,13 @@
 #           request, or an earlier one): reviewURI is that pull request, contentURI
 #           the file at a commit of it that holds the content published. Signed by
 #           REGISTRY_PUBLISHER_KEY.
+#
+# Both read every deployment of the environment, not only the current one. A record
+# revoked in any of them must be marked "revoked" in the manifest, and one retired in
+# any of them "retired" (or "revoked"); records so marked are never published again,
+# so a replacement deployment receives only what is still in service. Revocation
+# itself is the guardian's, outside CI: a record marked revoked but still trusted
+# on chain is an error until the guardian revokes it.
 #
 # Environment, besides lib.sh's:
 #   REGISTRY_DIR       the registry/ directory (default: beside contracts/)
@@ -40,8 +47,8 @@ REG=$(current "$ENV")
 DSTACK=$(cast format-bytes32-string dstack)
 
 jq -e '.records | type == "array"' "$MANIFEST" >/dev/null || die "$MANIFEST: .records is not a list"
-jq -e '.records | all(type == "object" and (keys - ["kind", "version", "file", "provider", "retired"] | length == 0))' "$MANIFEST" >/dev/null ||
-	die "$MANIFEST: a record has a field other than kind, version, file, provider, retired"
+jq -e '.records | all(type == "object" and (keys - ["kind", "version", "file", "provider", "retired", "revoked"] | length == 0))' "$MANIFEST" >/dev/null ||
+	die "$MANIFEST: a record has a field other than kind, version, file, provider, retired, revoked"
 
 sha256_hex() { printf '%b' "$(sed 's/../\\x&/g' <<<"$1")" | sha256sum | cut -c1-64; }
 
@@ -81,7 +88,7 @@ digest_of() {
 }
 
 # The manifest, worked out: one line per record, tab-separated:
-#   index kind digest scope id retired version file
+#   index kind digest scope id retired revoked version file
 N=$(jq '.records | length' "$MANIFEST")
 ROWS=()
 declare -A SEEN
@@ -97,6 +104,7 @@ for ((i = 0; i < N; i++)); do
 	version=$(jq -r '.version // empty' <<<"$e")
 	file=$(jq -r '.file // empty' <<<"$e")
 	retired=$(jq -r '.retired // false' <<<"$e")
+	revoked=$(jq -r '.revoked // false' <<<"$e")
 	provider=$(jq -r '.provider // empty' <<<"$e")
 	[ -n "$version" ] || die "$where: no version"
 	[[ "$version" != *[\"\\]* ]] || die "$where: the version must not contain a quote or backslash"
@@ -104,6 +112,7 @@ for ((i = 0; i < N; i++)); do
 	[ -e "$ENV_DIR/$file" ] || die "$where: no file $ENV_DIR/$file"
 	regular "$file" || die "$where: $file must be a regular file$([ "$MODE" = apply ] && echo " committed at HEAD"), not a symlink or under one"
 	[[ "$retired" = true || "$retired" = false ]] || die "$where: retired must be true or false"
+	[[ "$revoked" = true || "$revoked" = false ]] || die "$where: revoked must be true or false"
 	if [ "$kind" = 2 ]; then
 		is_address "$provider" || die "$where: a PROVIDER_COMPOSE record needs a provider address"
 		scope=$(cast abi-encode 'f(address)' "$provider")
@@ -115,10 +124,10 @@ for ((i = 0; i < N; i++)); do
 	id=$(cast keccak "$(cast abi-encode 'f(uint8,bytes32,bytes32,bytes32)' "$kind" "$DSTACK" "$digest" "$(cast keccak "$scope")")")
 	[ -z "${SEEN[$id]:-}" ] || die "$where: the same record as record ${SEEN[$id]}"
 	SEEN[$id]=$i
-	ROWS+=("$i	$kind	$digest	$scope	$id	$retired	$version	$file")
+	ROWS+=("$i	$kind	$digest	$scope	$id	$retired	$revoked	$version	$file")
 done
 
-# Records already merged can only be retired: their file, kind, version and provider
+# Records already merged can only be retired or marked revoked: their file, kind, version and provider
 # are what was reviewed, and may already be on chain. A record is matched by all of
 # these, not by its file alone: two records may share a file (one compose, two
 # providers), and entries may be reordered.
@@ -129,10 +138,12 @@ if [ "$MODE" = check ] && [ -n "${BASE:-}" ]; then
 			o=$(jq -c ".records[$j]" <<<"$old")
 			f=$(jq -r .file <<<"$o")
 			what="the merged record $(jq -r '"\(.kind) \(.version) (\(.file)\(if .provider then ", provider \(.provider)" else "" end))"' <<<"$o")"
-			jq -e --argjson o "$o" 'any(.records[]; del(.retired) == ($o | del(.retired)))' "$MANIFEST" >/dev/null ||
-				die "$what was removed or changed; a merged record can only gain \"retired\": true (add a new record instead)"
-			jq -e --argjson o "$o" '($o.retired // false | not) or any(.records[]; del(.retired) == ($o | del(.retired)) and .retired == true)' "$MANIFEST" >/dev/null ||
-				die "$what is retired; a merged record can only gain \"retired\": true, not lose it"
+			jq -e --argjson o "$o" 'any(.records[]; del(.retired, .revoked) == ($o | del(.retired, .revoked)))' "$MANIFEST" >/dev/null ||
+				die "$what was removed or changed; a merged record can only gain \"retired\": true or \"revoked\": true (add a new record instead)"
+			for flag in retired revoked; do
+				jq -e --argjson o "$o" --arg f "$flag" '($o[$f] // false | not) or any(.records[]; del(.retired, .revoked) == ($o | del(.retired, .revoked)) and .[$f] == true)' "$MANIFEST" >/dev/null ||
+					die "$what is $flag; a merged record can only gain \"$flag\": true, not lose it"
+			done
 			"${GIT[@]}" diff --quiet "$BASE" -- "./$f" || die "$f changed; a merged record's file is what was reviewed: add a new file and record"
 		done
 	fi
@@ -148,9 +159,9 @@ pr_of() {
 	echo "$url"
 }
 
-# has REV ENTRY: the manifest at REV holds ENTRY (a record without "retired").
+# has REV ENTRY: the manifest at REV holds ENTRY (a record without "retired" and "revoked").
 has() {
-	"${GIT[@]}" show "$1:./records.json" 2>/dev/null | jq -e --argjson e "$2" 'any(.records[]?; del(.retired) == $e)' >/dev/null 2>&1
+	"${GIT[@]}" show "$1:./records.json" 2>/dev/null | jq -e --argjson e "$2" 'any(.records[]?; del(.retired, .revoked) == $e)' >/dev/null 2>&1
 }
 
 # reviewed ENTRY FILE: prints "COMMIT PR_URL". PR_URL is the merged pull request whose
@@ -182,20 +193,45 @@ summary "registry records for **$ENV** ($MODE${REG:+, contract \`$REG\` on chain
 summary ""
 summary "| record | kind | version | digest | state |"
 summary "| --- | --- | --- | --- | --- |"
+# Every deployment of the environment, oldest first; the last is the current one.
+mapfile -t DEPS < <(jq -r --arg e "$ENV" '.[$e].deployments[].address' "$DEPLOYMENTS")
+
+# lookup ADDRESS ID: sets R to the record and returns 0, or returns 1 when there is
+# none; stops when the registry cannot be read.
+lookup() {
+	R=$(get_record "$1" "$2") && return 0
+	[ $? = 1 ] || exit 1
+	return 1
+}
+
 fail=0
 for row in "${ROWS[@]}"; do
-	IFS=$'\t' read -r i kind digest scope id retired version file <<<"$row"
+	IFS=$'\t' read -r i kind digest scope id retired revoked version file <<<"$row"
 	state=
-	if [ -z "$REG" ]; then
+	# Where the chain says this record was revoked or retired, in any deployment.
+	was_rev='' was_ret=''
+	for a in "${DEPS[@]}"; do
+		lookup "$a" "$id" || continue
+		[ "$(jq -r '.[6]' <<<"$R")" = 0 ] || was_rev+=" \`$a\`"
+		[ "$(jq -r '.[5]' <<<"$R")" = 0 ] || was_ret+=" \`$a\`"
+	done
+	cur=false
+	[ -z "$REG" ] || ! lookup "$REG" "$id" || cur=true
+	if [ -n "$was_rev" ] && [ "$revoked" != true ]; then
+		state="**revoked on chain (in$was_rev), but not marked \"revoked\" in the manifest**" fail=1
+	elif [ -n "$was_ret" ] && [ "$retired" != true ] && [ "$revoked" != true ]; then
+		state="**retired on chain (in$was_ret), but not marked \"retired\" in the manifest**" fail=1
+	elif [ "$revoked" = true ] && [ $cur = true ] && [ "$(jq -r '.[6]' <<<"$R")" = 0 ]; then
+		state="**marked revoked, but still trusted on chain: the guardian revokes it (README, Revocation)**" fail=1
+	elif [ -z "$REG" ]; then
 		state="no deployment yet"
-	elif R=$(get_record "$REG" "$id"); then
+	elif [ $cur = true ]; then
 		ret=$(jq -r '.[5]' <<<"$R") rev=$(jq -r '.[6]' <<<"$R") comp=$(jq -r '.[7]' <<<"$R")
 		if [ "$rev" != 0 ]; then
 			state="revoked at block $rev"
-		elif [ "$comp" != 0 ]; then
-			state="compromised from block $comp"
+			[ "$comp" = 0 ] || state+=", compromised from block $comp"
 		elif [ "$ret" != 0 ]; then
-			if [ "$retired" = true ]; then state="retired at block $ret"; else state="**retired on chain at block $ret, but not in the manifest**" fail=1; fi
+			state="retired at block $ret"
 		elif [ "$retired" = true ]; then
 			if [ "$MODE" = apply ]; then
 				"$OPS_DIR/op.sh" "$ENV" retire "$id" >&2
@@ -206,10 +242,11 @@ for row in "${ROWS[@]}"; do
 		else
 			state="published, effective from block $(jq -r '.[4]' <<<"$R")"
 		fi
-	elif [ "$retired" = true ]; then
-		state="**marked retired, but never published**" fail=1
+	elif [ "$revoked" = true ] || [ "$retired" = true ]; then
+		# Not in this deployment, and no longer in service: never published again.
+		state="not in this deployment ($([ "$revoked" = true ] && echo revoked || echo retired); not published again)"
 	elif [ "$MODE" = apply ]; then
-		entry=$(jq -c ".records[$i] | del(.retired)" "$MANIFEST")
+		entry=$(jq -c ".records[$i] | del(.retired, .revoked)" "$MANIFEST")
 		read -r sha url < <(reviewed "$entry" "$file") || exit 1
 		uri="$SERVER/$GITHUB_REPOSITORY/blob/$sha/$PREFIX$file"
 		"$OPS_DIR/op.sh" "$ENV" publish "$kind" "$digest" "$scope" "$version" "$uri" "$url" >&2

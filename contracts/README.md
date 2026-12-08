@@ -194,8 +194,11 @@ trusting that party instead of on the code.
 A defect is handled by deploying a new contract. The old one stays on chain,
 readable, and keeps the history of the blocks it covered. So an environment has a list
 of deployments, each covering a block range, and a verifier reads the deployment
-whose range contains the block it is checking. Records are not copied from one
-deployment to the next. The intent is that an environment keeps one deployment for as
+whose range contains the block it is checking. The contract does not carry records
+over: after a replacement, the next run of the records workflow publishes into the new
+deployment the manifest's records still in service, and none that were retired or
+revoked in any deployment ([Publishing records](#publishing-records)). Approving one of
+those again in a new deployment is a new record and a new review. The intent is that an environment keeps one deployment for as
 long as possible; the list exists for the case where it cannot.
 
 To keep the chance of a second deployment low, the contract holds as little logic
@@ -275,7 +278,8 @@ digest is SHA-256(MRTD ‖ RTMR1 ‖ RTMR2).
 - **On the pull request**, the workflow checks the manifest with no secret and lists
   every record's digest, id and what merging will do. A record already merged cannot
   change or disappear: its file, kind, version and provider are what was reviewed.
-  It can only gain `"retired": true`. A changed compose is a new file and a new record.
+  It can only gain `"retired": true` or `"revoked": true`. A changed compose is a new
+  file and a new record.
 - **On the push to `main`**, it publishes each record not yet in the registry and
   retires each one marked retired, computing digests from the committed files. A
   record is published only if the commit that added it to the manifest (its kind,
@@ -285,7 +289,13 @@ digest is SHA-256(MRTD ‖ RTMR1 ‖ RTMR2).
   description is the review report ([Records](#records)); `contentURI` is the file at
   the commit of it that holds the content published. A record or a file change that
   reached `main` any other way is refused, and so is a symlink.
-- **Revocation** is not here: the guardian sends it directly.
+- **Revocation** is not here: the guardian sends it directly. The manifest then has to
+  follow: a pull request marks the record `"revoked": true`. Until it is merged, check
+  and apply fail, and so they do while a record is marked revoked that is still
+  trusted on chain. Both look at every deployment of the environment, not only the
+  current one, so a replacement deployment never receives a record that was revoked
+  (or retired) in an earlier one; such a record missing from the new deployment is
+  reported, not an error.
 
 Apply is idempotent; if it fails part way (an RPC error), run the workflow again from
 `main`.

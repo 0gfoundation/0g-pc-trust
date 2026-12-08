@@ -203,7 +203,7 @@ out=$(sync apply 2>/dev/null)
 grep -q "| v1 |.*| retired now |" <<<"$out" && grep -q "| v2 |.*review: https://github.com/example/trust/pull/2" <<<"$out" && ok "apply retires and publishes" || bad "apply retire: $out"
 jq '.records[1].retired = false' "$SD/records.json" >"$WORK/r.json" && mv "$WORK/r.json" "$SD/records.json"
 refuses "a merged record can only gain" env BASE=HEAD "$OPS/sync.sh" staging check
-refuses "but not in the manifest" sync check
+refuses 'but not marked "retired" in the manifest' sync check
 git -C "$REPO" checkout -q -- registry
 
 # Malformed manifests.
@@ -214,8 +214,7 @@ for c in 'unknown kind|.records[0].kind = "OTHER"' \
 	'is not a path inside|.records[0].file = "../staging/os-image/dstack-0.6.5.json"' \
 	'no file|.records[0].file = "os-image/none.json"' \
 	'the same record as record|.records += [.records[2] | .version = "again"]' \
-	'a field other than|.records[0].note = "x"' \
-	'never published|.records += [{"kind":"GATEWAY","version":"v3","file":"os-image/dstack-0.6.5.json","retired":true}]'; do
+	'a field other than|.records[0].note = "x"'; do
 	jq "${c#*|}" "$WORK/good.json" >"$SD/records.json"
 	want=${c%%|*}
 	[ "$want" = "unknown kind" ] && want="is not GATEWAY, OS_IMAGE or PROVIDER_COMPOSE"
@@ -292,5 +291,48 @@ n=$(nonce)
 refuses "after its record was added through https://github.com/example/trust/pull/4" sync apply
 [ "$(nonce)" = "$n" ] && ok "a file changed by a later pull request is not published" || bad "published a later file change"
 git -C "$REPO" reset -q --hard HEAD~1
+
+# getRecord: no such record is not the same as cannot read.
+REG=$(jq -r '.staging.deployments[-1].address' "$DEPLOYMENTS")
+lib() { (export RPC=$RPC_URL && source "$OPS/lib.sh" && "$@"); }
+lib get_record "$REG" "$DIGEST" >/dev/null 2>&1 && rc=0 || rc=$?
+[ $rc = 1 ] && ok "get_record: an unknown record is 1" || bad "get_record unknown: $rc"
+lib get_record 0x000000000000000000000000000000000000dEaD "$DIGEST" >/dev/null 2>&1 && rc=0 || rc=$?
+[ $rc = 2 ] && ok "get_record: an unreadable registry is 2, not 'none'" || bad "get_record unreadable: $rc"
+
+# The guardian revokes v2. Until the manifest says so, check and apply refuse.
+GKEY=0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d
+V2=$(cast keccak "$(cast abi-encode 'f(uint8,bytes32,bytes32,bytes32)' 0 "$(cast format-bytes32-string dstack)" "0x$(sha256sum <"$SD/gateway/v2.json" | cut -c1-64)" "$(cast keccak 0x)")")
+cast send -q --rpc-url "$RPC_URL" --private-key "$GKEY" "$REG" 'revoke(bytes32,string)' "$V2" "test" >/dev/null
+refuses 'but not marked "revoked" in the manifest' sync check
+refuses 'but not marked "revoked" in the manifest' sync apply
+# A pull request marks it; once merged it can not be unmarked.
+cp "$SD/records.json" "$WORK/before-revoke.json"
+jq '(.records[] | select(.version == "v2")).revoked = true' "$WORK/before-revoke.json" >"$SD/records.json"
+BASE_SHA=$(git -C "$REPO" rev-parse HEAD)
+out=$(sbase) && grep -q "| v2 |.*| revoked at block" <<<"$out" && ok "a pull request marks a revoked record" || bad "mark revoked: $out"
+commit "v2 revoked" https://github.com/example/trust/pull/6
+BASE_SHA=$(git -C "$REPO" rev-parse HEAD)
+jq '(.records[] | select(.version == "v2")) |= del(.revoked)' "$SD/records.json" >"$WORK/r.json" && mv "$WORK/r.json" "$SD/records.json"
+refuses "is revoked; a merged record can only gain" sbase
+git -C "$REPO" checkout -q -- registry
+# Marked revoked while still trusted: the guardian has not acted, so it is an error.
+jq '(.records[] | select(.version == "dstack-0.6.5")).revoked = true' "$SD/records.json" >"$WORK/r.json" && mv "$WORK/r.json" "$SD/records.json"
+refuses "marked revoked, but still trusted on chain" sync check
+git -C "$REPO" checkout -q -- registry
+
+# A replacement deployment gets only what is still in service: not v1 (retired) and not
+# v2 (revoked), and a retired record missing from it is not an error.
+OLD=$REG
+REPLACE=1 "$OPS/deploy.sh" staging "$GUARD" >/dev/null 2>&1
+n=$(nonce)
+out=$(sync apply 2>/dev/null)
+[ "$(( $(nonce) - n ))" = 4 ] && [ "$(grep -c "published now" <<<"$out")" = 4 ] &&
+	grep -q "| v1 |.*| not in this deployment (retired" <<<"$out" && grep -q "| v2 |.*| not in this deployment (revoked" <<<"$out" &&
+	ok "a replacement receives the records in service, not the retired or revoked ones" || bad "after replace: $out"
+# The revocation in the earlier deployment still counts.
+jq '(.records[] | select(.version == "v2")) |= del(.revoked)' "$SD/records.json" >"$WORK/r.json" && mv "$WORK/r.json" "$SD/records.json"
+refuses "revoked on chain (in \`$OLD\`)" sync check
+git -C "$REPO" checkout -q -- registry
 
 exit $fail
