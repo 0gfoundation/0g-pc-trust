@@ -161,13 +161,27 @@ git -C "$REPO" config user.email t@example.com
 git -C "$REPO" config user.name test
 git -C "$REPO" commit -q --allow-empty -m "initial"
 export REGISTRY_DIR=$REPO/registry GITHUB_REPOSITORY=example/trust
-# gh stands in for the GitHub API: `gh api repos/R/commits/SHA/pulls --jq FILTER` runs
-# FILTER over the pull requests $WORK/prs maps SHA to, as GitHub returns them.
-touch "$WORK/prs"
+# gh stands in for GitHub:
+#   gh api repos/R/commits/SHA/pulls --jq FILTER   FILTER over the pull requests $WORK/prs
+#                                                  maps SHA to, as GitHub returns them
+#   gh api repos/R/compare/BRANCH...SHA            "behind" if SHA is in $WORK/onmain
+#   gh attestation verify oci://NAME@DIGEST ...    $WORK/att/DIGEST.json, as gh prints
+#                                                  a verified attestation, if there is one
+touch "$WORK/prs" "$WORK/onmain"
+mkdir "$WORK/att"
 cat >"$WORK/gh/gh" <<GH
 #!/bin/bash
-sha=\$(echo "\$2" | cut -d/ -f5)
-jq -r -s --arg s "\$sha" "[.[] | select(.sha == \\\$s) | .pr] | \$4" "$WORK/prs"
+case "\$1 \$2" in
+"attestation verify")
+	d=\${3##*@}
+	[ -f "$WORK/att/\$d.json" ] || { echo "Error: no attestations found for \$d" >&2; exit 1; }
+	cat "$WORK/att/\$d.json" ;;
+api\ repos/*/compare/*)
+	if grep -qx "\${2##*...}" "$WORK/onmain"; then echo behind; else echo diverged; fi ;;
+*)
+	sha=\$(echo "\$2" | cut -d/ -f5)
+	jq -r -s --arg s "\$sha" "[.[] | select(.sha == \\\$s) | .pr] | \$4" "$WORK/prs" ;;
+esac
 GH
 chmod +x "$WORK/gh/gh"
 export PATH=$WORK/gh:$PATH
@@ -180,6 +194,12 @@ commit() {
 }
 sync() { "$OPS/sync.sh" staging "$@"; }
 manifest() { jq -n --argjson r "$1" '{records: $r}' >"$SD/records.json"; }
+# The real build provenance policy. gw V [EXTRA]: an app-compose.json for gateway
+# version V whose one image is a third party's (pinned, no provenance to check); EXTRA
+# adds JSON members.
+cp "$OPS/../../registry/provenance.json" "$REPO/registry/"
+Z64=$(printf '0%.0s' {1..64})
+gw() { printf '{"name":"gateway","v":%s%s,"docker_compose_file":"services:\\n  ingress:\\n    image: example.org/ingress@sha256:%s\\n"}' "$1" "${2:-}" "$Z64"; }
 pub_events() { cast logs --json --rpc-url "$RPC_URL" --address "$(jq -r '.staging.deployments[-1].address' "$DEPLOYMENTS")" --from-block 0 'Published(bytes32 indexed,uint8 indexed,bytes32 indexed,bytes32,bytes,uint64,(string,string,string))'; }
 
 # dstack-0.6.5 as staging runs it: its digest is known independently (e2ee's allowlist
@@ -189,7 +209,7 @@ cat >"$SD/os-image/dstack-0.6.5.json" <<'J'
  "rtmr1": "2f72a4db2f7de90adeabe55607b0c1cf209fc243bc773f5862d1b00d3bb198e835e99d502e90a24005f0d1368dd24f29",
  "rtmr2": "3d9910a33a26a769c5146dea31bea0d2924a7746ad09e121dabe709eddd5c647716f4d89279e0e24d8dbb93f9cdb605b"}
 J
-printf '{"name":"gateway","v":1}' >"$SD/gateway/v1.json"
+gw 1 >"$SD/gateway/v1.json"
 GW1=0x$(sha256sum <"$SD/gateway/v1.json" | cut -c1-64)
 manifest '[{"kind":"OS_IMAGE","version":"dstack-0.6.5","file":"os-image/dstack-0.6.5.json"},{"kind":"GATEWAY","version":"v1","file":"gateway/v1.json"}]'
 
@@ -230,7 +250,7 @@ git -C "$REPO" reset -q --hard HEAD~1
 # A merged record's file is what was reviewed: changed in place, refused.
 BASE_SHA=$(git -C "$REPO" rev-parse HEAD)
 sbase() { BASE=$BASE_SHA sync check; }
-printf '{"name":"gateway","v":1} ' >"$SD/gateway/v1.json"
+printf '%s ' "$(gw 1)" >"$SD/gateway/v1.json"
 refuses "changed; a merged record's file is what was reviewed" sbase
 git -C "$REPO" checkout -q -- registry
 
@@ -240,7 +260,7 @@ ret_of() { cast call --json --rpc-url "$RPC_URL" "$(jq -r '.staging.deployments[
 # Replacing a version in one pull request is refused: the fleet may not run the new
 # one yet. The new version comes first; the old one is retired in a later pull request.
 rm "$SD/gateway/v1.json"
-printf '{"name":"gateway","v":2}' >"$SD/gateway/v2.json"
+gw 2 >"$SD/gateway/v2.json"
 manifest '[{"kind":"OS_IMAGE","version":"dstack-0.6.5","file":"os-image/dstack-0.6.5.json"},{"kind":"GATEWAY","version":"v2","file":"gateway/v2.json"}]'
 refuses "retired by the pull request that adds v2, of the same kind" env PR_LABELS=registry-retire BASE="$BASE_SHA" "$OPS/sync.sh" staging check
 # Merged anyway (the check is not required): apply publishes v2 and holds v1.
@@ -251,7 +271,7 @@ refuses "held beside its replacement (v2, published in this same run)" sync appl
 git -C "$REPO" reset -q --hard HEAD~1
 
 # First pull request: v2 alongside v1.
-printf '{"name":"gateway","v":2}' >"$SD/gateway/v2.json"
+gw 2 >"$SD/gateway/v2.json"
 manifest '[{"kind":"OS_IMAGE","version":"dstack-0.6.5","file":"os-image/dstack-0.6.5.json"},{"kind":"GATEWAY","version":"v1","file":"gateway/v1.json"},{"kind":"GATEWAY","version":"v2","file":"gateway/v2.json"}]'
 # (v2 is already on chain: the held run above published it.)
 out=$(sbase) && grep -q "| v2 |" <<<"$out" && ! grep -q "retire" <<<"$out" && ok "a new version beside the old needs no label" || bad "add v2: $out"
@@ -331,7 +351,7 @@ refuses "came through no pull request" sync apply
 git -C "$REPO" reset -q --hard HEAD~1
 
 # Pushed to main directly, a change to a merged file is refused, though its record is merged.
-printf '{"name":"gateway","v":2,"x":1}' >"$SD/gateway/v2.json"
+gw 2 ',"x":1' >"$SD/gateway/v2.json"
 commit "direct: change a merged file"
 n=$(nonce)
 refuses "came through no pull request" sync apply
@@ -346,7 +366,7 @@ out=$(sync apply 2>/dev/null)
 [ "$(grep -c "review: https://github.com/example/trust/pull/3" <<<"$out")" = 2 ] && ok "two records sharing a file are both published" || bad "shared file: $out"
 BASE_SHA=$(git -C "$REPO" rev-parse HEAD)
 cp "$SD/records.json" "$WORK/shared.json"
-printf '{"name":"gateway","v":3}' >"$SD/gateway/v3.json"
+gw 3 >"$SD/gateway/v3.json"
 jq '.records = [{"kind":"GATEWAY","version":"v3","file":"gateway/v3.json"}] + .records' "$WORK/shared.json" >"$SD/records.json"
 out=$(sbase) && grep -q "| v3 |.*| to publish |" <<<"$out" && ! grep -q "to retire" <<<"$out" && ok "check passes beside records that share a file" || bad "shared file check: $out"
 # Moving one of them to another provider retires that one only.
@@ -359,9 +379,9 @@ rm -f "$SD/gateway/v3.json"
 # A pull request whose second commit changes the file its first commit added: what is
 # published is the final content, and contentURI is the commit that holds it.
 jq '.records = [{"kind":"GATEWAY","version":"v3","file":"gateway/v3.json"}] + .records' "$WORK/shared.json" >"$SD/records.json"
-printf '{"name":"gateway","v":3,"draft":true}' >"$SD/gateway/v3.json"
+gw 3 ',"draft":true' >"$SD/gateway/v3.json"
 commit "v3, draft" https://github.com/example/trust/pull/4
-printf '{"name":"gateway","v":3}' >"$SD/gateway/v3.json"
+gw 3 >"$SD/gateway/v3.json"
 commit "v3, fixed" https://github.com/example/trust/pull/4
 FIXED=$(git -C "$REPO" rev-parse HEAD)
 GW3=0x$(sha256sum <"$SD/gateway/v3.json" | cut -c1-64)
@@ -374,7 +394,7 @@ grep -q "| v3 | \`$GW3\` | published now" <<<"$out" &&
 
 # A file pushed to main directly, then a pull request adding only its line: the file's
 # content was never reviewed, refused.
-printf '{"name":"gateway","v":4}' >"$SD/gateway/v4.json"
+gw 4 >"$SD/gateway/v4.json"
 commit "direct: a file with no line"
 jq '.records += [{"kind":"GATEWAY","version":"v4","file":"gateway/v4.json"}]' "$SD/records.json" >"$WORK/r.json" && mv "$WORK/r.json" "$SD/records.json"
 commit "v4's line" https://github.com/example/trust/pull/7
@@ -385,7 +405,7 @@ git -C "$REPO" reset -q --hard HEAD~2
 
 # The same file changed later by another pull request: refused, its record was
 # reviewed with other content.
-printf '{"name":"gateway","v":3,"later":true}' >"$SD/gateway/v3.json"
+gw 3 ',"later":true' >"$SD/gateway/v3.json"
 commit "change v3 later" https://github.com/example/trust/pull/5
 n=$(nonce)
 refuses "after its record was added through https://github.com/example/trust/pull/4" sync apply
@@ -444,7 +464,7 @@ REG=$(jq -r '.staging.deployments[-1].address' "$DEPLOYMENTS")
 mine() { cast rpc --rpc-url "$RPC_URL" anvil_mine "$1" >/dev/null; }
 cast send -q --rpc-url "$RPC_URL" --private-key "$REGISTRY_PUBLISHER_KEY" "$REG" 'setTimelock(uint8,uint64)' 0 20 >/dev/null
 mine 0x14
-printf '{"name":"gateway","v":8}' >"$SD/gateway/v8.json"
+gw 8 >"$SD/gateway/v8.json"
 jq '.records += [{"kind":"GATEWAY","version":"v8","file":"gateway/v8.json"}]' "$SD/records.json" >"$WORK/r.json" && mv "$WORK/r.json" "$SD/records.json"
 commit "add v8" https://github.com/example/trust/pull/9
 out=$(sync apply 2>/dev/null) && grep -q "| v8 |.*published now" <<<"$out" || bad "publish v8: $out"
@@ -456,5 +476,64 @@ refuses "held beside its replacement (v8, not in force until block" sync apply
 mine 0x14
 out=$(sync apply 2>/dev/null) && grep -q "| v3 (gateway/v3.json) |.*| retired now" <<<"$out" && [ "$(ret_of "$V3")" != 0 ] &&
 	ok "and goes ahead once it is in force" || bad "after the timelock: $out"
+
+# --- Build provenance of the images in a GATEWAY record (registry/provenance.json).
+OURS=ghcr.io/0gfoundation/0g-pc-e2ee-gateway
+E2EE=0gfoundation/0g-pc-e2ee
+C1=$(printf '1%.0s' {1..40}) C2=$(printf '2%.0s' {1..40})
+echo "$C1" >>"$WORK/onmain"
+dg() { echo "sha256:$(printf "$1%.0s" {1..64})"; }
+# att DIGEST WORKFLOW COMMIT: DIGEST has a verified attestation, signed for WORKFLOW of
+# e2ee at refs/heads/main, from COMMIT.
+att() {
+	jq -n --arg u "https://github.com/$E2EE/.github/workflows/$2@refs/heads/main" --arg c "$3" \
+		'[{verificationResult: {signature: {certificate: {buildSignerURI: $u, sourceRepositoryDigest: $c, sourceRepositoryRef: "refs/heads/main", runnerEnvironment: "github-hosted"}}}}]' >"$WORK/att/$1.json"
+}
+# ours V IMAGE: an app-compose.json for gateway V running IMAGE beside a third party's.
+ours() { jq -nc --argjson v "$1" --arg i "$2" --arg z "$Z64" '{name: "gateway", v: $v, docker_compose_file: ("services:\n  gateway:\n    image: " + $i + "\n  ingress:\n    image: example.org/ingress@sha256:" + $z + "\n")}'; }
+# with9 CONTENT: gateway/v9.json holds CONTENT and is listed (not committed).
+cp "$SD/records.json" "$WORK/before9.json"
+with9() { printf '%s' "$1" >"$SD/gateway/v9.json" && jq '.records += [{"kind":"GATEWAY","version":"v9","file":"gateway/v9.json"}]' "$WORK/before9.json" >"$SD/records.json"; }
+att "$(dg a)" docker.yml "$C1"
+with9 "$(ours 9 "$OURS@$(dg a)")"
+out=$(sync check) && grep -q '| v9 |.*| to publish |' <<<"$out" &&
+	grep -qF "| v9 | \`$OURS@$(dg a)\` | built by \`.github/workflows/docker.yml@refs/heads/main\` from [\`$E2EE@1111111111\`]" <<<"$out" &&
+	grep -q '| v9 | `example.org/ingress@sha256:0*` | a third party' <<<"$out" &&
+	ok "check: an image of ours built from main by docker.yml, named with its commit" || bad "provenance: $out"
+with9 "$(ours 9 "$OURS@$(dg b)")"
+refuses "no build provenance from \`$E2EE\` that verifies" sync check
+att "$(dg c)" build.yml "$C1"
+with9 "$(ours 9 "$OURS@$(dg c)")"
+refuses "not by .github/workflows/docker.yml or .github/workflows/release.yml of" sync check
+att "$(dg d)" docker.yml "$C2"
+with9 "$(ours 9 "$OURS@$(dg d)")"
+refuses "which is not on main of" sync check
+with9 "$(ours 9 "ghcr.io/0gfoundation/other@$(dg a)")"
+refuses "ours, but no entry in provenance.json names it" sync check
+with9 "$(ours 9 "$OURS:latest")"
+refuses "not pinned by digest" sync check
+with9 '{"name":"gateway","v":9}'
+refuses "not an app-compose.json" sync check
+
+# Merged all the same (check is not a required status), apply publishes nothing for it.
+with9 "$(ours 9 "$OURS@$(dg b)")"
+commit "add v9, unattested" https://github.com/example/trust/pull/11
+n=$(nonce)
+refuses "refused: the build provenance of its images" sync apply
+[ "$(nonce)" = "$n" ] && ok "apply sends nothing for a record whose image has no provenance" || bad "apply published v9"
+cp "$WORK/before9.json" "$SD/records.json" && rm "$SD/gateway/v9.json"
+commit "drop v9" https://github.com/example/trust/pull/12
+ours 10 "$OURS@$(dg a)" >"$SD/gateway/v10.json"
+jq '.records += [{"kind":"GATEWAY","version":"v10","file":"gateway/v10.json"}]' "$WORK/before9.json" >"$SD/records.json"
+commit "add v10" https://github.com/example/trust/pull/13
+out=$(sync apply 2>/dev/null) && grep -q '| v10 |.*published now' <<<"$out" && ok "apply publishes one whose images pass" || bad "publish v10: $out"
+
+# Approved once, a record's images are not checked again: not later, nor when a
+# replacement deployment receives it (as staging's first gateway, built before images
+# were attested).
+rm "$WORK/att/$(dg a).json"
+out=$(sync check) && grep -q '| v10 |.*| published' <<<"$out" && ok "a published record's images are not checked again" || bad "rechecked: $out"
+REPLACE=1 "$OPS/deploy.sh" staging "$GUARD" >/dev/null 2>&1
+out=$(sync apply 2>/dev/null) && grep -q '| v10 |.*published now' <<<"$out" && ok "nor when a replacement deployment receives it" || bad "replacement: $out"
 
 exit $fail

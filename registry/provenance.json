@@ -1,0 +1,27 @@
+{
+  "_comment": [
+    "Which code the images of ours in a GATEWAY record's compose must be built from",
+    "(contracts/README.md, Build provenance). sync.sh checks every record not yet",
+    "approved in any deployment, in check and again before apply publishes it.",
+    "",
+    "An image whose name starts with `owned` is ours: it must be listed under `images`,",
+    "and have SLSA build provenance, verified against Sigstore's public-good instance",
+    "(gh attestation verify), signed for one of `workflows` of `repo` on a GitHub-hosted",
+    "runner, from a commit on `branch` of `repo`. The workflow is compared exactly, from",
+    "the certificate: gh's --signer-workflow matches a prefix. Other images are third",
+    "parties': they must be pinned by digest, and are reviewed by hand.",
+    "",
+    "Records approved before this existed (staging's release-2026.12.03.1, whose gateway",
+    "image predates attestation) are not checked again, nor when a replacement",
+    "deployment receives them."
+  ],
+  "owned": "ghcr.io/0gfoundation/",
+  "images": [
+    {
+      "name": "ghcr.io/0gfoundation/0g-pc-e2ee-gateway",
+      "repo": "0gfoundation/0g-pc-e2ee",
+      "workflows": [".github/workflows/docker.yml", ".github/workflows/release.yml"],
+      "branch": "main"
+    }
+  ]
+}

@@ -23,6 +23,11 @@
 #           with other bytes), so deleting a line must be meant. A record in force
 #           that the manifest never listed is an error, for the guardian.
 #
+# Both check the build provenance of the images in a GATEWAY record that no deployment
+# has approved yet (registry/provenance.json; README, Build provenance): each image
+# pinned by digest, and each of ours built by the workflow the policy names, from a
+# commit on its branch, on a GitHub-hosted runner. apply does not publish one that fails.
+#
 # Both read every deployment of the environment. A listed record that was retired or
 # revoked in any of them is an error: it is never approved again. After a guardian
 # revocation (outside CI), the pull request deleting its line is what clears that.
@@ -245,6 +250,81 @@ reviewed() {
 	echo "$x $url"
 }
 
+# --- Build provenance (README, Build provenance).
+# The policy as committed (apply) or in the working tree (check), read once.
+POLICY=
+policy() {
+	[ -z "$POLICY" ] || return 0
+	if [ "$MODE" = apply ]; then
+		POLICY=$(git -C "$REGISTRY_DIR" show HEAD:./provenance.json 2>/dev/null) || die "no build provenance policy committed at $REGISTRY_DIR/provenance.json"
+	else
+		POLICY=$(cat -- "$REGISTRY_DIR/provenance.json" 2>/dev/null) || die "no build provenance policy at $REGISTRY_DIR/provenance.json"
+	fi
+	jq -e '(.owned | type == "string" and length > 0) and (.images | type == "array")
+		and (.images | all(type == "object" and (.name | type == "string") and (.repo | type == "string")
+			and (.branch | type == "string") and (.workflows | type == "array" and length > 0 and all(type == "string"))))' <<<"$POLICY" >/dev/null ||
+		die "$REGISTRY_DIR/provenance.json: needs owned, and images of name, repo, workflows and branch"
+}
+
+# image_provenance IMAGE: prints what IMAGE (NAME@sha256:DIGEST) is; fails, printing
+# why, if it is refused.
+image_provenance() {
+	local name digest last p repo branch re out cert commit st
+	[[ "$1" =~ ^([^@[:space:]]+)@(sha256:[0-9a-f]{64})$ ]] || { echo "**not pinned by digest**"; return 1; }
+	name=${BASH_REMATCH[1]} digest=${BASH_REMATCH[2]}
+	last=${name##*/}
+	[[ "$last" != *:* ]] || name=${name%:*}
+	p=$(jq -c --arg n "$name" '[.images[] | select(.name == $n)][0] // empty' <<<"$POLICY")
+	if [ -z "$p" ]; then
+		[[ "$name" == "$(jq -r .owned <<<"$POLICY")"* ]] && { echo "**ours, but no entry in provenance.json names it**"; return 1; }
+		echo "a third party's: pinned by digest, provenance not checked"
+		return 0
+	fi
+	repo=$(jq -r .repo <<<"$p") branch=$(jq -r .branch <<<"$p")
+	if ! out=$(gh attestation verify "oci://$name@$digest" --repo "$repo" --deny-self-hosted-runners --format json 2>/dev/null); then
+		echo "**no build provenance from \`$repo\` that verifies:** $(gh attestation verify "oci://$name@$digest" --repo "$repo" --deny-self-hosted-runners 2>&1 >/dev/null | grep . | tail -1)"
+		return 1
+	fi
+	# The signer, exactly: one of the policy's workflows of repo, at any ref.
+	re=$(jq -r '"^https://github\\.com/" + (.repo | gsub("\\."; "\\.")) + "/(" + ([.workflows[] | gsub("\\."; "\\.")] | join("|")) + ")@refs/"' <<<"$p")
+	cert=$(jq -c --arg re "$re" '[.[].verificationResult.signature.certificate | select(.buildSignerURI | test($re))][0] // empty' <<<"$out" 2>/dev/null)
+	if [ -z "$cert" ]; then
+		echo "**signed by $(jq -r '[.[].verificationResult.signature.certificate.buildSignerURI] | unique | join(", ")' <<<"$out" 2>/dev/null), not by $(jq -r '.workflows | join(" or ")' <<<"$p") of \`$repo\`**"
+		return 1
+	fi
+	commit=$(jq -r .sourceRepositoryDigest <<<"$cert")
+	[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "**its provenance names no commit**"; return 1; }
+	# On the branch: the branch is the commit or ahead of it.
+	st=$(gh api "repos/$repo/compare/$branch...$commit" --jq .status 2>/dev/null) || { echo "**cannot tell whether $commit is on $branch of \`$repo\`**"; return 1; }
+	case "$st" in
+	identical | behind) ;;
+	*) echo "**built from [\`${commit:0:10}\`]($SERVER/$repo/commit/$commit), which is not on $branch of \`$repo\` ($st)**"; return 1 ;;
+	esac
+	echo "built by \`$(jq -r .buildSignerURI <<<"$cert" | sed "s#^https://github.com/$repo/##")\` from [\`$repo@${commit:0:10}\`]($SERVER/$repo/commit/$commit), on $branch"
+}
+
+# gateway_images VERSION FILE: checks the images FILE's compose names, adding a row
+# per image to IMAGES; fails if any is refused.
+IMAGES=()
+gateway_images() {
+	local compose img v bad=0 imgs
+	policy
+	compose=$(content "$2" | jq -er '.docker_compose_file | strings' 2>/dev/null) || {
+		IMAGES+=("| $1 | (none) | **not an app-compose.json: no docker_compose_file** |")
+		return 1
+	}
+	mapfile -t imgs < <(sed -nE "s/^[[:space:]]*-?[[:space:]]*image:[[:space:]]*[\"']?([^\"'[:space:]#]+).*/\1/p" <<<"$compose" | sort -u)
+	if [ "${#imgs[@]}" = 0 ]; then
+		IMAGES+=("| $1 | (none) | **no image in docker_compose_file** |")
+		return 1
+	fi
+	for img in "${imgs[@]}"; do
+		v=$(image_provenance "$img") || bad=1
+		IMAGES+=("| $1 | \`$img\` | $v |")
+	done
+	[ "$bad" = 0 ]
+}
+
 # Every deployment of the environment, oldest first; the last is the current one.
 mapfile -t DEPS < <(jq -r --arg e "$ENV" '.[$e].deployments[].address' "$DEPLOYMENTS")
 
@@ -273,18 +353,18 @@ declare -A ADDED HELD
 for row in "${ROWS[@]}"; do
 	IFS=$'\t' read -r i kind digest scope id version file <<<"$row"
 	key="$kind:$(cast keccak "$scope")"
-	# Retired or revoked in any deployment: not approved again.
-	ended=''
+	# Retired or revoked in any deployment: not approved again. Approved in any
+	# (before): its images were checked when it was, or predate the check.
+	ended='' before=''
 	for a in "${DEPS[@]}"; do
 		lookup "$a" "$id" || continue
+		before=1
 		rev=$(jq -r '.[6]' <<<"$R") ret=$(jq -r '.[5]' <<<"$R")
 		if [ "$rev" != 0 ]; then ended+=" revoked at block $rev in \`$a\`"; elif [ "$ret" != 0 ]; then ended+=" retired at block $ret in \`$a\`"; fi
 	done
 	if [ -n "$ended" ]; then
 		state="**listed, but$ended: a record is never approved again; delete its line**" fail=1
-	elif [ -z "$REG" ]; then
-		state="no deployment yet"
-	elif lookup "$REG" "$id"; then
+	elif [ -n "$REG" ] && lookup "$REG" "$id"; then
 		eff=$(jq -r '.[4]' <<<"$R")
 		if [ "$eff" -gt "$NOW" ]; then
 			state="published, effective at block $eff (timelock)"
@@ -292,6 +372,10 @@ for row in "${ROWS[@]}"; do
 		else
 			state="published, effective from block $eff"
 		fi
+	elif [ "$kind" = 0 ] && [ -z "$before" ] && ! gateway_images "$version" "$file"; then
+		state="**refused: the build provenance of its images (below)**" fail=1
+	elif [ -z "$REG" ]; then
+		state="no deployment yet"
 	elif [ "$MODE" = apply ]; then
 		entry=$(jq -c ".records[$i]" "$MANIFEST")
 		read -r sha url < <(reviewed "$entry" "$file") || exit 1
@@ -348,6 +432,14 @@ if [ -n "$REG" ]; then
 		fi
 		summary "| \`${id:0:10}…\` | $kind | $NAME | \`$digest\` | $state |"
 	done
+fi
+if [ "${#IMAGES[@]}" -gt 0 ]; then
+	summary ""
+	summary "Images of the GATEWAY records not approved yet (\`registry/provenance.json\`):"
+	summary ""
+	summary "| record | image | provenance |"
+	summary "| --- | --- | --- |"
+	for r in "${IMAGES[@]}"; do summary "$r"; done
 fi
 if [ "$retiring" -gt 0 ]; then
 	summary ""
