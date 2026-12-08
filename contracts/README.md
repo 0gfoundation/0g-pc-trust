@@ -279,7 +279,7 @@ digest is SHA-256(MRTD ‖ RTMR1 ‖ RTMR2).
 | To | In a pull request |
 | --- | --- |
 | approve a version | add its file and a line |
-| retire one (after any rollback window) | delete its line, and label the pull request `registry-retire`; its file may go too |
+| retire the version it replaces | in a later pull request, after the fleet runs the new one and any rollback window: delete its line, and label the pull request `registry-retire`; its file may go too |
 | follow a guardian revocation | delete its line |
 
 The history is not kept in the manifest: it is on chain (`Published`, `Retired`,
@@ -290,7 +290,12 @@ The history is not kept in the manifest: it is on chain (`Published`, `Retired`,
   retires. A file a merged record points to cannot change: a changed compose is a new
   file and a new record. A pull request that retires anything fails unless it carries
   the `registry-retire` label: retiring cannot be undone (below), and a deleted line
-  is easy to miss, in a conflict resolution for one.
+  is easy to miss, in a conflict resolution for one. Only what the pull request itself
+  deletes counts: a deletion already on `main` that apply has not acted on yet (its
+  pull request lacked the label) is shown as awaiting apply, and asks nothing of later
+  pull requests. A pull request that adds a record and retires one of the same kind
+  (and provider) fails: certificates the fleet obtains on the old version would stop
+  being approved at once, and with a timelock neither would be for a while.
 - **On the push to `main`**, it publishes each listed record not yet in the registry
   and retires each record in force that is no longer listed (one not yet effective,
   still in its timelock, is an error: the guardian's `revoke` cancels it). Digests come
@@ -303,6 +308,8 @@ The history is not kept in the manifest: it is on chain (`Published`, `Retired`,
   commit that deleted its line came through a pull request merged into `main` that
   carries the `registry-retire` label; otherwise apply retires nothing and fails, and
   labelling the merged pull request and rerunning, or putting the line back, clears it.
+  apply also holds a retirement, failing until rerun, while a listed record of the
+  same kind (and provider) was published in the same run or is still in its timelock.
   A record in force that the manifest never listed (published by hand, or with a
   stolen key) is an error, for the guardian to revoke. A record, a file change or a
   deleted line that reached `main` any other way is refused, and so is a symlink.
