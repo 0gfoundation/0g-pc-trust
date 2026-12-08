@@ -11,12 +11,17 @@
 #           refuses changes to a file a merged record points to: a changed compose is
 #           a new file and a new record.
 #   apply   publishes the listed records not in the registry yet, and retires the
-#           effective records it no longer lists. Digests come from the committed
+#           effective records it no longer lists. Both are traced to a pull request
+#           merged into main, whatever branch apply runs on. Digests come from the committed
 #           files, not the working tree. A record is published only if the commit that
 #           added it to the manifest came through a merged pull request, and its file's
 #           content too (the same pull request, or an earlier one): reviewURI is that
 #           pull request, contentURI the file at a commit of it that holds the content
-#           published. Signed by REGISTRY_PUBLISHER_KEY.
+#           published. A record is retired only if the commit that deleted its line
+#           came through a merged pull request labelled registry-retire: a retired
+#           record is never approved again (an OS image cannot even be re-approved
+#           with other bytes), so deleting a line must be meant. A record in force
+#           that the manifest never listed is an error, for the guardian.
 #
 # Both read every deployment of the environment. A listed record that was retired or
 # revoked in any of them is an error: it is never approved again. After a guardian
@@ -25,8 +30,8 @@
 #
 # Environment, besides lib.sh's:
 #   REGISTRY_DIR       the registry/ directory (default: beside contracts/)
-#   BASE               a git ref to compare with: check's base (the pull request's), and
-#                      in both modes where the names of records to retire come from
+#   BASE               check: the pull request's base, to compare with
+#   PR_LABELS          check: the pull request's labels, comma-separated
 #   GITHUB_REPOSITORY  apply: owner/name, for the pull request lookup and the URIs
 #   GITHUB_SERVER_URL  default https://github.com
 #   REGISTRY_BRANCH    the branch records are merged into (default main)
@@ -45,7 +50,13 @@ PREFIX=$("${GIT[@]}" rev-parse --show-prefix) || die "$ENV_DIR is not in a git r
 SERVER=${GITHUB_SERVER_URL:-https://github.com}
 BRANCH=${REGISTRY_BRANCH:-main}
 
-if [ "$MODE" = apply ]; then setup "$ENV"; else setup_read "$ENV"; fi
+if [ "$MODE" = apply ]; then
+	setup "$ENV"
+	# apply acts on what main holds: the manifest and the files as committed.
+	"${GIT[@]}" diff --quiet HEAD -- . || die "$ENV_DIR has uncommitted changes; apply acts on what is committed"
+else
+	setup_read "$ENV"
+fi
 REG=$(current "$ENV")
 DSTACK=$(cast format-bytes32-string dstack)
 
@@ -135,16 +146,8 @@ for ((i = 0; i < N; i++)); do
 	ROWS+=("$i	$kind	$digest	$scope	$id	$version	$file")
 done
 
-# BASE's records, by id: "version (file)", to name the records a change retires.
-declare -A LABEL
 OLD=
-if [ -n "${BASE:-}" ] && OLD=$("${GIT[@]}" show "$BASE:./records.json" 2>/dev/null); then
-	while IFS=$'\t' read -r k v f p; do
-		k=$(kind_of "$k") && d=$(digest_of "$k" "$f" "$BASE" 2>/dev/null) || continue
-		read -r _ oid < <(record_id "$k" "$d" "$p")
-		LABEL[$oid]="$v ($f)"
-	done < <(jq -r '.records[]? | [.kind, .version, .file, .provider // ""] | @tsv' <<<"$OLD" 2>/dev/null)
-fi
+[ -z "${BASE:-}" ] || OLD=$("${GIT[@]}" show "$BASE:./records.json" 2>/dev/null) || OLD=
 
 # A file a merged record points to is what was reviewed: it may be deleted (with its
 # record's line), never changed. A changed compose is a new file and a new record.
@@ -155,14 +158,57 @@ if [ "$MODE" = check ] && [ -n "$OLD" ]; then
 	done < <(jq -r '.records[]?.file' <<<"$OLD" | sort -u)
 fi
 
-# pr_of COMMIT: the merged pull request COMMIT came through; fails if there is none.
-# Works for rebase merges: GitHub maps each replayed commit to its pull request.
-pr_of() {
-	local url
-	url=$(gh api "repos/$GITHUB_REPOSITORY/commits/$1/pulls" --jq "[.[] | select(.merged_at != null and .base.ref == \"$BRANCH\")][0].html_url // empty") ||
+RETIRE_LABEL=registry-retire
+
+# pr_info COMMIT: "URL LABELS" (labels comma-separated) of the merged pull request
+# COMMIT came through; fails if there is none. Works for rebase merges: GitHub maps
+# each replayed commit to its pull request.
+pr_info() {
+	local pr
+	pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$1/pulls" --jq "[.[] | select(.merged_at != null and .base.ref == \"$BRANCH\")][0] // empty | \"\\(.html_url) \\([.labels[].name] | join(\",\"))\"") ||
 		die "cannot look up the pull request of $1"
-	[ -n "$url" ] || die "$1 came through no pull request merged into $BRANCH: not publishing what it added"
-	echo "$url"
+	[ -n "$pr" ] || die "$1 came through no pull request merged into $BRANCH: not acting on it"
+	echo "$pr"
+}
+pr_of() { local pr; pr=$(pr_info "$1") || exit 1; echo "${pr%% *}"; }
+
+# ids_at REV: fills AT with the records the manifest at REV lists, id -> "version
+# (file)". Ids are cached by kind, file blob and provider: walking history computes
+# each once.
+declare -A IDCACHE AT
+ids_at() {
+	local m k v f p b key d
+	AT=()
+	m=$("${GIT[@]}" show "$1:./records.json" 2>/dev/null) || return 0
+	while IFS=$'\t' read -r k v f p; do
+		k=$(kind_of "$k") || continue
+		b=$("${GIT[@]}" rev-parse -q --verify "$1:./$f" 2>/dev/null) || continue
+		key="$k:$b:$p"
+		if [ -z "${IDCACHE[$key]:-}" ]; then
+			d=$(digest_of "$k" "$f" "$1" 2>/dev/null) || continue
+			read -r _ "IDCACHE[$key]" < <(record_id "$k" "$d" "$p")
+		fi
+		AT[${IDCACHE[$key]}]="$v ($f)"
+	done < <(jq -r '.records[]? | [.kind, .version, .file, .provider // ""] | @tsv' <<<"$m" 2>/dev/null)
+}
+
+# removed_by ID: sets GONE to the newest commit, on the first-parent line, at which the
+# manifest stopped listing ID, and NAME to what it listed it as; fails if no commit
+# ever listed it. In check, a line HEAD still lists is deleted by the change checked.
+removed_by() {
+	local r
+	ids_at HEAD
+	if [ -n "${AT[$1]:-}" ]; then
+		GONE=worktree NAME=${AT[$1]}
+		return 0
+	fi
+	for r in $("${GIT[@]}" log --first-parent --format=%H -- .); do
+		ids_at "$r^"
+		[ -n "${AT[$1]:-}" ] || continue
+		GONE=$r NAME=${AT[$1]}
+		return 0
+	done
+	return 1
 }
 
 # has REV ENTRY: the manifest at REV lists ENTRY.
@@ -185,20 +231,20 @@ reviewed() {
 	f=$("${GIT[@]}" log --first-parent -1 --format=%H -- "./$2")
 	[ -n "$f" ] || die "$2 is not committed"
 	x=$c
-	if [ "$f" != "$c" ] && ! "${GIT[@]}" merge-base --is-ancestor "$f" "$c"; then
+	if [ "$f" != "$c" ]; then
+		# The content came in another commit: it too came through a merged pull
+		# request, before the record's, or within it.
 		u=$(pr_of "$f") || exit 1
-		[ "$u" = "$url" ] || die "$2 was changed by $f ($u), after its record was added through $url: a published file is what its record's pull request reviewed"
-		x=$f
+		if ! "${GIT[@]}" merge-base --is-ancestor "$f" "$c"; then
+			[ "$u" = "$url" ] || die "$2 was changed by $f ($u), after its record was added through $url: a published file is what its record's pull request reviewed"
+			x=$f
+		fi
 	fi
 	regular "$2" "$x" || die "$2 is not a regular file at $x"
 	[ "$("${GIT[@]}" rev-parse "$x:./$2")" = "$("${GIT[@]}" rev-parse "HEAD:./$2")" ] || die "$2 at $x is not $2 at HEAD"
 	echo "$x $url"
 }
 
-summary "registry records for **$ENV** ($MODE${REG:+, contract \`$REG\` on chain $CHAIN})"
-summary ""
-summary "| record | kind | version | digest | state |"
-summary "| --- | --- | --- | --- | --- |"
 # Every deployment of the environment, oldest first; the last is the current one.
 mapfile -t DEPS < <(jq -r --arg e "$ENV" '.[$e].deployments[].address' "$DEPLOYMENTS")
 
@@ -248,7 +294,8 @@ for row in "${ROWS[@]}"; do
 	summary "| \`${id:0:10}…\` | $kind | $version | \`$digest\` | $state |"
 done
 
-# The registry's records still in force that the manifest no longer lists: retired.
+# The registry's records still in force that the manifest no longer lists: retired, if
+# deleting the line was reviewed and meant (the label).
 retiring=0
 if [ -n "$REG" ]; then
 	n=$(call_json "$REG" 'recordCount()(uint256)') || die "cannot read recordCount() of $REG"
@@ -258,21 +305,35 @@ if [ -n "$REG" ]; then
 		lookup "$REG" "$id" || die "$REG lists $id, but has no such record"
 		[ "$(jq -r '.[5]' <<<"$R")" = 0 ] && [ "$(jq -r '.[6]' <<<"$R")" = 0 ] || continue
 		kind=$(jq -r '.[0]' <<<"$R") digest=$(jq -r '.[2]' <<<"$R") eff=$(jq -r '.[4]' <<<"$R")
-		label=${LABEL[$id]:-"(not listed)"}
+		if ! removed_by "$id"; then
+			summary "| \`${id:0:10}…\` | $kind | (never listed) | \`$digest\` | **in force, but never listed: published outside this repository; the guardian revokes it** |"
+			fail=1
+			continue
+		fi
 		if [ "$eff" -gt "$NOW" ]; then
 			state="**not listed, but not effective until block $eff: retire it from then on, or the guardian revokes it to cancel**" fail=1
 		elif [ "$MODE" = apply ]; then
-			"$OPS_DIR/op.sh" "$ENV" retire "$id" >&2
-			state="retired now"
+			pr=$(pr_info "$GONE") || exit 1
+			if [[ ",${pr#* }," == *",$RETIRE_LABEL,"* ]]; then
+				"$OPS_DIR/op.sh" "$ENV" retire "$id" >&2
+				state="retired now (line deleted by ${pr%% *})"
+			else
+				state="**line deleted by ${pr%% *}, which has no \`$RETIRE_LABEL\` label: not retired. Label it and rerun, or put the line back**" fail=1
+			fi
 		else
 			state="**to retire**"
 		fi
 		retiring=$((retiring + 1))
-		summary "| \`${id:0:10}…\` | $kind | $label | \`$digest\` | $state |"
+		summary "| \`${id:0:10}…\` | $kind | $NAME | \`$digest\` | $state |"
 	done
 fi
 if [ "$retiring" -gt 0 ]; then
 	summary ""
-	summary "**This $([ "$MODE" = apply ] && echo retired || echo retires) $retiring record(s) in force**: certificates issued after the retirement will not be approved by them."
+	summary "**This $([ "$MODE" = apply ] && echo retires || echo would retire) $retiring record(s) in force.** A retired record is never approved again, and certificates issued after it are not approved by it. The pull request deleting the line needs the \`$RETIRE_LABEL\` label."
+	if [ "$MODE" = check ] && [ -n "${BASE:-}" ] && [[ ",${PR_LABELS:-}," != *",$RETIRE_LABEL,"* ]]; then
+		summary ""
+		summary "**Refused: this pull request retires records but has no \`$RETIRE_LABEL\` label.**"
+		die "this pull request retires $retiring record(s) and has no $RETIRE_LABEL label: add it if that is meant"
+	fi
 fi
 [ $fail = 0 ] || die "the manifest and the registry disagree (above)"
