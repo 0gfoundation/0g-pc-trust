@@ -226,4 +226,71 @@ jq '.mrtd = "83BAF0"' "$SD/os-image/dstack-0.6.5.json" >"$WORK/os.json" && cp "$
 refuses "must each be 96 lowercase hex digits" sync check
 git -C "$REPO" checkout -q -- registry
 
+# A symlink keeps its own text while what it points to changes: refused.
+ln -s v2.json "$SD/gateway/link.json"
+jq '.records += [{"kind":"GATEWAY","version":"link","file":"gateway/link.json"}]' "$WORK/good.json" >"$SD/records.json"
+refuses "must be a regular file, not a symlink" sync check
+rm "$SD/gateway/link.json"
+mkdir "$WORK/elsewhere" && cp "$SD/gateway/v2.json" "$WORK/elsewhere/" && ln -s "$WORK/elsewhere" "$SD/linked"
+jq '.records += [{"kind":"GATEWAY","version":"link","file":"linked/v2.json"}]' "$WORK/good.json" >"$SD/records.json"
+refuses "not a symlink or under one" sync check
+rm "$SD/linked"
+git -C "$REPO" checkout -q -- registry
+
+# Pushed to main directly, a record that reuses a reviewed file under another kind is
+# refused: what was reviewed is the record, not only the file.
+jq --arg p "$GUARD" '.records += [{"kind":"PROVIDER_COMPOSE","version":"p","file":"gateway/v2.json","provider":$p}]' "$WORK/good.json" >"$SD/records.json"
+commit "direct: reuse a reviewed file"
+n=$(nonce)
+refuses "came through no pull request" sync apply
+[ "$(nonce)" = "$n" ] && ok "a reviewed file under a direct-pushed record is not published" || bad "published a direct-pushed record"
+git -C "$REPO" reset -q --hard HEAD~1
+
+# Pushed to main directly, a change to a merged file is refused, though its record is merged.
+printf '{"name":"gateway","v":2,"x":1}' >"$SD/gateway/v2.json"
+commit "direct: change a merged file"
+n=$(nonce)
+refuses "came through no pull request" sync apply
+[ "$(nonce)" = "$n" ] && ok "a direct change to a merged file is not published" || bad "published a direct file change"
+git -C "$REPO" reset -q --hard HEAD~1
+
+# Two records may share a file (one compose, two providers); later pull requests that
+# add records, even in front of them, still pass check.
+jq --arg a "$GUARD" --arg b "$PUB" '.records += [{"kind":"PROVIDER_COMPOSE","version":"p1","file":"gateway/v2.json","provider":$a},{"kind":"PROVIDER_COMPOSE","version":"p1","file":"gateway/v2.json","provider":$b}]' "$WORK/good.json" >"$SD/records.json"
+commit "two providers, one compose" https://github.com/example/trust/pull/3
+out=$(sync apply 2>/dev/null)
+[ "$(grep -c "review: https://github.com/example/trust/pull/3" <<<"$out")" = 2 ] && ok "two records sharing a file are both published" || bad "shared file: $out"
+BASE_SHA=$(git -C "$REPO" rev-parse HEAD)
+cp "$SD/records.json" "$WORK/shared.json"
+printf '{"name":"gateway","v":3}' >"$SD/gateway/v3.json"
+jq '.records = [{"kind":"GATEWAY","version":"v3","file":"gateway/v3.json"}] + .records' "$WORK/shared.json" >"$SD/records.json"
+out=$(sbase) && grep -q "| v3 |.*| to publish |" <<<"$out" && ok "check passes beside records that share a file" || bad "shared file check: $out"
+jq --arg c "$GUARD" '(.records[] | select(.provider == $c)).version = "p2"' "$WORK/shared.json" >"$SD/records.json"
+refuses "was removed or changed" sbase
+
+# A pull request whose second commit changes the file its first commit added: what is
+# published is the final content, and contentURI is the commit that holds it.
+jq '.records = [{"kind":"GATEWAY","version":"v3","file":"gateway/v3.json"}] + .records' "$WORK/shared.json" >"$SD/records.json"
+printf '{"name":"gateway","v":3,"draft":true}' >"$SD/gateway/v3.json"
+commit "v3, draft" https://github.com/example/trust/pull/4
+printf '{"name":"gateway","v":3}' >"$SD/gateway/v3.json"
+commit "v3, fixed" https://github.com/example/trust/pull/4
+FIXED=$(git -C "$REPO" rev-parse HEAD)
+GW3=0x$(sha256sum <"$SD/gateway/v3.json" | cut -c1-64)
+out=$(sync apply 2>/dev/null)
+INFO=$(cast abi-decode 'f()(bytes32,bytes,uint64,(string,string,string))' "$(pub_events | jq -r '.[-1].data')" | tail -1)
+grep -q "| v3 | \`$GW3\` | published now" <<<"$out" &&
+	[ "$INFO" = "(\"v3\", \"https://github.com/example/trust/blob/$FIXED/registry/staging/gateway/v3.json\", \"https://github.com/example/trust/pull/4\")" ] &&
+	[ "0x$(git -C "$REPO" show "$FIXED:registry/staging/gateway/v3.json" | sha256sum | cut -c1-64)" = "$GW3" ] &&
+	ok "a file fixed within its pull request: the final content, at the commit that holds it" || bad "fixed within PR: $out / $INFO"
+
+# The same file changed later by another pull request: refused, its record was
+# reviewed with other content.
+printf '{"name":"gateway","v":3,"later":true}' >"$SD/gateway/v3.json"
+commit "change v3 later" https://github.com/example/trust/pull/5
+n=$(nonce)
+refuses "after its record was added through https://github.com/example/trust/pull/4" sync apply
+[ "$(nonce)" = "$n" ] && ok "a file changed by a later pull request is not published" || bad "published a later file change"
+git -C "$REPO" reset -q --hard HEAD~1
+
 exit $fail
