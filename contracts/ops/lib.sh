@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Shared by deploy.sh and op.sh. Sourced, not run.
+# Shared by deploy.sh, op.sh and sync.sh. Sourced, not run.
 #
 # Environment:
 #   REGISTRY_PUBLISHER_KEY   private key that signs (the environment's publisher; it also pays gas)
@@ -37,17 +37,30 @@ default_rpc() {
 	esac
 }
 
-# setup ENV: sets CHAIN, RPC and SIGNER, and checks the endpoint serves that chain.
+# setup_read ENV: sets CHAIN and RPC, and checks the endpoint serves that chain. No
+# key: for reading only.
 # shellcheck disable=SC2034 # the globals are read by the scripts that source this
-setup() {
+setup_read() {
 	check_env "$1"
 	CHAIN=$(chain_of "$1")
 	RPC=${RPC_URL:-$(default_rpc "$CHAIN")}
 	local got
 	got=$(cast chain-id --rpc-url "$RPC") || die "cannot reach $RPC"
 	[ "$got" = "$CHAIN" ] || die "$RPC serves chain $got, but $1 is on chain $CHAIN"
+}
+
+# setup ENV: setup_read, and sets SIGNER from REGISTRY_PUBLISHER_KEY.
+# shellcheck disable=SC2034
+setup() {
+	setup_read "$1"
 	[ -n "${REGISTRY_PUBLISHER_KEY:-}" ] || die "REGISTRY_PUBLISHER_KEY is not set"
 	SIGNER=$(cast wallet address --private-key "$REGISTRY_PUBLISHER_KEY")
+}
+
+# get_record ADDRESS ID: the record as JSON [kind, platform, digest, scopeHash, eff,
+# ret, rev, compromisedFrom]; fails when there is none.
+get_record() {
+	cast call --json --rpc-url "$RPC" "$1" 'getRecord(bytes32)((uint8,bytes32,bytes32,bytes32,uint64,uint64,uint64,uint64))' "$2" 2>/dev/null | jq -c '.[0]'
 }
 
 # current ENV: the address of the deployment in use, or empty.

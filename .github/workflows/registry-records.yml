@@ -1,0 +1,78 @@
+name: registry records
+
+# Keeps each environment's registry in step with registry/<environment>/records.json
+# (contracts/ops/sync.sh; contracts/README.md, Publishing records).
+#
+# On a pull request: check, with no secret. It works out each record's digest and id
+# from its file, refuses changes to merged records (they can only be retired), and
+# lists what merging would do in the job summary.
+#
+# On a push to main: apply, in the GitHub environment registry-<environment>, whose
+# REGISTRY_PUBLISHER_KEY signs. A record is published only if the commit that added
+# its file came through a merged pull request; that pull request becomes its
+# reviewURI. Run by hand (from main) to retry after a failure: apply is idempotent.
+
+on:
+  pull_request:
+    paths:
+      - "registry/**"
+      - "contracts/ops/**"
+      - ".github/workflows/registry-records.yml"
+  push:
+    branches: [main]
+    paths:
+      - "registry/**"
+      - ".github/workflows/registry-records.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: v1.5.1
+      - name: Check
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          RPC_URL: ${{ vars.REGISTRY_RPC_URL }}
+        run: |
+          for dir in registry/*/; do
+            contracts/ops/sync.sh "$(basename "$dir")" check
+          done
+
+  apply:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: registry-staging
+    # Shared with registry-deploy.yml: one signer, one nonce sequence.
+    concurrency:
+      group: registry-staging
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: v1.5.1
+      - name: Apply
+        env:
+          REGISTRY_PUBLISHER_KEY: ${{ secrets.REGISTRY_PUBLISHER_KEY }}
+          RPC_URL: ${{ vars.REGISTRY_RPC_URL }}
+          GH_TOKEN: ${{ github.token }}
+        run: contracts/ops/sync.sh staging apply

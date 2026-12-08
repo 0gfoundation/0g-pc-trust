@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# sync.sh ENV check|apply — keep an environment's registry in step with
+# registry/ENV/records.json (README, Publishing records).
+#
+#   check   reads only, needs no key. Validates the manifest, works out each record's
+#           digest and id from its file, and says what apply would do. With BASE set
+#           (a git ref, the pull request's base), also refuses changes to records
+#           already merged: they can only gain "retired": true.
+#   apply   publishes the records not yet in the registry and retires the ones marked
+#           retired. A record is published only if the commit that added its file came
+#           through a merged pull request: contentURI is the file at that commit,
+#           reviewURI the pull request. Signed by REGISTRY_PUBLISHER_KEY.
+#
+# Environment, besides lib.sh's:
+#   REGISTRY_DIR       the registry/ directory (default: beside contracts/)
+#   BASE               check: the ref to compare with
+#   GITHUB_REPOSITORY  apply: owner/name, for the pull request lookup and the URIs
+#   GITHUB_SERVER_URL  default https://github.com
+#   REGISTRY_BRANCH    the branch records are merged into (default main)
+# shellcheck source=contracts/ops/lib.sh
+source "$(dirname "$0")/lib.sh"
+
+[ $# -eq 2 ] || die "usage: sync.sh ENV check|apply"
+ENV=$1 MODE=$2
+case "$MODE" in check | apply) ;; *) die "unknown mode '$MODE' (check or apply)" ;; esac
+REGISTRY_DIR=${REGISTRY_DIR:-$(dirname "$CONTRACTS_DIR")/registry}
+ENV_DIR=$REGISTRY_DIR/$ENV
+MANIFEST=$ENV_DIR/records.json
+[ -f "$MANIFEST" ] || die "no manifest at $MANIFEST"
+GIT=(git -C "$ENV_DIR")
+PREFIX=$("${GIT[@]}" rev-parse --show-prefix) || die "$ENV_DIR is not in a git repository"
+SERVER=${GITHUB_SERVER_URL:-https://github.com}
+BRANCH=${REGISTRY_BRANCH:-main}
+
+if [ "$MODE" = apply ]; then setup "$ENV"; else setup_read "$ENV"; fi
+REG=$(current "$ENV")
+DSTACK=$(cast format-bytes32-string dstack)
+
+jq -e '.records | type == "array"' "$MANIFEST" >/dev/null || die "$MANIFEST: .records is not a list"
+jq -e '.records | all(type == "object" and (keys - ["kind", "version", "file", "provider", "retired"] | length == 0))' "$MANIFEST" >/dev/null ||
+	die "$MANIFEST: a record has a field other than kind, version, file, provider, retired"
+
+sha256_hex() { printf '%b' "$(sed 's/../\\x&/g' <<<"$1")" | sha256sum | cut -c1-64; }
+
+# digest_of KIND FILE: the record's digest, from the file (README, Records).
+digest_of() {
+	case "$1" in
+	0 | 2) echo "0x$(sha256sum <"$2" | cut -c1-64)" ;;
+	1)
+		local m r1 r2
+		m=$(jq -r '.mrtd // empty' "$2") r1=$(jq -r '.rtmr1 // empty' "$2") r2=$(jq -r '.rtmr2 // empty' "$2")
+		for v in "$m" "$r1" "$r2"; do [[ "$v" =~ ^[0-9a-f]{96}$ ]] || die "$2: mrtd, rtmr1 and rtmr2 must each be 96 lowercase hex digits"; done
+		echo "0x$(sha256_hex "$m$r1$r2")"
+		;;
+	esac
+}
+
+# The manifest, worked out: one line per record, tab-separated:
+#   index kind digest scope id retired version file
+N=$(jq '.records | length' "$MANIFEST")
+ROWS=()
+declare -A SEEN
+for ((i = 0; i < N; i++)); do
+	e=$(jq -c ".records[$i]" "$MANIFEST")
+	where="$MANIFEST record $i"
+	case "$(jq -r .kind <<<"$e")" in
+	GATEWAY) kind=0 ;;
+	OS_IMAGE) kind=1 ;;
+	PROVIDER_COMPOSE) kind=2 ;;
+	*) die "$where: kind '$(jq -r .kind <<<"$e")' is not GATEWAY, OS_IMAGE or PROVIDER_COMPOSE" ;;
+	esac
+	version=$(jq -r '.version // empty' <<<"$e")
+	file=$(jq -r '.file // empty' <<<"$e")
+	retired=$(jq -r '.retired // false' <<<"$e")
+	provider=$(jq -r '.provider // empty' <<<"$e")
+	[ -n "$version" ] || die "$where: no version"
+	[[ "$version" != *[\"\\]* ]] || die "$where: the version must not contain a quote or backslash"
+	[[ "$file" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ && "/$file/" != */../* ]] || die "$where: file '$file' is not a path inside $ENV_DIR"
+	[ -f "$ENV_DIR/$file" ] || die "$where: no file $ENV_DIR/$file"
+	[[ "$retired" = true || "$retired" = false ]] || die "$where: retired must be true or false"
+	if [ "$kind" = 2 ]; then
+		is_address "$provider" || die "$where: a PROVIDER_COMPOSE record needs a provider address"
+		scope=$(cast abi-encode 'f(address)' "$provider")
+	else
+		[ -z "$provider" ] || die "$where: only PROVIDER_COMPOSE records have a provider"
+		scope=0x
+	fi
+	digest=$(digest_of "$kind" "$ENV_DIR/$file")
+	id=$(cast keccak "$(cast abi-encode 'f(uint8,bytes32,bytes32,bytes32)' "$kind" "$DSTACK" "$digest" "$(cast keccak "$scope")")")
+	[ -z "${SEEN[$id]:-}" ] || die "$where: the same record as record ${SEEN[$id]}"
+	SEEN[$id]=$i
+	ROWS+=("$i	$kind	$digest	$scope	$id	$retired	$version	$file")
+done
+
+# Records already merged can only be retired: their file, kind, version and provider
+# are what was reviewed, and may already be on chain.
+if [ "$MODE" = check ] && [ -n "${BASE:-}" ]; then
+	if old=$("${GIT[@]}" show "$BASE:./records.json" 2>/dev/null); then
+		M=$(jq '.records | length' <<<"$old")
+		for ((j = 0; j < M; j++)); do
+			o=$(jq -c ".records[$j]" <<<"$old")
+			f=$(jq -r .file <<<"$o")
+			n=$(jq -c --arg f "$f" '[.records[] | select(.file == $f)][0] // empty' "$MANIFEST")
+			[ -n "$n" ] || die "the record for $f was removed; merged records stay, set \"retired\": true instead"
+			jq -e -n --argjson o "$o" --argjson n "$n" '($o | del(.retired)) == ($n | del(.retired)) and (($o.retired // false) | not or ($n.retired // false))' >/dev/null ||
+				die "the record for $f changed; a merged record can only gain \"retired\": true"
+			"${GIT[@]}" diff --quiet "$BASE" -- "$f" || die "$f changed; a merged record's file is what was reviewed: add a new file and record"
+		done
+	fi
+fi
+
+# pr_of FILE: prints "COMMIT PR_URL" for the commit that added FILE and the merged
+# pull request it came through; fails if there is none.
+pr_of() {
+	local sha url
+	sha=$("${GIT[@]}" log --diff-filter=A --format=%H -- "$1" | tail -1)
+	[ -n "$sha" ] || die "$1 is not committed"
+	url=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/pulls" --jq "[.[] | select(.merged_at != null and .base.ref == \"$BRANCH\")][0].html_url // empty") ||
+		die "cannot look up the pull request of $sha"
+	[ -n "$url" ] || die "$1 was added by $sha, which came through no pull request merged into $BRANCH: not publishing it"
+	echo "$sha $url"
+}
+
+summary "registry records for **$ENV** ($MODE${REG:+, contract \`$REG\` on chain $CHAIN})"
+summary ""
+summary "| record | kind | version | digest | state |"
+summary "| --- | --- | --- | --- | --- |"
+fail=0
+for row in "${ROWS[@]}"; do
+	IFS=$'\t' read -r i kind digest scope id retired version file <<<"$row"
+	state=
+	if [ -z "$REG" ]; then
+		state="no deployment yet"
+	elif R=$(get_record "$REG" "$id"); then
+		ret=$(jq -r '.[5]' <<<"$R") rev=$(jq -r '.[6]' <<<"$R") comp=$(jq -r '.[7]' <<<"$R")
+		if [ "$rev" != 0 ]; then
+			state="revoked at block $rev"
+		elif [ "$comp" != 0 ]; then
+			state="compromised from block $comp"
+		elif [ "$ret" != 0 ]; then
+			if [ "$retired" = true ]; then state="retired at block $ret"; else state="**retired on chain at block $ret, but not in the manifest**" fail=1; fi
+		elif [ "$retired" = true ]; then
+			if [ "$MODE" = apply ]; then
+				"$OPS_DIR/op.sh" "$ENV" retire "$id" >&2
+				state="retired now"
+			else
+				state="to retire"
+			fi
+		else
+			state="published, effective from block $(jq -r '.[4]' <<<"$R")"
+		fi
+	elif [ "$retired" = true ]; then
+		state="**marked retired, but never published**" fail=1
+	elif [ "$MODE" = apply ]; then
+		read -r sha url < <(pr_of "$file") || exit 1
+		uri="$SERVER/$GITHUB_REPOSITORY/blob/$sha/$PREFIX$file"
+		"$OPS_DIR/op.sh" "$ENV" publish "$kind" "$digest" "$scope" "$version" "$uri" "$url" >&2
+		state="published now (review: $url)"
+	else
+		state="to publish"
+	fi
+	summary "| \`${id:0:10}…\` | $kind | $version | \`$digest\` | $state |"
+done
+[ $fail = 0 ] || die "the manifest and the registry disagree (above)"
