@@ -69,6 +69,33 @@ n=$(nonce)
 out=$("$OPS/op.sh" staging publish 0 "$DIGEST" 0x v1 u r)
 grep -q "already published" <<<"$out" && [ "$(nonce)" = "$n" ] && ok "republishing sends nothing" || bad "republish: $out"
 
+# An RPC that says the sending failed although the transaction went out, then answers
+# the receipt query with null (Galileo's public RPC, on a transaction it has just
+# mined): the record is published, and the publish succeeds.
+mkdir "$WORK/flaky"
+cat >"$WORK/flaky/cast" <<EOF
+#!/usr/bin/env bash
+case "\$1" in
+publish)
+	"$(command -v cast)" "\$@" >/dev/null 2>&1
+	echo "Error: server returned a null response when a non-null response was expected" >&2
+	exit 1 ;;
+receipt)
+	if [ ! -e "$WORK/flaky/seen" ]; then
+		touch "$WORK/flaky/seen"
+		echo "Error: server returned a null response when a non-null response was expected" >&2
+		exit 1
+	fi ;;
+esac
+exec "$(command -v cast)" "\$@"
+EOF
+chmod +x "$WORK/flaky/cast"
+FLAKY=0x$(printf 'cd%.0s' {1..32})
+out=$(PATH="$WORK/flaky:$PATH" "$OPS/op.sh" staging publish 0 "$FLAKY" 0x flaky u r 2>&1) &&
+	[ -e "$WORK/flaky/seen" ] && grep -q "waiting for it anyway" <<<"$out" &&
+	cast call --rpc-url "$RPC_URL" "$REG" 'getRecord(bytes32)' "$(sed -n 's/^published record `\(0x[0-9a-f]\{64\}\)`.*/\1/p' <<<"$out")" >/dev/null 2>&1 &&
+	ok "a transaction the RPC misreports is waited for by its hash" || bad "flaky RPC: $out"
+
 # Retire.
 refuses "is not in staging" "$OPS/op.sh" staging retire "0x$(printf '00%.0s' {1..32})"
 "$OPS/op.sh" staging retire "$ID" >/dev/null

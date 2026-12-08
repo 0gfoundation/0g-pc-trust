@@ -87,12 +87,26 @@ is_hex() { [[ "$1" =~ ^0x([0-9a-fA-F]{2})*$ ]]; }
 
 # send ADDRESS SIG ARGS...: sends, waits for the receipt, fails on revert, prints the
 # receipt as JSON.
+#
+# Not `cast send`: it exits as soon as the RPC answers a receipt query with null, and
+# Galileo's public RPC does that for a transaction it has just mined, so a published
+# record was reported as a failure. The transaction is signed here (a revert shows
+# up now, in gas estimation), so its hash is known before it is sent, and the receipt
+# is polled by that hash, whatever the RPC said about the sending.
 send() {
 	local to=$1
 	shift
-	local r
-	r=$(cast send --json --rpc-url "$RPC" --private-key "$REGISTRY_PUBLISHER_KEY" "$to" "$@") || die "transaction failed: $1"
-	[ "$(jq -r .status <<<"$r")" = "0x1" ] || die "transaction reverted: $(jq -r .transactionHash <<<"$r")"
+	local raw hash err r='' i
+	raw=$(cast mktx --rpc-url "$RPC" --private-key "$REGISTRY_PUBLISHER_KEY" "$to" "$@") || die "transaction failed: $1"
+	hash=$(cast keccak "$raw")
+	err=$(cast publish --async --rpc-url "$RPC" "$raw" 2>&1 >/dev/null) || echo "sending $hash: $err; waiting for it anyway" >&2
+	for ((i = 0; i < ${SEND_WAIT:-90}; i++)); do
+		r=$(cast receipt --async --json --rpc-url "$RPC" "$hash" 2>/dev/null) && [ -n "$r" ] && [ "$r" != null ] && break
+		r=''
+		sleep 2
+	done
+	[ -n "$r" ] || die "transaction failed: $1: $hash was not mined${err:+ ($err)}"
+	[ "$(jq -r .status <<<"$r")" = "0x1" ] || die "transaction reverted: $hash"
 	echo "$r"
 }
 
