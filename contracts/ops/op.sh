@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # op.sh ENV ACTION ARGS... — publish or retire a record in one environment's registry,
-# signed by its publisher (REGISTRY_KEY), against the deployment in use.
+# signed by its publisher (REGISTRY_PUBLISHER_KEY), against the deployment in use.
 #
 #   op.sh ENV publish KIND DIGEST SCOPE VERSION CONTENT_URI REVIEW_URI
 #   op.sh ENV retire RECORD_ID
