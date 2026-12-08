@@ -2,6 +2,8 @@ name: registry deploy
 
 # Deploys PCRegistry for one environment (contracts/ops/deploy.sh) and opens a pull
 # request adding it to contracts/deployments.json. Run by hand, once per environment.
+# If a run fails after the contract was sent, its summary names the address: do not
+# rerun, run again with adopt set to that address, which records it without sending.
 #
 # Needs a GitHub environment named registry-<environment> holding the secret
 # REGISTRY_PUBLISHER_KEY: that environment's publisher key, which also pays for gas. Optional
@@ -23,6 +25,10 @@ on:
         description: Replace the environment's current deployment
         type: boolean
         default: false
+      adopt:
+        description: Record this already-deployed address instead of deploying (after a run that deployed but failed)
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -54,6 +60,7 @@ jobs:
           ENVIRONMENT: ${{ inputs.environment }}
           GUARDIAN: ${{ inputs.guardian }}
           REPLACE: ${{ inputs.replace && '1' || '' }}
+          ADOPT: ${{ inputs.adopt }}
         run: contracts/ops/deploy.sh "$ENVIRONMENT" "$GUARDIAN"
       - name: Open a pull request for deployments.json
         env:

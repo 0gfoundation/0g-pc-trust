@@ -242,6 +242,14 @@ is what can still revoke if the CI-held publisher key is stolen. `deploy.sh` ref
 guardian equal to the publisher. Revocation is not a workflow: the guardian sends it
 directly.
 
+If a deployment fails after the contract was sent (an RPC hiccup while reading it
+back, say), nothing is recorded, and the job summary names the address, which is
+known before sending. Do not rerun: that deploys a second contract. Run the workflow
+again with `adopt` set to that address. It sends nothing, and records the address only
+if the signer created it, its runtime code is this repository's `PCRegistry` byte for
+byte (with the `deployedAt` immutable filled in), and its roles are the signer and the
+given guardian.
+
 Gas on Galileo costs about 500 times mainnet's (a priority fee near 2,000 gwei
 against 4 gwei, measured on both endpoints): a deployment, about 1.66M gas, costs
 about 3.3 testnet 0G, and a publication (about 180k gas) about 0.35.
