@@ -320,6 +320,35 @@ The history is not kept in the manifest: it is on chain (`Published`, `Retired`,
   check and apply fail until a pull request deletes its line, and a replacement
   deployment receives exactly the records in service.
 
+#### Build provenance
+
+A `GATEWAY` record approves a compose, and the compose names images by digest; the
+digest says nothing about which code it is. So both modes check the images of every
+`GATEWAY` record that no deployment of the environment has approved yet, against
+[`registry/provenance.json`](../registry/provenance.json), and list each image and
+what it is in the summary:
+
+- every image is pinned by digest;
+- an image of ours (its name starts with the policy's `owned`) is listed in the
+  policy, and has SLSA build provenance that verifies against Sigstore's public-good
+  instance (`gh attestation verify --deny-self-hosted-runners`), signed for one of the
+  policy's workflows of its repository (compared exactly, from the certificate's
+  `buildSignerURI`: gh's `--signer-workflow` matches a prefix), from a commit on the
+  policy's branch. The summary links that commit;
+- a third party's image (dstack-ingress, prometheus) is listed as such: it is pinned,
+  and reviewed by hand.
+
+A record that fails is refused by check, and apply publishes nothing for it.
+0g-pc-e2ee's `docker.yml` and `release.yml` attest the gateway images they build
+since 0gfoundation/0g-pc-e2ee#254. A record approved in any deployment is not checked
+again, nor when a replacement deployment receives it: staging's
+`release-2026.12.03.1`, whose image predates attestation, stays approved. Changing
+the policy is a pull request like any other.
+
+This proves which workflow built an image, from which commit, on a GitHub-hosted
+runner. It still trusts GitHub Actions to have built what it signed (the images are
+not reproducible) and the image repository's `main` to hold only reviewed code.
+
 Apply is idempotent; if it fails part way (an RPC error), run the workflow again from
 `main`.
 

@@ -11,6 +11,8 @@ name: registry records
 # would do in the job summary: what it publishes, and what it retires. A pull request
 # that retires (deletes a line) must carry the registry-retire label: a retired record
 # is never approved again.
+# The images of a new GATEWAY record must pass registry/provenance.json (apply checks
+# again before publishing).
 #
 # On a push to main: apply, in the GitHub environment registry-<environment>, whose
 # REGISTRY_PUBLISHER_KEY signs. A record is published only if the commit that added
@@ -60,6 +62,9 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
           RPC_URL: ${{ vars.REGISTRY_RPC_URL }}
+          # Build provenance of a new GATEWAY record's images (gh attestation verify,
+          # and the commit's place on its branch): public data, read-only token.
+          GH_TOKEN: ${{ github.token }}
         run: |
           for dir in registry/*/; do
             contracts/ops/sync.sh "$(basename "$dir")" check
