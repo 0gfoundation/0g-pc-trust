@@ -11,74 +11,80 @@ export default function Home() {
   return (
     <>
       <section className="hero">
-        <h1>0G 的网关在跑什么代码，你可以自己查</h1>
+        <h1>See for yourself what code 0G&apos;s gateway runs</h1>
         <p className="lead">
-          0G Private Computer 的请求先到达一个网关。网关运行在 Intel TDX 可信执行环境（TEE）里：里面的数据连运营方也看不到，
-          里面的代码也没法悄悄替换。这一点不需要你相信我们——我们把网关用过的每一张证书、每一个批准的版本，以及逐张核对的结论都公开在这里，
-          任何人都能复现。
+          Requests to the 0G Private Computer first reach a gateway that runs inside an Intel TDX trusted execution
+          environment (TEE): the operator cannot see the data inside it, and cannot swap the code without it showing. You
+          don&apos;t have to take our word for that. Every certificate the gateway has used, every version approved to
+          run, and the result of checking each certificate are published here, and anyone can reproduce them.
         </p>
       </section>
 
-      <h2>现在的状态</h2>
+      <h2>Current status</h2>
       <div className="cards">
         {reports.map((r) => (
           <EnvStatus key={r.env} r={r} hasRegistry={(envs.find((e) => e.name === r.env)?.deployments.length ?? 0) > 0} />
         ))}
       </div>
-      {build ? <p className="muted small">每小时根据最新的证据存档重新核对一次；上次核对：{fmtUTC(build.built_at)}。</p> : null}
+      {build ? <p className="muted small">Re-checked every hour against the latest evidence archive. Last checked {fmtUTC(build.built_at)}.</p> : null}
 
       <div className="card cta" style={{ marginTop: 20 }}>
         <div>
-          <h3>核对一次连接</h3>
+          <h3>Check a connection</h3>
           <div className="muted">
-            给出请求的时间（最好再加上证书指纹），就能查到当时服务你的那台网关、它运行的版本，以及这个版本是否经过批准。
+            Give the time of a request, ideally with the certificate fingerprint, and see which gateway machine served it,
+            the version it ran, and whether that version was approved.
           </div>
         </div>
         <Link href="/check/" className="button">
-          开始核对
+          Check a connection
         </Link>
       </div>
 
-      <h2>怎样判断一张证书可信</h2>
+      <h2>How a certificate is judged</h2>
       <div className="flow">
         <div className="stage">
-          <span className="num">1 · 证书</span>
-          <h3>你连接的 HTTPS 证书</h3>
-          <p>它的私钥在网关的可信执行环境里生成，从不离开那台机器。</p>
+          <span className="num">1 · Certificate</span>
+          <h3>The HTTPS certificate you connect to</h3>
+          <p>Its private key is generated inside the gateway&apos;s TEE and never leaves that machine.</p>
         </div>
         <div className="stage">
-          <span className="num">2 · 硬件证明</span>
-          <h3>Intel 签名的报告</h3>
-          <p>报告绑定了这张证书，并记下了机器启动的代码和系统镜像，事后无法改写。</p>
+          <span className="num">2 · Hardware report</span>
+          <h3>A report signed by Intel</h3>
+          <p>It binds the certificate and records the code and OS image the machine booted. It cannot be rewritten later.</p>
         </div>
         <div className="stage">
-          <span className="num">3 · 公示</span>
-          <h3>链上公示的版本</h3>
-          <p>只有在链上合约公示、并过了等待期的版本才算批准；撤销也同样公开。</p>
+          <span className="num">3 · Approval</span>
+          <h3>Versions published on chain</h3>
+          <p>A version is approved only once it is published to the registry contract and its timelock has passed. Revocations are public too.</p>
         </div>
       </div>
       <p className="flow-note">
-        三步都对得上，就说明：拿着这张证书的，是一台运行着公示代码的可信机器。每一步具体核对什么，见<Link href="/verify/">自己验证</Link>。
+        When all three line up, whoever holds the certificate is a trusted machine running published code. What each step
+        checks in detail: <Link href="/verify/">Verify it yourself</Link>.
       </p>
 
-      <h2>这里公开了什么</h2>
+      <h2>What is published</h2>
       <div className="cards three">
         <div className="card">
-          <h3>每一张证书</h3>
+          <h3>Every certificate</h3>
           <p className="muted">
-            网关用过的每一张证书，以及它的硬件证明，每 15 分钟存档一次，带有公共时间戳。证书透明度（CT）日志里出现存档解释不了的证书时，监控会告警。
+            Each certificate the gateway has used, with its hardware report, archived every 15 minutes under a public
+            timestamp. A monitor alerts when Certificate Transparency shows a certificate the archive cannot explain.
           </p>
         </div>
         <div className="card">
-          <h3>每一个批准的版本</h3>
+          <h3>Every approved version</h3>
           <p className="muted">
-            网关的代码和系统镜像，经过代码审阅后写入链上公示合约；生效前有等待期，退役、撤销同样记录在链上，不能回改。
+            Gateway code and OS images are reviewed, then published to an on-chain registry. They take effect after a
+            timelock; retirements and revocations are recorded on chain too, and cannot be rewritten.
           </p>
         </div>
         <div className="card">
-          <h3>每一次核对的结论</h3>
+          <h3>Every result</h3>
           <p className="muted">
-            开源工具 <code>pcverify</code> 逐张核对证书，结论连同所用的工具版本、证据版本和时间一起公开。
+            The open-source <code>pcverify</code> checks each certificate. Its results are published with the verifier
+            version, the evidence version and the time they were reached.
           </p>
         </div>
       </div>
@@ -90,9 +96,10 @@ function EnvStatus({ r, hasRegistry }: { r: EnvReport; hasRegistry: boolean }) {
   const failing = r.certs.filter((c) => c.status !== 'attested')
   const latest = r.certs[0]
   const tone = r.status ? STATUS[r.status].tone : ''
-  let line = '还没有核对结果'
-  if (r.status === 'attested') line = `${r.certs.length} 张证书全部核对通过`
-  else if (r.status) line = `${r.certs.length} 张证书中 ${failing.length} 张${STATUS[failing[0]!.status].label}`
+  const n = (k: number) => `${k} certificate${k === 1 ? '' : 's'}`
+  let line = 'No results yet'
+  if (r.status === 'attested') line = r.certs.length === 1 ? '1 certificate, verified' : `All ${n(r.certs.length)} verified`
+  else if (r.status) line = `${failing.length} of ${n(r.certs.length)}: ${STATUS[failing[0]!.status].label.toLowerCase()}`
   return (
     <div className="card status-card">
       <div className="env">
@@ -106,21 +113,21 @@ function EnvStatus({ r, hasRegistry }: { r: EnvReport; hasRegistry: boolean }) {
       <dl className="kv small">
         {latest ? (
           <>
-            <dt>最新证书</dt>
+            <dt>Latest certificate</dt>
             <dd>
               <Link href={`/${r.env}/cert/${latest.sha}/`} className="mono">{short(latest.sha, 12)}</Link>
-              <span className="muted">，签发于 {fmtUTC(latest.issued)}</span>
+              <span className="muted">, issued {fmtUTC(latest.issued)}</span>
             </dd>
-            <dt>运行版本</dt>
+            <dt>Running</dt>
             <dd>{latest.code || '—'}</dd>
           </>
         ) : null}
-        <dt>批准依据</dt>
-        <dd>{hasRegistry ? '链上公示合约' : '过渡期规则（公示合约尚未部署，与已发布的版本比对）'}</dd>
+        <dt>Approved by</dt>
+        <dd>{hasRegistry ? 'the on-chain registry' : 'the interim rule (no registry deployed yet; compared with published releases)'}</dd>
       </dl>
       <div className="links">
-        <Link href={`/${r.env}/`}>全部证书 →</Link>
-        <Link href={`/${r.env}/versions/`}>批准的版本 →</Link>
+        <Link href={`/${r.env}/`}>All certificates →</Link>
+        <Link href={`/${r.env}/versions/`}>Approved versions →</Link>
       </div>
     </div>
   )

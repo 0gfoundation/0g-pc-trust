@@ -14,7 +14,7 @@ export function generateStaticParams() {
 
 export async function generateMetadata({ params }: { params: Promise<{ env: string }> }): Promise<Metadata> {
   const { env } = await params
-  return { title: `${env} 的证书 · 0G 公开验证` }
+  return { title: `${env} certificates · 0G Verify` }
 }
 
 export default async function EnvPage({ params }: { params: Promise<{ env: string }> }) {
@@ -27,21 +27,22 @@ export default async function EnvPage({ params }: { params: Promise<{ env: strin
     <>
       <EnvHeader env={env} tab="certs" />
       <p className="lead">
-        网关在 {r.domain} 上用过、并已存档证明材料的每一张证书，以及 <code>pcverify</code> 对它的核对结论。
+        Every certificate the gateway has used on {r.domain} whose evidence is archived, and what{' '}
+        <code>pcverify</code> found.{' '}
         {e.deployments.length === 0
-          ? '这个环境还没有部署公示合约，版本按过渡期规则核对：与 0g-pc-e2ee 已发布的版本比对。'
-          : '版本是否批准，以链上公示合约在证书签发时的记录为准。'}
+          ? 'This environment has no registry contract yet, so versions are checked under the interim rule: against the published releases of 0g-pc-e2ee.'
+          : 'Whether a version was approved is decided by the on-chain registry at the time the certificate was issued.'}
       </p>
 
       {!r.doc ? (
-        <div className="notice info">还没有核对结果：本站的这次构建没有带上核对报告。</div>
+        <div className="notice info">No results yet: this build of the site carries no reports.</div>
       ) : failing.length > 0 ? (
         <div className="notice warn">
-          有 {failing.length} 张证书没有核对通过。点开看是哪一步、为什么；结论的含义见
-          <Link href="/verify/#faq">常见问题</Link>。
+          {failing.length} certificate{failing.length === 1 ? '' : 's'} did not verify. Open one to see which step and why;
+          what the results mean is in the <Link href="/verify/#faq">FAQ</Link>.
         </div>
       ) : (
-        <div className="notice ok">存档里的 {r.certs.length} 张证书全部核对通过。</div>
+        <div className="notice ok">All {r.certs.length} archived certificates verified.</div>
       )}
 
       {r.certs.length > 0 ? (
@@ -49,12 +50,12 @@ export default async function EnvPage({ params }: { params: Promise<{ env: strin
           <table>
             <thead>
               <tr>
-                <th>结论</th>
-                <th>证书指纹（SHA-256）</th>
-                <th>签发</th>
-                <th>有效至</th>
-                <th>运行版本</th>
-                <th>机器（app / instance）</th>
+                <th>Result</th>
+                <th>Fingerprint (SHA-256)</th>
+                <th>Issued</th>
+                <th>Expires</th>
+                <th>Running</th>
+                <th>Machine (app / instance)</th>
               </tr>
             </thead>
             <tbody>
@@ -79,12 +80,12 @@ export default async function EnvPage({ params }: { params: Promise<{ env: strin
         </div>
       ) : null}
 
-      <h2>这些结论从哪来</h2>
+      <h2>Where these results come from</h2>
       <div className="card">
         <ReportInputs doc={r.doc} build={build} />
         <p className="muted small" style={{ marginTop: 10 }}>
-          自己复现：见<Link href="/verify/">自己验证</Link>。证书透明度日志里这个域名的全部证书：
-          <a href={`https://crt.sh/?q=${r.domain}`}>crt.sh</a>。
+          To reproduce them, see <Link href="/verify/">Verify it yourself</Link>. Every certificate Certificate
+          Transparency logs for this domain: <a href={`https://crt.sh/?q=${r.domain}`}>crt.sh</a>.
         </p>
       </div>
     </>

@@ -53,9 +53,9 @@ export function CheckView({ envs, certs, generatedAt }: { envs: EnvOption[]; cer
   function submit(e: React.FormEvent) {
     e.preventDefault()
     const t = time ? parseLocal(time, utc) : null
-    if (time && !t) return setError('时间的格式不对')
-    if (fp && !normalizeFingerprint(fp)) return setError('指纹应是 SHA-256：64 位十六进制，冒号和空格可以保留')
-    if (!t && !fp) return setError('至少给出时间或指纹中的一个')
+    if (time && !t) return setError('That time is not in a format this page reads')
+    if (fp && !normalizeFingerprint(fp)) return setError('A fingerprint is a SHA-256: 64 hex digits (colons and spaces are fine)')
+    if (!t && !fp) return setError('Give a time, a fingerprint, or both')
     setError('')
     const p = new URLSearchParams({ env })
     if (t) p.set('t', t.toISOString())
@@ -69,7 +69,7 @@ export function CheckView({ envs, certs, generatedAt }: { envs: EnvOption[]; cer
       <div className="card">
         <form className="check" onSubmit={submit}>
           <div className="full">
-            <label>你连接的服务</label>
+            <label>Service</label>
             <div className="seg" role="radiogroup">
               {envs.map((o) => (
                 <button type="button" key={o.env} className={env === o.env ? 'on' : ''} onClick={() => setEnv(o.env)} role="radio" aria-checked={env === o.env}>
@@ -79,52 +79,54 @@ export function CheckView({ envs, certs, generatedAt }: { envs: EnvOption[]; cer
             </div>
           </div>
           <div>
-            <label htmlFor="t">请求的时间</label>
+            <label htmlFor="t">Time of the request</label>
             <input id="t" type="datetime-local" value={time} onChange={(e) => setTime(e.target.value)} />
             <div className="hint">
-              按{' '}
+              Read as{' '}
               <a href="#" onClick={(e) => { e.preventDefault(); setUtc(!utc) }}>
-                {utc ? 'UTC' : `你的时区（${zone || '本地'}）`}
-              </a>{' '}
-              理解，点击切换
+                {utc ? 'UTC' : `your time zone (${zone || 'local'})`}
+              </a>
+              ; click to switch
             </div>
           </div>
           <div>
-            <label htmlFor="fp">证书指纹（SHA-256，可选）</label>
-            <input id="fp" className="mono" value={fp} onChange={(e) => setFp(e.target.value)} placeholder="例如 05:BD:9F:45:…" spellCheck={false} />
+            <label htmlFor="fp">Certificate fingerprint (SHA-256, optional)</label>
+            <input id="fp" className="mono" value={fp} onChange={(e) => setFp(e.target.value)} placeholder="e.g. 05:BD:9F:45:…" spellCheck={false} />
             <div className="hint">
-              <a href="#fingerprint">怎样拿到指纹</a>
+              <a href="#fingerprint">How to get it</a>
             </div>
           </div>
           <div className="full" style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
             <button className="button" type="submit">
-              核对
+              Check
             </button>
             {error ? <span className="tone-bad">{error}</span> : null}
-            <span className="muted small">本页的数据截至 {fmtUTC(generatedAt) || '—'}。</span>
+            <span className="muted small">Results as of {fmtUTC(generatedAt) || '—'}.</span>
           </div>
         </form>
       </div>
 
       {submitted ? <Result env={submitted.env} domain={envs.find((x) => x.env === submitted.env)?.domain ?? domain ?? ''} t={submitted.t} fp={submitted.fp} certs={certs} generatedAt={generatedAt} /> : null}
 
-      <h2 id="fingerprint">怎样拿到证书指纹</h2>
+      <h2 id="fingerprint">How to get the certificate fingerprint</h2>
       <div className="two">
         <div className="card">
-          <h3>浏览器</h3>
+          <h3>In a browser</h3>
           <p className="muted">
-            打开 https://{domain}，点地址栏左侧的锁形图标 → 证书 → 找到「SHA-256 指纹」。这得到的是你此刻连接所用的证书。
+            Open https://{domain}, click the padlock (or site settings) icon by the address → the certificate → its SHA-256
+            fingerprint. This is the certificate your connection uses right now.
           </p>
         </div>
         <div className="card">
-          <h3>命令行</h3>
+          <h3>On the command line</h3>
           <pre className="cmd">{`openssl s_client -connect ${domain}:443 \\
   -servername ${domain} </dev/null 2>/dev/null \\
   | openssl x509 -noout -fingerprint -sha256`}</pre>
         </div>
       </div>
       <p className="muted small">
-        想核对过去的某一次请求，需要那次连接当时的证书指纹：如果你的客户端没有记录，就只能按时间查出当时有效的全部证书。
+        To check a past request you need the fingerprint from that connection. If your client did not record it, a lookup
+        by time lists every certificate that was valid then.
       </p>
     </>
   )
@@ -137,10 +139,10 @@ function Result({ env, domain, t, fp, certs, generatedAt }: { env: string; domai
     const when = t ? (t < new Date(hit.notBefore) ? 'before' : t > new Date(hit.notAfter) ? 'after' : 'valid') : null
     return (
       <>
-        <h2>结果</h2>
-        {hit.env !== env ? <div className="notice info">这张证书属于 {hit.domain}（{hit.env}），不是你选的服务。</div> : null}
-        {when === 'before' ? <div className="notice warn">你给的时间早于这张证书生效（{fmtUTC(hit.notBefore)}）：那次请求用的不可能是它，请核对时间或指纹。</div> : null}
-        {when === 'after' ? <div className="notice warn">你给的时间晚于这张证书过期（{fmtUTC(hit.notAfter)}）：那次请求用的不可能是它，请核对时间或指纹。</div> : null}
+        <h2>Result</h2>
+        {hit.env !== env ? <div className="notice info">This certificate is for {hit.domain} ({hit.env}), not the service you chose.</div> : null}
+        {when === 'before' ? <div className="notice warn">That time is before this certificate became valid ({fmtUTC(hit.notBefore)}), so the request cannot have used it. Check the time or the fingerprint.</div> : null}
+        {when === 'after' ? <div className="notice warn">That time is after this certificate expired ({fmtUTC(hit.notAfter)}), so the request cannot have used it. Check the time or the fingerprint.</div> : null}
         <CertCard c={hit} />
       </>
     )
@@ -150,15 +152,18 @@ function Result({ env, domain, t, fp, certs, generatedAt }: { env: string; domai
   const allOk = valid.length > 0 && valid.every((c) => c.status === 'attested')
   return (
     <>
-      <h2>结果</h2>
+      <h2>Result</h2>
       {valid.length === 0 ? (
         <div className="notice warn">
-          存档里没有在 {fmtUTC(t.toISOString())} 有效的 {domain} 证书。如果时间是最近一小时内，可能还没纳入本站的核对（数据截至 {fmtUTC(generatedAt)}）。
+          No archived certificate for {domain} was valid at {fmtUTC(t.toISOString())}. If that is within the last hour, it may
+          not have been checked yet (results as of {fmtUTC(generatedAt)}).
         </div>
       ) : (
         <div className={`notice ${allOk ? 'ok' : 'warn'}`}>
-          在 {fmtUTC(t.toISOString())}，{domain} 有 {valid.length} 张有效的证书（网关有蓝、绿两套，各用各的证书）。你的连接用的是其中一张，加上指纹可以精确对应。
-          {allOk ? '无论是哪一张，都核对通过。' : '其中有没有核对通过的，请用指纹确认你用的是哪一张。'}
+          At {fmtUTC(t.toISOString())}, {valid.length} certificate{valid.length === 1 ? ' was' : 's were'} valid for {domain}
+          (the gateway runs blue and green sides, each with its own certificate). Your connection used one of them; a
+          fingerprint pins down which.{' '}
+          {allOk ? 'Whichever it was, it verified.' : 'Not all of them verified, so use the fingerprint to see which one you had.'}
         </div>
       )}
       <div style={{ display: 'grid', gap: 12 }}>
@@ -181,17 +186,17 @@ function CertCard({ c }: { c: CertSummary }) {
       </div>
       <p className="say">{c.headline}</p>
       <dl className="kv small" style={{ marginTop: 10 }}>
-        <dt>有效期</dt>
+        <dt>Valid</dt>
         <dd>
           {fmtUTC(c.notBefore)} — {fmtUTC(c.notAfter)}
         </dd>
-        <dt>机器</dt>
+        <dt>Machine</dt>
         <dd className="mono">{c.appId ? `app ${short(c.appId, 12)} · instance ${short(c.instanceId, 12)}` : '—'}</dd>
-        <dt>运行版本</dt>
+        <dt>Running</dt>
         <dd>{c.code || '—'}</dd>
       </dl>
       <div className="links">
-        <Link href={`/${c.env}/cert/${c.sha}/`}>完整核对过程 →</Link>
+        <Link href={`/${c.env}/cert/${c.sha}/`}>Every step →</Link>
       </div>
     </div>
   )
@@ -200,18 +205,20 @@ function CertCard({ c }: { c: CertSummary }) {
 function NotFound({ fp, domain, generatedAt }: { fp: string; domain: string; generatedAt: string }) {
   return (
     <>
-      <h2>结果</h2>
-      <div className="notice warn">存档里没有指纹为 <span className="mono">{short(fp, 16)}…</span> 的证书。</div>
+      <h2>Result</h2>
+      <div className="notice warn">The archive holds no certificate with fingerprint <span className="mono">{short(fp, 16)}…</span>.</div>
       <div className="card">
-        <h3>可能的原因</h3>
+        <h3>What that can mean</h3>
         <ul className="plain">
-          <li>指纹抄错了，或者是证书链里另一张证书（中间证书）的指纹。需要的是网站证书本身的 SHA-256 指纹。</li>
-          <li>证书是最近签发的，还没纳入本站的核对。证据每 15 分钟存档一次，本站每小时核对一次（数据截至 {fmtUTC(generatedAt)}）。稍后再查。</li>
-          <li>你的连接经过了公司网络的代理、抓包或安全软件，它会用自己的证书替换原来的证书。换一个网络再取一次指纹。</li>
+          <li>The fingerprint was mistyped, or it belongs to another certificate in the chain (an intermediate). What is needed is the SHA-256 of the site&apos;s own certificate.</li>
+          <li>The certificate is new and not checked yet. Evidence is archived every 15 minutes and checked here every hour (results as of {fmtUTC(generatedAt)}). Try again later.</li>
+          <li>Your connection went through a corporate proxy, a debugging proxy or security software, which presents its own certificate in place of ours. Take the fingerprint again from another network.</li>
         </ul>
         <p>
-          如果以上都不是，这正是这个网站要帮你发现的情况：请在<a href={`https://crt.sh/?q=${fp}`}>证书透明度日志</a>里查这张证书是谁签发给谁的，并<a href="https://github.com/0gfoundation/0g-pc-trust/issues">在 GitHub 上报告</a>。
-          {domain ? <> 这个域名的全部证书：<a href={`https://crt.sh/?q=${domain}`}>crt.sh</a>。</> : null}
+          If none of these apply, this is exactly what the site is here to catch. Look the certificate up in{' '}
+          <a href={`https://crt.sh/?q=${fp}`}>Certificate Transparency</a> to see who issued it to whom, and{' '}
+          <a href="https://github.com/0gfoundation/0g-pc-trust/issues">report it on GitHub</a>.
+          {domain ? <> Every certificate for this domain: <a href={`https://crt.sh/?q=${domain}`}>crt.sh</a>.</> : null}
         </p>
       </div>
     </>
