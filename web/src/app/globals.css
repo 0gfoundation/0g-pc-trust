@@ -387,6 +387,8 @@ details.faq p { margin: 10px 0 0; color: var(--muted); }
 @keyframes skel { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) { .skel { animation: none; } }
 .inline-btn { font: inherit; color: var(--text); background: none; border: 1px solid currentColor; border-radius: 6px; padding: 1px 8px; cursor: pointer; }
+.show-more { margin-top: 12px; font: inherit; font-size: 14px; color: var(--muted); background: none; border: 1px solid var(--border-medium); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+.show-more:hover { color: var(--text); border-color: var(--border-strong); }
 .record-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
 .record-card { display: flex; flex-direction: column; gap: 6px; padding: 20px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); min-width: 0; }
 .record-card.state- { opacity: 0.75; }

@@ -6,7 +6,7 @@ import type { Hex } from 'viem'
 import { loadSnapshot, type Activity, type ChainRecord, type Snapshot } from '@/lib/chain'
 import { readError, type ChainInfo } from '@/lib/chains'
 import { checkContent, composeImages, osFields, type ContentCheck } from '@/lib/content'
-import { kindName, platformName, stateOf, type StateKey } from '@/lib/records'
+import { ACTIVITY_LIMIT, foldRecords, kindName, platformName, stateOf, type StateKey } from '@/lib/records'
 import type { Environment, ManifestRecord } from '@/lib/site'
 
 const short = (h: string) => `${h.slice(0, 10)}…`
@@ -199,6 +199,11 @@ function Registry({
   const onChain = new Set(snap.records.map((r) => r.id))
   const unpublished = (env.manifest ?? []).filter((m) => !onChain.has(m.id))
   const records = [...snap.records].sort((a, b) => (a.eff === b.eff ? 0 : a.eff > b.eff ? -1 : 1))
+  const { shown, folded } = foldRecords(records, snap.head)
+  const [showFolded, setShowFolded] = useState(false)
+  const [allActivity, setAllActivity] = useState(false)
+  const activity = allActivity ? snap.activity : snap.activity.slice(0, ACTIVITY_LIMIT)
+  const card = (r: ChainRecord) => <RecordCard key={r.id} r={r} head={snap.head} check={checks[r.id]} listed={manifest.get(r.id)} tx={tx} />
 
   const unlisted = records.filter((r) => {
     const k = stateOf(r, snap.head).key
@@ -231,11 +236,16 @@ function Registry({
 
       <h2>Records</h2>
       <div className="record-grid">
-        {records.map((r) => (
-          <RecordCard key={r.id} r={r} head={snap.head} check={checks[r.id]} listed={manifest.get(r.id)} tx={tx} />
-        ))}
+        {shown.map(card)}
+        {showFolded ? folded.map(card) : null}
         {records.length === 0 ? <div className="panel muted">No records on chain.</div> : null}
+        {records.length > 0 && shown.length === 0 && !showFolded ? <div className="panel muted">No record is in force.</div> : null}
       </div>
+      {folded.length > 0 ? (
+        <button type="button" className="show-more" onClick={() => setShowFolded((v) => !v)} aria-expanded={showFolded}>
+          {showFolded ? `Hide ${folded.length} retired or revoked` : `Show ${folded.length} retired or revoked`}
+        </button>
+      ) : null}
 
       {unpublished.length > 0 ? <Unpublished rows={unpublished} /> : null}
 
@@ -252,7 +262,7 @@ function Registry({
             </tr>
           </thead>
           <tbody>
-            {snap.activity.map((a) => (
+            {activity.map((a) => (
               <tr key={`${a.tx}-${a.logIndex}`}>
                 <td className="mono">{a.block.toString()}</td>
                 <td>{a.name}</td>
@@ -264,6 +274,11 @@ function Registry({
           </tbody>
         </table>
       </div>
+      {snap.activity.length > ACTIVITY_LIMIT ? (
+        <button type="button" className="show-more" onClick={() => setAllActivity((v) => !v)} aria-expanded={allActivity}>
+          {allActivity ? `Show the latest ${ACTIVITY_LIMIT}` : `Show all ${snap.activity.length} events`}
+        </button>
+      ) : null}
     </>
   )
 }

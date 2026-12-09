@@ -101,3 +101,22 @@ export function stateOf(r: Lifecycle, head: bigint): { key: StateKey; block: big
   if (r.eff > head) return { key: 'timelock', block: r.eff }
   return { key: 'in-force', block: r.eff }
 }
+
+/**
+ * Splits records into those a reader needs in front of them and those kept behind a
+ * toggle. Retired and revoked records only accumulate (every upgrade retires one); a
+ * compromised one stays in front, because it reaches back over certificates already
+ * issued. Order is kept.
+ */
+export function foldRecords<T extends Lifecycle>(records: T[], head: bigint): { shown: T[]; folded: T[] } {
+  const shown: T[] = []
+  const folded: T[] = []
+  for (const r of records) {
+    const k = stateOf(r, head).key
+    ;(k === 'retired' || k === 'revoked' ? folded : shown).push(r)
+  }
+  return { shown, folded }
+}
+
+/** How many events the activity table shows before "Show all". */
+export const ACTIVITY_LIMIT = 20
