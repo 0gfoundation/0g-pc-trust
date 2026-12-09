@@ -8,11 +8,12 @@ const DAY = 86_400_000
  * Each machine is a lane; each certificate a bar from its issuance to now (or its expiry),
  * coloured by its result. Laid out at build time in percentages, so it needs no script.
  */
-export function CertTimeline({ env, certs, now }: { env: string; certs: CertSummary[]; now: string }) {
+export function CertTimeline({ env, certs, now, mark }: { env: string; certs: CertSummary[]; now: string; mark?: string }) {
   const end = new Date(now).getTime()
   const issued = certs.map((c) => new Date(c.issued || c.notBefore).getTime()).filter((t) => !Number.isNaN(t))
   if (issued.length === 0) return <p className="muted small">No certificates archived yet.</p>
-  const first = Math.min(...issued)
+  const m = mark ? new Date(mark).getTime() : NaN
+  const first = Math.min(...issued, ...(Number.isNaN(m) ? [] : [m]))
   const span = Math.max(14 * DAY, end - first + 2 * DAY)
   const start = Math.floor((end + DAY - span) / DAY) * DAY
   const total = end + DAY - start
@@ -29,7 +30,7 @@ export function CertTimeline({ env, certs, now }: { env: string; certs: CertSumm
   for (let t = start; t <= end; t += DAY) if (Math.round((t - start) / DAY) % every === 0) ticks.push(t)
 
   return (
-    <div className="timeline" role="img" aria-label={`Certificates of ${env} over time, one lane per machine`}>
+    <div className={`timeline${Number.isNaN(m) ? '' : ' marked'}`} role="img" aria-label={`Certificates of ${env} over time, one lane per machine`}>
       <div className="tl-axis">
         {ticks.map((t) => (
           <span key={t} style={{ left: pct(t) }}>
@@ -65,6 +66,11 @@ export function CertTimeline({ env, certs, now }: { env: string; certs: CertSumm
           </div>
         </div>
       ))}
+      {!Number.isNaN(m) && m >= start && m <= end + DAY ? (
+        <i className="tl-mark" style={{ left: `calc(var(--tl-label) + (100% - var(--tl-label)) * ${((m - start) / total).toFixed(4)})` }}>
+          <span>your request</span>
+        </i>
+      ) : null}
       <i className="tl-now" style={{ left: `calc(var(--tl-label) + (100% - var(--tl-label)) * ${((end - start) / total).toFixed(4)})` }}>
         <span>now</span>
       </i>

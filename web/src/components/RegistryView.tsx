@@ -1,5 +1,6 @@
 'use client'
 
+import { CircleAlert, CircleCheck, CircleDashed, CircleX, Landmark, Radio } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { Hex } from 'viem'
 import { loadSnapshot, type Activity, type ChainRecord, type Snapshot } from '@/lib/chain'
@@ -69,49 +70,49 @@ export function RegistryView({ env, chain }: { env: Environment; chain: ChainInf
   return (
     <>
       <p className="lead">
-        A code version or OS image is approved only once it is published to the registry contract and its timelock has
-        passed. Everything below is read from {chain.name} (chain {chain.id}) by your browser. Each record&apos;s original
-        is fetched from the commit its contentURI names and hashed here, then compared with the digest on chain;{' '}
-        <a href={env.manifestUrl}>records.json</a> is what the repository lists at the commit this site was built from.
+        A code version or OS image is approved once it is published to the registry contract and its timelock has passed.
       </p>
-
       {!deployment ? (
-        <div className="card">
-          No registry contract is deployed for {env.name} yet. Until one is, certificates are checked under the interim
-          rule: the code version must match a published release of 0g-pc-e2ee.
+        <div className="panel empty">
+          <Landmark size={28} strokeWidth={1.5} aria-hidden />
+          <div>
+            <strong>No registry contract on {env.name} yet</strong>
+            <p className="muted">
+              Until one is deployed, a code version is approved when it exactly matches a published release of 0g-pc-e2ee.
+            </p>
+          </div>
         </div>
       ) : (
         <>
-          <div className="card">
-            <dl className="kv">
-              <dt>Contract</dt>
-              <dd>{addr(deployment.address)}</dd>
-              <dt>Deployed at</dt>
-              <dd>block {deployment.fromBlock}{snap && snap.deployedAt !== BigInt(deployment.fromBlock) ? ` (the contract says ${snap.deployedAt})` : ''}</dd>
-              <dt>Current block</dt>
-              <dd>{snap ? snap.head.toString() : '…'}</dd>
-              <dt>Publisher</dt>
-              <dd>
-                {snap ? addr(snap.publisher) : '…'}
-                {snap && snap.pendingPublisher !== ZERO ? <> (transfer to {addr(snap.pendingPublisher)} pending)</> : null}
-              </dd>
-              <dt>Guardian</dt>
-              <dd>
-                {snap ? addr(snap.guardian) : '…'}
-                {snap && snap.pendingGuardian !== ZERO ? <> (transfer to {addr(snap.pendingGuardian)} pending)</> : null}
-              </dd>
-              <dt>Timelock</dt>
-              <dd>
-                {snap
-                  ? snap.timelocks.map((t) => (
-                      <div key={t.kind}>
-                        {kindName(t.kind)}: {t.value.toString()} blocks
-                        {t.pending ? ` (${t.pending.value} from block ${t.pending.activateAt})` : ''}
-                      </div>
-                    ))
-                  : '…'}
-              </dd>
-            </dl>
+          <div className="live-note">
+            <Radio size={14} aria-hidden /> Read from {chain.name} by your browser just now. Each original is fetched and rehashed
+            here; <a href={env.manifestUrl}>records.json</a> is what the repository lists.
+          </div>
+          <div className="tiles four">
+            <Tile k="Contract">{addr(deployment.address)}</Tile>
+            <Tile k="Current block">
+              {snap ? snap.head.toString() : '…'}
+              <span className="sub">deployed at {deployment.fromBlock}{snap && snap.deployedAt !== BigInt(deployment.fromBlock) ? ` (the contract says ${snap.deployedAt})` : ''}</span>
+            </Tile>
+            <Tile k="Publisher">
+              {snap ? addr(snap.publisher) : '…'}
+              {snap && snap.pendingPublisher !== ZERO ? <span className="sub">transfer to {addr(snap.pendingPublisher)} pending</span> : null}
+            </Tile>
+            <Tile k="Guardian">
+              {snap ? addr(snap.guardian) : '…'}
+              {snap && snap.pendingGuardian !== ZERO ? <span className="sub">transfer to {addr(snap.pendingGuardian)} pending</span> : null}
+            </Tile>
+          </div>
+          <div className="timelocks">
+            <span className="kicker">Timelocks</span>
+            {snap
+              ? snap.timelocks.map((t) => (
+                  <span key={t.kind} className="chip">
+                    {kindName(t.kind)}: {t.value.toString()} blocks
+                    {t.pending ? ` (${t.pending.value} from block ${t.pending.activateAt})` : ''}
+                  </span>
+                ))
+              : '…'}
             <form
               className="rpc"
               onSubmit={(e) => {
@@ -119,16 +120,16 @@ export function RegistryView({ env, chain }: { env: Environment; chain: ChainInf
                 setRpc(draft.trim())
               }}
             >
-              <label htmlFor="rpc" className="muted">RPC</label>
+              <label htmlFor="rpc" className="kicker">RPC</label>
               <input id="rpc" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} />
               <button type="submit">Read again</button>
             </form>
-            {env.deployments.length > 1 ? (
-              <p className="muted" style={{ marginBottom: 0 }}>
-                Earlier contracts: {env.deployments.slice(0, -1).map((d) => `${d.address} (blocks ${d.fromBlock}–${d.toBlock ?? ''})`).join(', ')}
-              </p>
-            ) : null}
           </div>
+          {env.deployments.length > 1 ? (
+            <p className="muted small">
+              Earlier contracts: {env.deployments.slice(0, -1).map((d) => `${d.address} (blocks ${d.fromBlock}–${d.toBlock ?? ''})`).join(', ')}
+            </p>
+          ) : null}
 
           {error ? <div className="notice bad" style={{ marginTop: 16 }}>Could not read the registry: {error}</div> : null}
           {snap ? <Registry env={env} snap={snap} checks={checks} tx={tx} /> : !error ? <p className="muted">Reading the chain…</p> : null}
@@ -137,6 +138,15 @@ export function RegistryView({ env, chain }: { env: Environment; chain: ChainInf
 
       {!deployment && env.manifest ? <Unpublished rows={env.manifest} /> : null}
     </>
+  )
+}
+
+function Tile({ k, children }: { k: string; children: React.ReactNode }) {
+  return (
+    <div className="tile">
+      <span className="kicker">{k}</span>
+      <span className="v mono">{children}</span>
+    </div>
   )
 }
 
@@ -186,11 +196,11 @@ function Registry({
       ) : null}
 
       <h2>Records</h2>
-      <div className="records">
+      <div className="record-grid">
         {records.map((r) => (
           <RecordCard key={r.id} r={r} head={snap.head} check={checks[r.id]} listed={manifest.get(r.id)} tx={tx} />
         ))}
-        {records.length === 0 ? <div className="card muted">No records on chain.</div> : null}
+        {records.length === 0 ? <div className="panel muted">No records on chain.</div> : null}
       </div>
 
       {unpublished.length > 0 ? <Unpublished rows={unpublished} /> : null}
@@ -242,23 +252,29 @@ function RecordCard({
   const live = st.key === 'in-force' || st.key === 'timelock'
   const when = st.key === 'timelock' ? `from block ${st.block}` : st.key === 'in-force' ? `since block ${st.block}` : `at block ${st.block}`
   return (
-    <div className="card record">
-      <div className="record-head">
-        <span className="kind">{kindName(r.kind)}</span>
-        <strong className="version">{r.info?.version ?? short(r.id)}</strong>
-        {r.info?.reviewURI ? <a href={r.info.reviewURI}>{reviewLabel(r.info.reviewURI)}</a> : null}
+    <div className={`record-card state-${s.tone}`}>
+      <div className="record-top">
+        <span className="kicker">{kindName(r.kind)}</span>
+        <Badge tone={s.tone}>{s.label}</Badge>
       </div>
-      <div className="record-badges">
-        <span title={when}>
-          <Badge tone={s.tone}>{s.label}</Badge>
-        </span>
-        <span className="muted">{when}</span>
-        <CheckBadge check={check} hasInfo={!!r.info} />
-        {listed ? <Badge tone="ok">listed in records.json</Badge> : live ? <Badge tone="bad">not in records.json</Badge> : <Badge>no longer listed</Badge>}
-      </div>
+      <strong className="version mono">{r.info?.version ?? short(r.id)}</strong>
+      <span className="muted small">{when}</span>
+      <ul className="record-checks">
+        <li>
+          <CheckBadge check={check} hasInfo={!!r.info} />
+        </li>
+        <li>{listed ? <Mark tone="ok">Listed in records.json</Mark> : live ? <Mark tone="bad">Not in records.json</Mark> : <Mark tone="">No longer listed</Mark>}</li>
+        {r.info?.reviewURI ? (
+          <li>
+            <Mark tone="ok">
+              Reviewed in <a href={r.info.reviewURI}>{reviewLabel(r.info.reviewURI)}</a>
+            </Mark>
+          </li>
+        ) : null}
+      </ul>
       <details className="record">
-        <summary className="muted">details</summary>
-        <dl className="kv">
+        <summary className="muted small">Details</summary>
+        <dl className="kv small">
           <dt>id</dt>
           <dd className="mono">{r.id}</dd>
           <dt>digest</dt>
@@ -302,24 +318,33 @@ function RecordCard({
   )
 }
 
+function Mark({ tone, children }: { tone: string; children: React.ReactNode }) {
+  const I = tone === 'ok' ? CircleCheck : tone === 'bad' ? CircleX : tone === 'warn' ? CircleAlert : CircleDashed
+  return (
+    <span className="mark">
+      <I size={15} className={`tone-${tone}`} aria-hidden /> {children}
+    </span>
+  )
+}
+
 function CheckBadge({ check, hasInfo }: { check: ContentCheck | 'checking' | undefined; hasInfo: boolean }) {
-  if (!hasInfo) return <Badge tone="warn">no Published event</Badge>
-  if (!check || check === 'checking') return <Badge>checking…</Badge>
+  if (!hasInfo) return <Mark tone="warn">No Published event</Mark>
+  if (!check || check === 'checking') return <Mark tone="">Hashing the original…</Mark>
   switch (check.status) {
     case 'match':
-      return <Badge tone="ok">original hash matches</Badge>
+      return <Mark tone="ok">Original hashes to the digest on chain</Mark>
     case 'mismatch':
       return (
         <span title={`computed ${check.computed}`}>
-          <Badge tone="bad">original hash differs</Badge>
+          <Mark tone="bad">Original hash differs from the chain</Mark>
         </span>
       )
     case 'unpinned':
-      return <Badge tone="warn">not at a commit</Badge>
+      return <Mark tone="warn">Original not at a commit</Mark>
     case 'error':
       return (
         <span title={check.message}>
-          <Badge tone="warn">could not fetch</Badge>
+          <Mark tone="warn">Could not fetch the original</Mark>
         </span>
       )
   }

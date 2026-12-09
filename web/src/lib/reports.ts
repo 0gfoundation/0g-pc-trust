@@ -7,8 +7,10 @@ import path from 'node:path'
 import domains from './domains.json'
 import { environments } from './site'
 import {
+  CHAIN,
   codeLabel,
   headline,
+  linkOutcome,
   osLabel,
   primaryRecord,
   STATUS,
@@ -17,6 +19,7 @@ import {
   type CertStatus,
   type Labels,
   type ReportDocument,
+  type StepOutcome,
   type Tone,
 } from './verdict'
 
@@ -49,6 +52,8 @@ export interface CertSummary {
   os: string
   appId: string
   instanceId: string
+  /** The outcome of each link of the trust chain, in CHAIN's order. */
+  links: StepOutcome[]
 }
 
 export interface EnvReport {
@@ -94,6 +99,7 @@ export function summarize(env: string, c: CertReport, labels: Labels): CertSumma
     os: osLabel(r, labels),
     appId: r?.app_id ?? '',
     instanceId: r?.instance_id ?? '',
+    links: CHAIN.map((l) => linkOutcome(r, l.steps)),
   }
 }
 

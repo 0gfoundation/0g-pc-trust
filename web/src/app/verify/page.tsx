@@ -1,186 +1,203 @@
 import type { Metadata } from 'next'
+import { Archive, Check, FileCheck2, Landmark, Minus, Terminal as TerminalIcon } from 'lucide-react'
 import Link from 'next/link'
+import { Terminal } from '@/components/Terminal'
 import { chainInfo } from '@/lib/chains'
+import { PC } from '@/lib/links'
 import { domainOf, EVIDENCE_REPO, PCVERIFY_REPO } from '@/lib/reports'
 import { environments, REPO } from '@/lib/site'
-import { STEPS } from '@/lib/verdict'
+import { CHAIN, STEPS } from '@/lib/verdict'
 
 export const metadata: Metadata = { title: 'Verify it yourself · PC Trust' }
 
 export default function VerifyPage() {
   const envs = environments()
+  const registryEnv = envs.find((e) => e.deployments.length)?.name ?? envs[0]?.name
   return (
     <>
-      <h1>Verify it yourself</h1>
-      <p className="lead">
-        This site only lays out public material and the results of checking it. It does not need to be trusted: below are
-        all of its inputs, and anyone can run the same tool over them and get the same results.
-      </p>
-
-      <h2>Every input</h2>
-      <div className="table-scroll">
-        <table>
-          <tbody>
-            <tr>
-              <td className="nowrap"><strong>Evidence archive</strong></td>
-              <td>
-                Each certificate with its hardware report, Intel&apos;s certificate chain and revocation lists, and a public
-                Sigstore timestamp. The <a href={`${EVIDENCE_REPO}/tree/evidence`}>evidence branch of 0g-pc-records</a>,
-                written every 15 minutes by a public GitHub Actions workflow.
-              </td>
-            </tr>
-            <tr>
-              <td className="nowrap"><strong>Registry contract</strong></td>
-              <td>
-                The approved code versions and OS images.
-                {envs.map((e) => {
-                  const d = e.deployments.at(-1)
-                  const c = chainInfo(e.chainId)
-                  return (
-                    <span key={e.name}>
-                      {' '}
-                      {e.name}:{' '}
-                      {d ? (
-                        <a href={`${c.explorer}/address/${d.address}`} className="mono">{d.address.slice(0, 10)}…</a>
-                      ) : (
-                        'not deployed yet (the interim rule applies: compared with the published releases of 0g-pc-e2ee)'
-                      )}
-                      ;
-                    </span>
-                  )
-                })}{' '}
-                <Link href={`/${envs.find((e) => e.deployments.length)?.name ?? envs[0]?.name}/versions/`}>browse it here</Link>.
-              </td>
-            </tr>
-            <tr>
-              <td className="nowrap"><strong>Published originals</strong></td>
-              <td>
-                The file behind each record (an app-compose.json, or an OS image&apos;s measurements) and its code review:{' '}
-                <a href={`${REPO}/tree/main/registry`}>0g-pc-trust/registry</a>. The chain stores only a hash; this site
-                recomputes it in your browser and compares.
-              </td>
-            </tr>
-            <tr>
-              <td className="nowrap"><strong>Verifier</strong></td>
-              <td>
-                <a href={`${PCVERIFY_REPO}/tree/main/client/cmd/pcverify`}>pcverify</a>, open source. The commit used for
-                each result is shown beside it.
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      <h2>Reproduce with pcverify</h2>
-      <div className="card">
-        <p className="muted" style={{ marginTop: 0 }}>
-          Needs Go 1.27. The Intel side runs offline, from the archived material; reading the registry needs the network.
+      <header className="page-head">
+        <span className="kicker">Verify it yourself</span>
+        <h1>Don&apos;t trust this site. Rerun it.</h1>
+        <p className="lead">
+          Every result here comes from four public inputs. Run the same verifier over them and you get the same answers.
+          Why the gateway is private in the first place: <a href={`${PC}/trusted-privacy`}>Trusted Privacy</a>.
         </p>
-        <pre className="cmd">{`git clone --depth 1 --branch evidence ${EVIDENCE_REPO}
-git clone ${PCVERIFY_REPO}
-cd 0g-pc-e2ee/client/cmd/pcverify && go build .
+      </header>
 
-# one certificate
-./pcverify cert -domain ${domainOf('mainnet')} -archive ../../../../0g-pc-records <fingerprint>
-# every archived certificate, as the JSON this site shows
-./pcverify cert -domain ${domainOf('mainnet')} -archive ../../../../0g-pc-records -all -json`}</pre>
-        <p className="muted small" style={{ marginBottom: 0 }}>
-          Exit codes: 0 all verified; 1 a certificate failed or has no evidence; 3 nothing failed, but a certificate could
-          not be fully checked.
-        </p>
-      </div>
+      <section>
+        <h2>The four inputs</h2>
+        <div className="input-grid">
+          <Input icon={<Archive size={20} strokeWidth={1.6} />} title="Evidence archive" href={`${EVIDENCE_REPO}/tree/evidence`} link="0g-pc-records, evidence branch">
+            Each certificate with its Intel hardware report, Intel&apos;s certificate chain and revocation lists, and a public
+            timestamp. Written every 15 minutes by a public workflow.
+          </Input>
+          <Input icon={<Landmark size={20} strokeWidth={1.6} />} title="Registry contract" href={`/${registryEnv}/versions/`} link="Browse approved versions" internal>
+            The approved code versions and OS images, with timelocks and revocations.{' '}
+            {envs.map((e) => {
+              const d = e.deployments.at(-1)
+              const c = chainInfo(e.chainId)
+              return (
+                <span key={e.name} className="nowrap-ish">
+                  {e.name}:{' '}
+                  {d ? (
+                    <a href={`${c.explorer}/address/${d.address}`} className="mono">
+                      {d.address.slice(0, 10)}…
+                    </a>
+                  ) : (
+                    'not deployed yet'
+                  )}
+                  .{' '}
+                </span>
+              )
+            })}
+          </Input>
+          <Input icon={<FileCheck2 size={20} strokeWidth={1.6} />} title="Published originals" href={`${REPO}/tree/main/registry`} link="0g-pc-trust/registry">
+            The file behind each record and its code review. The chain stores only a hash; the versions page rehashes the file
+            in your browser.
+          </Input>
+          <Input icon={<TerminalIcon size={20} strokeWidth={1.6} />} title="Verifier" href={`${PCVERIFY_REPO}/tree/main/client/cmd/pcverify`} link="pcverify, open source">
+            Checks each certificate in seven steps. Every result names the pcverify commit that reached it.
+          </Input>
+        </div>
+      </section>
 
-      <h2>What each of the seven steps checks</h2>
-      <ol className="steps">
-        {STEPS.map((s) => (
-          <li key={s.step}>
-            <span className="n">{s.step}</span>
-            <div>
-              <strong>{s.title}</strong>
-              <div className="what">{s.what}</div>
+      <section className="panel split">
+        <div>
+          <h2>Run it</h2>
+          <p className="muted">Needs Go 1.27. The Intel side runs offline from the archive; reading the registry needs the network.</p>
+          <div className="exit-codes">
+            <span>
+              <code className="tone-ok">0</code> all verified
+            </span>
+            <span>
+              <code className="tone-bad">1</code> a certificate failed or has no evidence
+            </span>
+            <span>
+              <code className="tone-warn">3</code> nothing failed, something could not be checked
+            </span>
+          </div>
+        </div>
+        <Terminal
+          lines={[
+            `git clone --depth 1 --branch evidence ${EVIDENCE_REPO}`,
+            `git clone ${PCVERIFY_REPO} && cd 0g-pc-e2ee/client`,
+            'go build -o pcverify ./cmd/pcverify',
+            `./pcverify cert -domain ${domainOf('mainnet')} -archive ../../0g-pc-records -all -json`,
+          ]}
+        />
+      </section>
+
+      <section>
+        <div className="section-head">
+          <h2>Seven steps, five links</h2>
+          <a href={`${PCVERIFY_REPO}/blob/main/protocol/GATEWAY-EVIDENCE.md`} className="more">
+            The specification, §6–8
+          </a>
+        </div>
+        <div className="guide">
+          {CHAIN.map((l) => (
+            <div key={l.key} className="guide-link">
+              <span className="kicker">{l.kicker}</span>
+              <strong>{l.title}</strong>
+              {l.steps.map((id) => {
+                const s = STEPS.find((x) => x.step === id)!
+                return (
+                  <div key={id} className="guide-step">
+                    <span className="mono">{id}</span>
+                    <div>
+                      <span className="t">{s.title}</span>
+                      <p>{s.what}</p>
+                    </div>
+                  </div>
+                )
+              })}
             </div>
-          </li>
-        ))}
-      </ol>
-      <p className="muted small">
-        The specification: <a href={`${PCVERIFY_REPO}/blob/main/protocol/GATEWAY-EVIDENCE.md`}>GATEWAY-EVIDENCE.md</a>,
-        sections 6–8. A certificate is verified when one hardware report filed for it passes all seven.
-      </p>
+          ))}
+        </div>
+        <p className="muted small">A certificate is verified when one hardware report filed for it passes all seven.</p>
+      </section>
 
-      <h2>What this proves, and what it does not</h2>
-      <div className="two">
-        <div className="card">
-          <h3 className="tone-ok">It proves</h3>
-          <ul className="plain">
-            <li>The key of an archived certificate was generated inside the trusted execution environment of an Intel TDX machine.</li>
-            <li>The code and OS image that machine booted were published and in force when the certificate was issued, and whether they have been revoked since is on record.</li>
-            <li>The published code can be read line by line against its source and its code review.</li>
-            <li>A certificate in Certificate Transparency that the archive cannot explain raises an alert.</li>
+      <section className="split-2">
+        <div className="panel">
+          <h2>It proves</h2>
+          <ul className="claims">
+            <Claim ok>The key of an archived certificate was generated inside an Intel TDX trusted execution environment.</Claim>
+            <Claim ok>The code and OS image that machine booted were approved when the certificate was issued; any revocation since is on record.</Claim>
+            <Claim ok>The approved code can be read line by line against its source and review.</Claim>
+            <Claim ok>A certificate in Certificate Transparency that the archive cannot explain raises an alert.</Claim>
           </ul>
         </div>
-        <div className="card">
-          <h3 className="tone-bad">It does not prove</h3>
-          <ul className="plain">
-            <li>That a particular connection of yours used one of these certificates: for that you need the fingerprint from that connection.</li>
-            <li>That the published code has no bugs: publishing makes it reviewable, not flawless.</li>
-            <li>That Intel TDX itself has not been broken: the hardware is what the scheme still has to trust.</li>
-            <li>Anything in real time: results are recomputed every hour, so the newest certificate may not be included yet.</li>
+        <div className="panel">
+          <h2>It does not prove</h2>
+          <ul className="claims">
+            <Claim>That your connection used one of these certificates. For that, check its fingerprint.</Claim>
+            <Claim>That the published code has no bugs. Publishing makes it reviewable, not flawless.</Claim>
+            <Claim>That Intel TDX itself is unbroken. The hardware is what the scheme still trusts.</Claim>
+            <Claim>Anything in real time. Results are recomputed hourly.</Claim>
           </ul>
         </div>
-      </div>
+      </section>
 
-      <h2 id="faq">FAQ</h2>
-      <details className="faq">
-        <summary>Why are two certificates valid at the same time?</summary>
-        <p>
+      <section id="faq">
+        <h2>FAQ</h2>
+        <Faq q="Why are two certificates valid at the same time?">
           The gateway is deployed blue-green: two sets of machines, each generating its own certificate inside its TEE, with
-          traffic moved from one to the other on an upgrade. So two certificates are usually valid at once, and a lookup by
-          time lists both.
-        </p>
-      </details>
-      <details className="faq">
-        <summary>What does “Failed” mean?</summary>
-        <p>
-          One step of the certificate&apos;s evidence does not hold; the certificate page shows which. The most common
-          reason is that the machine ran a code version that was not approved when the certificate was issued. Such a
-          certificate should not be serving requests; if you see one in production, please{' '}
-          <a href={`${REPO}/issues`}>report it on GitHub</a>. Staging is a test environment and can have machines booted on an
-          old version that no longer take traffic.
-        </p>
-      </details>
-      <details className="faq">
-        <summary>How is “Could not finish” different from “Failed”?</summary>
-        <p>
+          traffic moved from one to the other on an upgrade. A lookup by time lists both.
+        </Faq>
+        <Faq q="What does “Failed” mean?">
+          One step does not hold; the certificate page shows which. Most often the machine ran a code version that was not
+          approved when the certificate was issued. Such a certificate should not serve traffic; if you see one on mainnet,{' '}
+          <a href={`${REPO}/issues`}>report it</a>. Staging is a test environment and can have machines booted on an old
+          version that take no traffic.
+        </Faq>
+        <Faq q="How is “Could not finish” different from “Failed”?">
           “Failed” means something contradicts the claim. “Could not finish” means nothing does, but something needed is
-          missing, for example the registry could not be read or a record has no timestamp. It means neither trusted nor
-          untrusted.
-        </p>
-      </details>
-      <details className="faq">
-        <summary>What is the difference between retired and revoked?</summary>
-        <p>
-          Retiring is routine: when a new version ships the old one is retired, and certificates issued before that stay
-          valid. Revoking means a problem was found: no certificate that rests on a revoked version is trusted, whenever it
-          was issued. Marking a version compromised goes further and can name a past block from which it was not to be
-          trusted. All of it is recorded on chain and cannot be rewritten.
-        </p>
-      </details>
-      <details className="faq">
-        <summary>Why does mainnet have no registry contract?</summary>
-        <p>
-          The registry is deployed and exercised on staging first. Until it is deployed on mainnet, mainnet is checked under
-          an interim rule: the code version must exactly match a published release of 0g-pc-e2ee, and the OS image must be on
-          the list built into pcverify. Once it is deployed, the contract decides.
-        </p>
-      </details>
-      <details className="faq">
-        <summary>How often are the results updated?</summary>
-        <p>
-          Evidence is archived every 15 minutes; this site re-checks the latest archive every hour, and every result shows
-          when it was reached. A certificate&apos;s page also reads the current state of its approval records from the chain
-          when you open it.
-        </p>
-      </details>
+          missing, for example the registry could not be read. It is neither trusted nor untrusted.
+        </Faq>
+        <Faq q="What is the difference between retired and revoked?">
+          Retiring is routine: the old version is retired when a new one ships, and certificates issued before stay valid.
+          Revoking means a problem was found: nothing that rests on a revoked version is trusted, whenever it was issued.
+          Marking a version compromised can also name a past block from which it was not to be trusted. All of it is on
+          chain.
+        </Faq>
+        <Faq q="Why does mainnet have no registry contract?">
+          The registry is exercised on staging first. Until it is deployed on mainnet, the code version must exactly match a
+          published release of 0g-pc-e2ee, and the OS image must be on pcverify&apos;s list.
+        </Faq>
+        <Faq q="How often are the results updated?">
+          Evidence is archived every 15 minutes and re-checked here every hour. A certificate&apos;s page also reads its
+          approvals from the chain when you open it. <Link href="/check/">Check a connection</Link> uses the same results.
+        </Faq>
+      </section>
     </>
+  )
+}
+
+function Input({ icon, title, href, link, internal, children }: { icon: React.ReactNode; title: string; href: string; link: string; internal?: boolean; children: React.ReactNode }) {
+  return (
+    <div className="input-card">
+      <span className="icon-box">{icon}</span>
+      <strong>{title}</strong>
+      <p>{children}</p>
+      {internal ? <Link href={href}>{link} →</Link> : <a href={href}>{link} ↗</a>}
+    </div>
+  )
+}
+
+function Claim({ ok, children }: { ok?: boolean; children: React.ReactNode }) {
+  return (
+    <li>
+      {ok ? <Check className="tone-ok" size={16} aria-hidden /> : <Minus className="muted" size={16} aria-hidden />}
+      <span>{children}</span>
+    </li>
+  )
+}
+
+function Faq({ q, children }: { q: string; children: React.ReactNode }) {
+  return (
+    <details className="fold faq">
+      <summary>{q}</summary>
+      <p>{children}</p>
+    </details>
   )
 }
