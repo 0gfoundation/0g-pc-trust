@@ -7,7 +7,7 @@ name: registry records
 # deleting a line retires that record.
 #
 # On a pull request: registry-check, with no secret. It is a required status of main
-# (ruleset main-protection), so it runs on every pull request, and passes at once
+# (this repository's ruleset registry-check), so it runs on every pull request, and passes at once
 # when the registry, its scripts and this workflow are unchanged: a path filter on the
 # trigger would leave such a pull request waiting for a status that never comes.
 # It works out each record's digest and id from its file, refuses changes to a merged record's file, and lists what merging
@@ -46,8 +46,8 @@ permissions:
   contents: read
 
 jobs:
-  # The name is the required status (ruleset main-protection): keep it unique, and
-  # change the ruleset with it.
+  # The name is the required status (this repository's ruleset registry-check): keep
+  # it unique, and change the ruleset with it.
   registry-check:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
