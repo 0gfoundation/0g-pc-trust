@@ -21,7 +21,7 @@ export default function VerifyPage() {
         <h1>Don&apos;t trust this site. Rerun it.</h1>
         <p className="lead">
           Every result here comes from four public inputs. Run the same verifier over them and you get the same answers.
-          Why the gateway is private in the first place: <a href={`${PC}/trusted-privacy`} {...NEW_TAB}>Trusted Privacy</a>.
+          Why the gateway is private in the first place: <a {...NEW_TAB} href={`${PC}/trusted-privacy`}>Trusted Privacy</a>.
         </p>
       </header>
 
@@ -42,7 +42,7 @@ export default function VerifyPage() {
                   {d ? (
                     <>
                       On {e.name}:{' '}
-                      <a href={`${c.explorer}/address/${d.address}`} className="mono">
+                      <a {...NEW_TAB} href={`${c.explorer}/address/${d.address}`} className="mono">
                         {d.address.slice(0, 10)}…
                       </a>
                       .
@@ -97,7 +97,7 @@ export default function VerifyPage() {
       <section id="steps">
         <div className="section-head">
           <h2>Seven steps, five links</h2>
-          <a href={`${PCVERIFY_REPO}/blob/main/protocol/GATEWAY-EVIDENCE.md`} className="more">
+          <a {...NEW_TAB} href={`${PCVERIFY_REPO}/blob/main/protocol/GATEWAY-EVIDENCE.md`} className="more">
             The specification, §6–8
           </a>
         </div>
@@ -155,7 +155,7 @@ export default function VerifyPage() {
         <Faq q="What does “Failed” mean?">
           One step does not hold; the certificate page shows which. Most often the machine ran a code version that was not
           approved when the certificate was issued. Such a certificate should not serve traffic; if you see one on mainnet,{' '}
-          <a href={`${REPO}/issues`}>report it</a>. Staging is a test environment and can have machines booted on an old
+          <a {...NEW_TAB} href={`${REPO}/issues`}>report it</a>. Staging is a test environment and can have machines booted on an old
           version that take no traffic.
         </Faq>
         <Faq q="How is “Incomplete” different from “Failed”?">
@@ -188,7 +188,7 @@ function Input({ icon, title, href, link, internal, children }: { icon: React.Re
       <span className="icon-box">{icon}</span>
       <strong>{title}</strong>
       <p>{children}</p>
-      {internal ? <Link href={href}>{link} →</Link> : <a href={href}>{link} ↗</a>}
+      {internal ? <Link href={href}>{link} →</Link> : <a {...NEW_TAB} href={href}>{link} ↗</a>}
     </div>
   )
 }

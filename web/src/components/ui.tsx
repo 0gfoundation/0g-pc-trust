@@ -1,5 +1,5 @@
 import { CircleAlert, CircleCheck, CircleDashed, CircleX } from 'lucide-react'
-import { EVIDENCE_REPO, PCVERIFY_REPO } from '@/lib/links'
+import { EVIDENCE_REPO, NEW_TAB, PCVERIFY_REPO } from '@/lib/links'
 import type { BuildInputs } from '@/lib/reports'
 import { fmtUTC, short, type ReportDocument, type Tone } from '@/lib/verdict'
 
@@ -31,20 +31,20 @@ export function ReportInputs({ doc, build }: { doc: ReportDocument | null; build
       </span>
       <span>
         <Kicker>Verifier</Kicker>{' '}
-        {rev ? <a href={`${PCVERIFY_REPO}/tree/${rev}/client/cmd/pcverify`} className="mono">pcverify@{short(rev, 10)}</a> : doc.pcverify.version}
+        {rev ? <a {...NEW_TAB} href={`${PCVERIFY_REPO}/tree/${rev}/client/cmd/pcverify`} className="mono">pcverify@{short(rev, 10)}</a> : doc.pcverify.version}
         {doc.pcverify.modified ? ' (modified tree)' : ''}
       </span>
       {build ? (
         <span>
           <Kicker>Evidence</Kicker>{' '}
-          <a href={`${EVIDENCE_REPO}/tree/${build.evidence_commit}/evidence/dstack/${doc.domain}`} className="mono">
+          <a {...NEW_TAB} href={`${EVIDENCE_REPO}/tree/${build.evidence_commit}/evidence/dstack/${doc.domain}`} className="mono">
             0g-pc-records@{short(build.evidence_commit, 10)}
           </a>
         </span>
       ) : null}
       {build?.run_url ? (
         <span>
-          <Kicker>Run</Kicker> <a href={build.run_url}>GitHub Actions</a>
+          <Kicker>Run</Kicker> <a {...NEW_TAB} href={build.run_url}>GitHub Actions</a>
         </span>
       ) : null}
     </div>

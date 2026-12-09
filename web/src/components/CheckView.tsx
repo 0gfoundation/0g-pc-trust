@@ -12,6 +12,7 @@ import { CertTimeline } from './CertTimeline'
 import { useEnv } from './Internal'
 import { Terminal } from './Terminal'
 import { StatusIcon } from './ui'
+import { NEW_TAB } from '@/lib/links'
 
 interface EnvOption {
   env: string
@@ -211,7 +212,7 @@ function Result({ env, domain, t, fp, certs, generatedAt }: { env: string; domai
       </div>
       <p className="muted small">
         Only archived certificates are listed here. For every certificate Certificate Transparency has logged for this
-        domain, see <a href={`https://crt.sh/?q=${domain}`}>crt.sh</a>.
+        domain, see <a {...NEW_TAB} href={`https://crt.sh/?q=${domain}`}>crt.sh</a>.
       </p>
     </section>
   )
@@ -237,9 +238,9 @@ function NotFound({ fp, domain, generatedAt }: { fp: string; domain: string; gen
         </ul>
         <p>
           If none of these apply, this is exactly what the site is here to catch. Look the certificate up in{' '}
-          <a href={`https://crt.sh/?q=${fp}`}>Certificate Transparency</a> to see who issued it to whom, and{' '}
-          <a href="https://github.com/0gfoundation/0g-pc-trust/issues">report it on GitHub</a>.
-          {domain ? <> Every certificate for this domain: <a href={`https://crt.sh/?q=${domain}`}>crt.sh</a>.</> : null}
+          <a {...NEW_TAB} href={`https://crt.sh/?q=${fp}`}>Certificate Transparency</a> to see who issued it to whom, and{' '}
+          <a {...NEW_TAB} href="https://github.com/0gfoundation/0g-pc-trust/issues">report it on GitHub</a>.
+          {domain ? <> Every certificate for this domain: <a {...NEW_TAB} href={`https://crt.sh/?q=${domain}`}>crt.sh</a>.</> : null}
         </p>
       </div>
     </section>
