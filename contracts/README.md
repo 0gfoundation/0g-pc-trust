@@ -366,12 +366,17 @@ not reproducible) and the image repository's `main` to hold only reviewed code.
 Apply is idempotent; if it fails part way (an RPC error), run the workflow again from
 `main`.
 
-Apply does not rely on the pull request `check` for any of this: a change that slips
-past it (an unreviewed record, a merged file edited later, a deleted line) is refused
-when applied.
-What `check` adds is the early warning, and keeping merged records as they were. All
-of it holds only while `main` takes changes through pull requests, which the
-organization's ruleset requires today.
+Check runs on pull requests as the job `registry-check`, a required status of `main`
+(ruleset `main-protection`): a pull request whose check fails cannot merge. It runs on
+every pull request, and passes at once when nothing under `registry/`,
+`contracts/ops/`, `contracts/deployments.json` or the workflow changed.
+
+Apply does not rely on check for any of this: a change that slips past it (an
+unreviewed record, a merged file edited later, a deleted line, a check that was
+bypassed or that a pull request's own workflow edit made pass) is refused when
+applied. What check adds is refusing before the merge, and keeping merged records as
+they were. All of it holds only while `main` takes changes through pull requests,
+which the repository's ruleset requires today.
 
 Gas on Galileo costs about 500 times mainnet's (a priority fee near 2,000 gwei
 against 4 gwei, measured on both endpoints): a deployment, about 1.66M gas, costs

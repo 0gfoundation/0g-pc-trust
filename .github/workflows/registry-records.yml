@@ -6,8 +6,11 @@ name: registry records
 # registry/<environment>/records.json lists the records in service, nothing else:
 # deleting a line retires that record.
 #
-# On a pull request: check, with no secret. It works out each record's digest and id
-# from its file, refuses changes to a merged record's file, and lists what merging
+# On a pull request: registry-check, with no secret. It is a required status of main
+# (ruleset main-protection), so it runs on every pull request, and passes at once
+# when the registry, its scripts and this workflow are unchanged: a path filter on the
+# trigger would leave such a pull request waiting for a status that never comes.
+# It works out each record's digest and id from its file, refuses changes to a merged record's file, and lists what merging
 # would do in the job summary: what it publishes, and what it retires. A pull request
 # that retires (deletes a line) must carry the registry-retire label: a retired record
 # is never approved again.
@@ -26,11 +29,9 @@ on:
   pull_request:
     # labeled/unlabeled: the registry-retire label is part of what check reads.
     types: [opened, synchronize, reopened, labeled, unlabeled]
-    paths:
-      - "registry/**"
-      - "contracts/deployments.json"
-      - "contracts/ops/**"
-      - ".github/workflows/registry-records.yml"
+    # No paths: registry-check is required, so it must report on every pull request.
+    # It checks only when the registry, its scripts or this workflow changed (the step
+    # "Changed").
   push:
     branches: [main]
     paths:
@@ -45,7 +46,9 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  # The name is the required status (ruleset main-protection): keep it unique, and
+  # change the ruleset with it.
+  registry-check:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -54,10 +57,22 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+      - name: Changed
+        id: changed
+        run: |
+          # What the pull request changes: HEAD is its merge commit, HEAD^1 the base it
+          # was merged onto.
+          if git diff --name-only HEAD^1 HEAD | grep -qE '^(registry/|contracts/deployments\.json$|contracts/ops/|\.github/workflows/registry-records\.yml$)'; then
+            echo "registry=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "No change to the registry, its scripts or this workflow: nothing to check." >>"$GITHUB_STEP_SUMMARY"
+          fi
+      - if: steps.changed.outputs.registry == 'true'
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
         with:
           version: v1.5.1
       - name: Check
+        if: steps.changed.outputs.registry == 'true'
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
