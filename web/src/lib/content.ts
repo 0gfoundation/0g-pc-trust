@@ -14,13 +14,16 @@ export async function checkContent(kind: number, contentURI: string, digest: Hex
   const url = rawContentURL(contentURI)
   if (!url) return { status: 'unpinned' }
   try {
-    const res = await fetch(url, { cache: 'force-cache' })
+    // Bounded: a host that never answers (GitHub is slow or blocked for some visitors)
+    // must end in an error the page can show, not a check that runs forever.
+    const res = await fetch(url, { cache: 'force-cache', signal: AbortSignal.timeout(15_000) })
     if (!res.ok) return { status: 'error', message: `${url}: HTTP ${res.status}` }
     const bytes = new Uint8Array(await res.arrayBuffer())
     const text = new TextDecoder().decode(bytes)
     const computed = digestOf(kind, bytes)
     return computed === digest ? { status: 'match', text } : { status: 'mismatch', computed, text }
   } catch (e) {
+    if (e instanceof DOMException && e.name === 'TimeoutError') return { status: 'error', message: `${url}: no answer within 15 s` }
     return { status: 'error', message: e instanceof Error ? e.message : String(e) }
   }
 }

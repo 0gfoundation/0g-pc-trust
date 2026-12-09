@@ -125,6 +125,9 @@ ol.chain .link { position: relative; display: flex; flex-direction: column; gap:
 ol.chain .link.tone-bad { border-color: rgba(248, 113, 113, 0.5); background: linear-gradient(var(--bad-bg), var(--bad-bg)), var(--elevated); }
 ol.chain .link.tone-warn { border-color: rgba(251, 191, 36, 0.45); }
 ol.chain .arrow { position: absolute; left: -20px; top: 22px; color: var(--muted); }
+ol.chain .link-hit { position: absolute; inset: 0; border-radius: inherit; z-index: 1; }
+ol.chain .link:has(.link-hit:hover) { border-color: var(--muted); background-color: var(--hover); }
+ol.chain .link-hit:focus-visible { outline: 2px solid var(--sand); outline-offset: 2px; }
 ol.chain .link-head { display: flex; justify-content: space-between; align-items: center; color: var(--sand); margin-bottom: 8px; }
 ol.chain strong { font-weight: 500; font-size: 15.5px; }
 ol.chain .plain { font-size: 13px; color: var(--muted); line-height: 1.45; }
@@ -376,6 +379,13 @@ details.faq p { margin: 10px 0 0; color: var(--muted); }
 .tiles .sub { display: block; margin-top: 4px; font: 12px var(--sans); color: var(--muted); }
 .timelocks { display: flex; gap: 8px 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
 .timelocks form.rpc { margin: 0 0 0 auto; flex: 0 1 460px; }
+.skel { display: inline-block; height: 0.95em; max-width: 100%; border-radius: 6px; vertical-align: middle; background: linear-gradient(90deg, var(--hover) 0%, #3a3a3a 50%, var(--hover) 100%); background-size: 200% 100%; animation: skel 1.4s ease-in-out infinite; }
+.record-card .skel { height: 14px; }
+.record-card .skel:nth-child(2) { height: 20px; }
+.chip-skel { height: 26px; border-radius: 999px; }
+@keyframes skel { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .skel { animation: none; } }
+.inline-btn { font: inherit; color: var(--text); background: none; border: 1px solid currentColor; border-radius: 6px; padding: 1px 8px; cursor: pointer; }
 .record-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
 .record-card { display: flex; flex-direction: column; gap: 6px; padding: 20px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); min-width: 0; }
 .record-card.state- { opacity: 0.75; }

@@ -1,4 +1,4 @@
-import { defineChain, type Chain } from 'viem'
+import { defineChain, http, type Chain } from 'viem'
 
 export interface ChainInfo {
   id: number
@@ -16,6 +16,22 @@ export const CHAINS: Record<number, ChainInfo> = {
 
 export function chainInfo(id: number): ChainInfo {
   return CHAINS[id] ?? { id, name: `chain ${id}`, rpc: '', explorer: '' }
+}
+
+/**
+ * The transport every chain read in the browser uses. viem's defaults (10 s per request,
+ * three retries) let one stalled request hold a page for about 40 s; a visitor is better
+ * served by an error and a "Read again" sooner.
+ */
+export function rpcTransport(rpc: string) {
+  return http(rpc, { timeout: 8_000, retryCount: 1, retryDelay: 300 })
+}
+
+/** viem's one-line message for a failed read (its full one repeats the request), or the error's own. */
+export function readError(e: unknown): { short: string; full: string } {
+  const full = e instanceof Error ? e.message : String(e)
+  const short = (e as { shortMessage?: unknown })?.shortMessage
+  return { short: typeof short === 'string' && short ? short : full, full }
 }
 
 /** A viem chain for id, reading through rpc; Multicall3 is at its usual address on both. */

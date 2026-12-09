@@ -73,7 +73,11 @@ export default function Home() {
             </p>
           </div>
           <div className="panel">
-            <TrustChain record={latestRecord} values={chainValues(latestRecord, latest.sha, latest.code, latest.os)} />
+            <TrustChain
+              record={latestRecord}
+              values={chainValues(latestRecord, latest.sha, latest.code, latest.os)}
+              certPath={`/${show!.env}/cert/${latest.sha}/`}
+            />
             <Link href="/verify/#steps" className="more chain-more">
               How each link is checked <ArrowRight size={14} aria-hidden />
             </Link>

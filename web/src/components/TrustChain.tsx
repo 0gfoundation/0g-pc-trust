@@ -1,3 +1,4 @@
+import Link from 'next/link'
 import { ArrowRight, Cpu, FileCode2, HardDrive, Lock, ScrollText } from 'lucide-react'
 import { StatusIcon } from '@/components/ui'
 import { CHAIN, linkOutcome, linkReason, short, STEP_OUTCOME, type RecordReport } from '@/lib/verdict'
@@ -7,8 +8,18 @@ const ICONS = { cert: Lock, intel: Cpu, boot: ScrollText, code: FileCode2, os: H
 /**
  * The five links from a certificate to an approved version, each with the result of the
  * steps behind it. `values` is what to show under each title (a fingerprint, a version).
+ * `certPath` is the certificate page the cards open, at the link's steps; on that page
+ * itself pass '' and the cards only change the hash (OpenOnHash opens the steps).
  */
-export function TrustChain({ record, values }: { record: RecordReport | null; values: Partial<Record<string, string>> }) {
+export function TrustChain({
+  record,
+  values,
+  certPath,
+}: {
+  record: RecordReport | null
+  values: Partial<Record<string, string>>
+  certPath: string
+}) {
   return (
     <ol className="chain">
       {CHAIN.map((l, i) => {
@@ -19,6 +30,11 @@ export function TrustChain({ record, values }: { record: RecordReport | null; va
         return (
           <li key={l.key} className={`link tone-${tone}`}>
             {i > 0 ? <ArrowRight className="arrow" size={16} aria-hidden /> : null}
+            {certPath ? (
+              <Link href={`${certPath}#link-${l.key}`} className="link-hit" aria-label={`${l.title}: how it was checked`} />
+            ) : (
+              <a href={`#link-${l.key}`} className="link-hit" aria-label={`${l.title}: how it was checked`} />
+            )}
             <div className="link-head">
               <I size={20} strokeWidth={1.6} aria-hidden />
               <StatusIcon tone={tone} size={18} />

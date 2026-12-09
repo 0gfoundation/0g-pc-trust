@@ -4,9 +4,9 @@
 // records again now, in the visitor's browser, so a revocation since then shows before
 // the next rebuild does.
 import { useEffect, useState } from 'react'
-import { createPublicClient, http, type Hex } from 'viem'
+import { createPublicClient, type Hex } from 'viem'
 import { registryAbi } from '@/lib/abi'
-import { CHAINS, viemChain } from '@/lib/chains'
+import { CHAINS, readError, rpcTransport, viemChain } from '@/lib/chains'
 import { stateOf, type StateKey } from '@/lib/records'
 
 interface Item {
@@ -33,7 +33,7 @@ export function LiveApproval({ items }: { items: Item[] }) {
     items.forEach((it, i) => {
       const info = CHAINS[it.chainId]
       if (!info) return
-      const client = createPublicClient({ chain: viemChain(info, info.rpc), transport: http(info.rpc) })
+      const client = createPublicClient({ chain: viemChain(info, info.rpc), transport: rpcTransport(info.rpc) })
       Promise.all([
         client.readContract({ address: it.contract as Hex, abi: registryAbi, functionName: 'getRecord', args: [`0x${it.recordId}` as Hex] }),
         client.getBlockNumber(),
@@ -42,7 +42,7 @@ export function LiveApproval({ items }: { items: Item[] }) {
           const st = stateOf(r, head)
           on && setLive((l) => l.map((x, j) => (j === i ? { ...st, head } : x)))
         })
-        .catch((e: unknown) => on && setLive((l) => l.map((x, j) => (j === i ? { error: e instanceof Error ? e.message : String(e) } : x))))
+        .catch((e: unknown) => on && setLive((l) => l.map((x, j) => (j === i ? { error: readError(e).full } : x))))
     })
     return () => {
       on = false
@@ -59,7 +59,7 @@ export function LiveApproval({ items }: { items: Item[] }) {
             <dt>{it.what}, now</dt>
             <dd>
               {!l ? (
-                <span className="muted">reading the chain…</span>
+                <span className="skel" style={{ width: 220 }} role="status" aria-label="reading the chain" />
               ) : 'error' in l ? (
                 <span className="muted" title={l.error}>
                   could not read the chain
