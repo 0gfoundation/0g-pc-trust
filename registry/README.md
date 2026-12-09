@@ -1,0 +1,173 @@
+# registry
+
+What each environment's registry approves, and how a record gets there. The contract,
+its rules and the publishing workflow are in [contracts/README.md](../contracts/README.md);
+this page is the part those leave to people: who proposes a record, where its file comes
+from, and what is checked before it is merged.
+
+In short: **a pull request proposes, merging publishes.** Whoever proposes a record
+opens a pull request adding its file and a line in the environment's manifest, checks
+it as its kind requires (below), and merges. The `registry records` workflow then writes
+the record to the chain. Nothing is published by hand.
+
+## Layout
+
+```
+registry/
+├── provenance.json         which code the gateway's own images must be built from
+└── <environment>/          staging; mainnet once its registry is deployed
+    ├── records.json        the manifest: every record in service now
+    ├── os-image/…          OS_IMAGE files
+    ├── gateway/…           GATEWAY files
+    └── provider/…          PROVIDER_COMPOSE files
+```
+
+Each line of `records.json` is one record:
+
+```json
+{"kind": "OS_IMAGE", "version": "dstack-0.6.5", "file": "os-image/dstack-0.6.5.json"}
+{"kind": "GATEWAY", "version": "release-2026.12.03.1", "file": "gateway/release-2026.12.03.1.json"}
+{"kind": "PROVIDER_COMPOSE", "version": "…", "file": "provider/…/….json", "provider": "0x…"}
+```
+
+- **What decides trust** is the file's content (its digest is computed from it, never
+  written down), the kind, and for a provider the address. Which environment is decided
+  by which registry the record is in.
+- **`file`** is a path relative to `registry/<environment>/`. Any path inside that
+  directory works, its parts made of letters, digits, `.`, `_` and `-` (a domain name
+  is fine); the subdirectories above are a convention. A symlink is refused, and a file
+  a merged record points to can never change: a new compose is a new file.
+- **`version`** is a label for people. It is emitted on chain in the record's `Info`
+  and never read by verifiers. The gateway uses its release tag, the OS image its dstack
+  version, a provider whatever it calls the deployment.
+
+Settle a directory scheme before the first record of a kind. A published record's
+`contentURI` names its file's path at the commit that published it, so moving the file
+later leaves the chain pointing at the old path (still readable at that commit), and
+the workflow's tests do not exercise a move.
+
+## Who merges
+
+The repository's `main` takes changes only through pull requests and requires
+`registry-check` to pass, but no approving review: whoever opens a pull request may
+merge it. What checks a single person's merge is that it is public (the pull request is
+the record's `reviewURI`, on chain) and that the guardian, held by someone else, can
+revoke what it published.
+
+## The pull request description
+
+It is published as the record's `reviewURI`, so it is the review report and must be
+final when merged. For every kind it states:
+
+- the record: kind, version, the digest and id `registry-check` lists;
+- what was checked, and against what (the checks for its kind, below);
+- for a compose, **what it leaves to whoever runs it**: every environment variable that
+  can be set and what it changes, anything replaceable at runtime, and whether the
+  upstreams can change. A record vouches for exactly this list: a freedom left out of it
+  is approved without anyone having said so.
+- what it replaces, if anything, and when that will be retired.
+
+[#12](https://github.com/0gfoundation/0g-pc-trust/pull/12) (an OS image) and
+[#14](https://github.com/0gfoundation/0g-pc-trust/pull/14) (a gateway) are worked
+examples.
+
+## OS image (`OS_IMAGE`)
+
+The guest OS the CVMs boot. Proposed by us, when a dstack OS version is adopted.
+
+**The file**, `os-image/<dstack version>.json`: `mrtd`, `rtmr1` and `rtmr2` (96 lowercase
+hex digits each), with where the image comes from (`source`, `os_image_hash`) and how
+it was measured (`page_add`).
+
+**Checked before merging:**
+
+1. **The image is dstack's.** The release tarball's hash is `os_image_hash`.
+2. **The measurements are computed, not copied.** MRTD, RTMR1 and RTMR2 come from the
+   published image with `dstack-mr`, by the procedure in 0g-pc-e2ee
+   `client/evidence/osimages.json` ("HOW TO DERIVE ONE"). The page-adding mode matters:
+   dstack 0.6 on QEMU 9.0 or later adds pages in a single pass, and the other mode gives
+   a different MRTD.
+3. **A deployment agrees.** They equal the values in a real TDX quote of a CVM running
+   this image (an archived gateway quote in 0g-pc-records `evidence`).
+
+Approving an OS image is what makes a compose hash mean anything: the compose hash is
+recovered from the quote, and only an approved OS enforces it.
+
+## Gateway (`GATEWAY`)
+
+The gateway CVM's compose. Proposed by us, with each gateway release that is deployed.
+
+**The file**, `gateway/<release tag>.json`: the CVM's `app-compose.json`, byte for byte.
+It is filed with each certificate in the evidence archive (0g-pc-records `evidence`), and
+its SHA-256 is the compose hash in the gateway's quote.
+
+**Checked before merging:**
+
+1. **The file is what runs.** Its SHA-256 equals the compose hash in a quote of the
+   deployed gateway (an archived certificate's, or `pcverify` against the live domain).
+2. **It is a release.** Its `docker_compose_file` is byte-equal to the
+   `docker-compose.release.yml` of a 0g-pc-e2ee release; `pcverify` names which.
+3. **Its images are ours or reviewed.** `registry-check` checks each image against
+   `provenance.json` automatically: ours must have SLSA build provenance from
+   0g-pc-e2ee's release workflows on `main`; third parties' must be pinned by digest and
+   are listed for a person to look at.
+4. **`allowed_envs` is accounted for.** Every variable in it appears in the description
+   with what it changes.
+
+## Provider (`PROVIDER_COMPOSE`)
+
+A provider (broker) CVM's compose, admitting one provider to be sealed to. Proposed by
+the provider admin: an administrator of this repository who looks after providers.
+
+**One record is one compose, run by one provider address, in one environment.**
+
+- **The compose** is the provider CVM's `app-compose.json`, byte for byte: any edit to it,
+  even a renamed app, is a new record.
+- **The provider address** is the provider's account in the InferenceServing contract
+  the environment's gateway grounds providers on. Today staging's and mainnet's gateways
+  both use **0G mainnet's** (`ZG_GATEWAY_NETWORK=mainnet`), so it is a mainnet address in
+  both registries. The gateway binds that address to the quote through the contract's
+  `teeSignerAddress` (`-onchain-enforce`).
+- **The environment**: admission to staging and to mainnet are separate records.
+
+A compose run by several addresses is listed once per address; the lines can share one
+file. Group files under `provider/` however suits (by operator, by domain); see Layout.
+
+**Checked before merging:**
+
+1. **The file is what runs.** `pcverify -provider 0x…` (0g-pc-e2ee) against the live
+   provider: its quote verifies, its on-chain signer matches, and the compose hash it
+   reports equals the digest `registry-check` lists.
+2. **The address is the operator's**, registered in the InferenceServing contract above.
+3. **The images are pinned** by digest. `registry-check` checks build provenance only for
+   gateway records today, so a provider's images are reviewed by hand.
+4. **The description is complete**, and also names the operator, the models served, and
+   where the CVM runs. A provider's freedoms are usually wider than the gateway's:
+   brokers can swap their image at runtime (recorded in RTMR3) and choose their
+   upstreams.
+
+**Where it is read.** The gateway already judges every provider it seals to against a
+recorded deployment, from a file built into it (0g-pc-e2ee
+`client/evidence/compose/brokercompose.json`), and only observes the result unless
+`-provider-enforce` is on. Reading these records instead is planned the same way:
+observed first (counted, logged, alerted on; routing unchanged), enforced only once
+every provider routed to has a record.
+
+## Changing and ending a record
+
+| To | Do |
+| --- | --- |
+| approve a new version | a pull request adding its file and line, checked as its kind requires |
+| retire the version it replaces | a later pull request deleting the old line, labelled `registry-retire`, once nothing runs the old one. Adding and retiring the same kind (and provider) in one pull request is refused |
+| stop admitting a provider, for operational reasons | delete its lines, labelled `registry-retire` |
+| stop trusting a record, for security reasons | the guardian revokes it directly; then a pull request deletes its line |
+
+Retiring keeps a record trusted for certificates issued before; revoking ends trust in
+it altogether. See [Lifecycle](../contracts/README.md#lifecycle).
+
+## mainnet
+
+mainnet has no registry deployment yet and is not operated from this repository
+(contracts/README.md, Operating a registry). Until it is, records go to staging only, and
+mainnet's certificates are judged by the stand-in rule: the gateway compose must be a
+published release, the OS image on pcverify's list.
