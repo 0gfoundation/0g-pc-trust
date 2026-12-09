@@ -6,20 +6,24 @@ how a merged record reaches the chain in
 [Publishing records](../contracts/README.md#publishing-records). This page is the part
 those leave open: who asks, what they hand in, and who decides.
 
-In short: **the provider side proposes, the PC side decides, merging publishes.** A
-provider's admin opens a pull request here with the provider's `app-compose.json`; a
-PC reviewer checks it against the live provider and merges; the `registry records`
-workflow writes the record to the chain. Nothing is published by hand.
+In short: **a pull request proposes, merging publishes.** The provider admin opens a
+pull request here with the provider's `app-compose.json`, checks it against the live
+provider (below) and merges; the `registry records` workflow writes the record to the
+chain. Nothing is published by hand.
 
 ## Roles
 
-| Who | Does | Does not |
-| --- | --- | --- |
-| **Provider admin**: the person who runs the operator's deployment | opens the pull request (a fork is fine: no write access needed), supplies the compose and fills in the description | approve or merge it |
-| **PC reviewer** | checks the pull request against the live provider (below), asks for changes, approves and merges | write the description for the provider: what the compose leaves open is the provider's statement, checked by the reviewer |
-| **Guardian** | revokes a record outside this flow when it must no longer be trusted | publish anything |
+| Who | Does |
+| --- | --- |
+| **Provider admin**: an administrator of this repository who looks after the providers | opens the pull request, supplies the compose, writes the description, runs the checks below and merges |
+| **Other administrators** | may review; are not required to |
+| **Guardian** | revokes a record outside this flow when it must no longer be trusted; never publishes |
 
-The person who merges must not be the one who opened the pull request.
+The repository's `main` takes changes only through pull requests and requires
+`registry-check` to pass, but no approving review: whoever opens a pull request may
+merge it. What keeps a single person's merge in check is that it is public (the pull
+request is the record's `reviewURI`, on chain) and that the guardian, held by someone
+else, can revoke what it published.
 
 ## What one record means
 
@@ -77,7 +81,7 @@ review report and must be final when merged. Use this outline:
 <the record this one supersedes, if any, and when it will be retired>
 ```
 
-## What the reviewer checks
+## What is checked before merging
 
 1. **The file is what runs.** `pcverify -provider 0x… ` (0g-pc-e2ee) against the live
    provider: its quote verifies, its on-chain signer matches, and the compose hash it
@@ -117,8 +121,6 @@ unchanged), enforced only once every provider routed to has a record.
 
 ## Not decided yet
 
-- **Who the PC reviewers are.** Until a `CODEOWNERS` rule names them, any maintainer
-  of this repository can approve.
 - **mainnet.** mainnet has no registry deployment yet, and is not operated from this
   repository (contracts/README.md, Operating a registry). Until it is, provider records
   can be published on staging only.
