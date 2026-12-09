@@ -73,7 +73,7 @@ The full model, including what remains trusted and the known gaps, is in
 | Path | What it holds |
 | --- | --- |
 | [`contracts/`](contracts/) | The registry contract, deployment scripts and per-environment addresses |
-| [`registry/`](registry/) | What each registry approves, one manifest per environment, and [how a provider is admitted](registry/PROVIDERS.md) |
+| [`registry/`](registry/) | What each registry approves, one manifest per environment, and how a record is proposed and checked |
 | [`sdk/python/`](sdk/python/), [`sdk/node/`](sdk/node/) | Local verification SDKs |
 | [`web/`](web/) | The verification website |
 | [`monitor/`](monitor/) | Certificate Transparency monitor and active endpoint prober |
