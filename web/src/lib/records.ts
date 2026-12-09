@@ -1,0 +1,103 @@
+// How a record's digest and id are worked out (contracts/README.md, "Records"),
+// the same as contracts/ops/sync.sh does. Pure: runs at build time (Node) and in
+// the browser alike.
+import {
+  encodeAbiParameters,
+  hexToBytes,
+  hexToString,
+  keccak256,
+  sha256,
+  stringToHex,
+  type Hex,
+} from 'viem'
+
+export const KINDS = ['GATEWAY', 'OS_IMAGE', 'PROVIDER_COMPOSE'] as const
+export type KindName = (typeof KINDS)[number]
+
+export function kindName(kind: number): string {
+  return KINDS[kind] ?? `kind ${kind}`
+}
+
+export function kindOf(name: string): number {
+  const k = (KINDS as readonly string[]).indexOf(name)
+  if (k < 0) throw new Error(`unknown kind ${name}`)
+  return k
+}
+
+/** The only platform today: "dstack", right-padded to 32 bytes. */
+export const DSTACK: Hex = stringToHex('dstack', { size: 32 })
+
+export function platformName(platform: Hex): string {
+  return hexToString(platform, { size: 32 }).replace(/\0+$/, '')
+}
+
+/**
+ * A record's digest, from the bytes of its file. GATEWAY and PROVIDER_COMPOSE:
+ * SHA-256 of the file (an app-compose.json). OS_IMAGE: SHA-256 of
+ * MRTD ‖ RTMR1 ‖ RTMR2, from the file's mrtd, rtmr1 and rtmr2 (48 bytes each).
+ */
+export function digestOf(kind: number, bytes: Uint8Array): Hex {
+  if (kind === 0 || kind === 2) return sha256(bytes)
+  if (kind === 1) {
+    const j = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>
+    const parts = [j.mrtd, j.rtmr1, j.rtmr2]
+    for (const p of parts) {
+      if (typeof p !== 'string' || !/^[0-9a-f]{96}$/.test(p)) {
+        throw new Error('mrtd, rtmr1 and rtmr2 must each be 96 lowercase hex digits')
+      }
+    }
+    return sha256(hexToBytes(`0x${parts.join('')}`))
+  }
+  throw new Error(`no digest rule for kind ${kind}`)
+}
+
+/** A record's scope: empty, or the provider's address for a PROVIDER_COMPOSE. */
+export function scopeOf(provider?: string): Hex {
+  if (!provider) return '0x'
+  return encodeAbiParameters([{ type: 'address' }], [provider as Hex])
+}
+
+/** keccak256(abi.encode(kind, platform, digest, keccak256(scope))), as recordId(). */
+export function recordId(kind: number, platform: Hex, digest: Hex, scope: Hex): Hex {
+  return keccak256(
+    encodeAbiParameters(
+      [{ type: 'uint8' }, { type: 'bytes32' }, { type: 'bytes32' }, { type: 'bytes32' }],
+      [kind, platform, digest, keccak256(scope)],
+    ),
+  )
+}
+
+/**
+ * The raw URL of a contentURI that names a file at a commit
+ * (https://github.com/O/R/blob/<40-hex commit>/path), which is immutable; null for
+ * anything else, whose bytes could change after the record was published.
+ */
+export function rawContentURL(contentURI: string): string | null {
+  const m = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/blob\/([0-9a-f]{40})\/(.+)$/.exec(contentURI)
+  if (!m) return null
+  return `https://raw.githubusercontent.com/${m[1]}/${m[2]}/${m[3]}/${m[4]}`
+}
+
+/** A record's lifecycle blocks, as getRecord() returns them (0: not set). */
+export interface Lifecycle {
+  eff: bigint
+  ret: bigint
+  rev: bigint
+  compromisedFrom: bigint
+}
+
+export type StateKey = 'compromised' | 'revoked' | 'retired' | 'timelock' | 'in-force'
+
+/**
+ * Where a record stands at block `head`. The worst wins: compromised (revoked,
+ * and distrusted back to a block), revoked (distrusted from then on), retired (a
+ * routine end: what it approved stays good up to then), in its timelock (not in
+ * force until eff), else in force.
+ */
+export function stateOf(r: Lifecycle, head: bigint): { key: StateKey; block: bigint } {
+  if (r.compromisedFrom !== 0n) return { key: 'compromised', block: r.compromisedFrom }
+  if (r.rev !== 0n) return { key: 'revoked', block: r.rev }
+  if (r.ret !== 0n) return { key: 'retired', block: r.ret }
+  if (r.eff > head) return { key: 'timelock', block: r.eff }
+  return { key: 'in-force', block: r.eff }
+}
