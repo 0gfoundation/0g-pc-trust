@@ -1,7 +1,7 @@
 'use client'
 
 import { CircleAlert, CircleCheck, CircleDashed, CircleX, Landmark, Radio } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Hex } from 'viem'
 import { loadSnapshot, type Activity, type ChainRecord, type Snapshot } from '@/lib/chain'
 import { readError, type ChainInfo } from '@/lib/chains'
@@ -31,6 +31,8 @@ export function RegistryView({ env, chain }: { env: Environment; chain: ChainInf
   const [snap, setSnap] = useState<Snapshot | null>(null)
   const [error, setError] = useState<{ short: string; full: string } | null>(null)
   const [checks, setChecks] = useState<Record<Hex, ContentCheck | 'checking'>>({})
+  // Ids whose original this read has asked for, so none is fetched twice.
+  const requested = useRef(new Set<Hex>())
   // Bumped by "Read again": re-reading the same RPC changes no other state.
   const [round, setRound] = useState(0)
 
@@ -49,21 +51,29 @@ export function RegistryView({ env, chain }: { env: Environment; chain: ChainInf
     setSnap(null)
     setError(null)
     setChecks({})
+    requested.current = new Set()
     loadSnapshot(chain, rpc, deployment.address, deployment.fromBlock, deployment.toBlock)
       .then((s) => {
         if (!live) return
         setSnap(s)
-        for (const r of s.records) {
-          if (!r.info) continue
-          setChecks((c) => ({ ...c, [r.id]: 'checking' }))
-          checkContent(r.kind, r.info.contentURI, r.digest).then((res) => live && setChecks((c) => ({ ...c, [r.id]: res })))
-        }
+        // Only the records in front are hashed now; folded ones when they are shown.
+        hash(foldRecords(s.records, s.head).shown, () => live)
       })
       .catch((e: unknown) => live && setError(readError(e)))
     return () => {
       live = false
     }
   }, [chain, rpc, deployment, round])
+
+  // Fetches and hashes each record's original once, unless the read it belongs to is over.
+  function hash(records: ChainRecord[], current: () => boolean) {
+    for (const r of records) {
+      if (!r.info || requested.current.has(r.id)) continue
+      requested.current.add(r.id)
+      setChecks((c) => ({ ...c, [r.id]: 'checking' }))
+      checkContent(r.kind, r.info.contentURI, r.digest).then((res) => current() && setChecks((c) => ({ ...c, [r.id]: res })))
+    }
+  }
 
   const tx = (h: Hex) => (chain.explorer ? <a href={`${chain.explorer}/tx/${h}`}>{short(h)}</a> : <code>{short(h)}</code>)
   const addr = (a: Hex) =>
@@ -142,7 +152,7 @@ export function RegistryView({ env, chain }: { env: Environment; chain: ChainInf
               </button>
             </div>
           ) : null}
-          {snap ? <Registry env={env} snap={snap} checks={checks} tx={tx} /> : !error ? <RegistrySkeleton /> : null}
+          {snap ? <Registry env={env} snap={snap} checks={checks} tx={tx} onShowFolded={(rs) => hash(rs, () => true)} /> : !error ? <RegistrySkeleton /> : null}
         </>
       )}
 
@@ -189,11 +199,13 @@ function Registry({
   snap,
   checks,
   tx,
+  onShowFolded,
 }: {
   env: Environment
   snap: Snapshot
   checks: Record<Hex, ContentCheck | 'checking'>
   tx: (h: Hex) => React.ReactNode
+  onShowFolded: (records: ChainRecord[]) => void
 }) {
   const manifest = useMemo(() => new Map((env.manifest ?? []).map((m) => [m.id, m])), [env.manifest])
   const onChain = new Set(snap.records.map((r) => r.id))
@@ -242,7 +254,15 @@ function Registry({
         {records.length > 0 && shown.length === 0 && !showFolded ? <div className="panel muted">No record is in force.</div> : null}
       </div>
       {folded.length > 0 ? (
-        <button type="button" className="show-more" onClick={() => setShowFolded((v) => !v)} aria-expanded={showFolded}>
+        <button
+          type="button"
+          className="show-more"
+          onClick={() => {
+            if (!showFolded) onShowFolded(folded)
+            setShowFolded((v) => !v)
+          }}
+          aria-expanded={showFolded}
+        >
           {showFolded ? `Hide ${folded.length} retired or revoked` : `Show ${folded.length} retired or revoked`}
         </button>
       ) : null}
