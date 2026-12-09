@@ -9,6 +9,7 @@ import { Terminal } from '@/components/Terminal'
 import { chainValues, TrustChain } from '@/components/TrustChain'
 import { Badge, Kicker, ReportInputs, StatusIcon } from '@/components/ui'
 import { chainInfo } from '@/lib/chains'
+import { NEW_TAB } from '@/lib/links'
 import { buildInputs, EVIDENCE_REPO, envReport, PCVERIFY_REPO } from '@/lib/reports'
 import { environments } from '@/lib/site'
 import { isInternal } from '@/lib/visibility'
@@ -156,10 +157,10 @@ function Facts({ env, r, code, os, sha, domain }: { env: string; r: RecordReport
         </div>
       ) : null}
       <div className="records-links">
-        <a href={`https://crt.sh/?q=${sha}`}>
+        <a {...NEW_TAB} href={`https://crt.sh/?q=${sha}`}>
           Certificate Transparency <ArrowUpRight size={13} aria-hidden />
         </a>
-        <a href={`${EVIDENCE_REPO}/tree/evidence/evidence/dstack/${domain}/${sha}`}>
+        <a {...NEW_TAB} href={`${EVIDENCE_REPO}/tree/evidence/evidence/dstack/${domain}/${sha}`}>
           Archived evidence <ArrowUpRight size={13} aria-hidden />
         </a>
         <Link href="/versions/">Approved versions</Link>

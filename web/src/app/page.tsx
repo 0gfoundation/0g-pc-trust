@@ -33,7 +33,7 @@ export default function Home() {
           <Link href="/check/" className="button">
             Check a connection <ArrowRight size={16} aria-hidden />
           </Link>
-          <a href={`${PC}/trusted-privacy`} {...NEW_TAB} className="button ghost">
+          <a {...NEW_TAB} href={`${PC}/trusted-privacy`} className="button ghost">
             Why this is private <ShieldCheck size={16} aria-hidden />
           </a>
         </div>
@@ -76,7 +76,7 @@ export default function Home() {
       </section>
 
       <section className="links-grid">
-        <a href={`${PC}/trusted-privacy`} {...NEW_TAB}>
+        <a {...NEW_TAB} href={`${PC}/trusted-privacy`}>
           <strong>Why this is private</strong>
           <span>What the gateway TEE protects, and what it does not prove.</span>
           <ArrowUpRight size={16} aria-hidden />

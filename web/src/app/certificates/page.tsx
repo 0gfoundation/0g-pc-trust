@@ -6,6 +6,7 @@ import { EnvHeader } from '@/components/EnvTabs'
 import { EnvBlock, ReportInputs } from '@/components/ui'
 import { buildInputs, envReport } from '@/lib/reports'
 import { environments } from '@/lib/site'
+import { NEW_TAB } from '@/lib/links'
 
 /** The newest certificates listed up front; the rest behind a fold (newest first). */
 const CERT_LIST_LIMIT = 20
@@ -55,7 +56,7 @@ function EnvCertificates({ env }: { env: string }) {
           <section>
             <div className="section-head">
               <h2>Every archived certificate</h2>
-              <a href={`https://crt.sh/?q=${r.domain}`} className="more">
+              <a {...NEW_TAB} href={`https://crt.sh/?q=${r.domain}`} className="more">
                 All certificates in CT <ArrowUpRight size={14} aria-hidden />
               </a>
             </div>

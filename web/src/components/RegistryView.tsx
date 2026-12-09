@@ -8,6 +8,7 @@ import { readError, type ChainInfo } from '@/lib/chains'
 import { checkContent, composeImages, osFields, type ContentCheck } from '@/lib/content'
 import { ACTIVITY_LIMIT, foldRecords, kindName, platformName, stateOf, type StateKey } from '@/lib/records'
 import type { Environment, ManifestRecord } from '@/lib/site'
+import { NEW_TAB } from '@/lib/links'
 
 const short = (h: string) => `${h.slice(0, 10)}…`
 const ZERO = '0x0000000000000000000000000000000000000000'
@@ -75,9 +76,9 @@ export function RegistryView({ env, chain }: { env: Environment; chain: ChainInf
     }
   }
 
-  const tx = (h: Hex) => (chain.explorer ? <a href={`${chain.explorer}/tx/${h}`}>{short(h)}</a> : <code>{short(h)}</code>)
+  const tx = (h: Hex) => (chain.explorer ? <a {...NEW_TAB} href={`${chain.explorer}/tx/${h}`}>{short(h)}</a> : <code>{short(h)}</code>)
   const addr = (a: Hex) =>
-    a === ZERO ? <span className="muted">none</span> : chain.explorer ? <a href={`${chain.explorer}/address/${a}`} className="mono">{a}</a> : <code>{a}</code>
+    a === ZERO ? <span className="muted">none</span> : chain.explorer ? <a {...NEW_TAB} href={`${chain.explorer}/address/${a}`} className="mono">{a}</a> : <code>{a}</code>
 
   return (
     <>
@@ -98,7 +99,7 @@ export function RegistryView({ env, chain }: { env: Environment; chain: ChainInf
         <>
           <div className="live-note">
             <Radio size={14} aria-hidden /> Read from {chain.name} by your browser just now. Each original is fetched and rehashed
-            here; <a href={env.manifestUrl}>records.json</a> is what the repository lists.
+            here; <a {...NEW_TAB} href={env.manifestUrl}>records.json</a> is what the repository lists.
           </div>
           <div className="tiles four">
             <Tile k="Contract">{addr(deployment.address)}</Tile>
@@ -336,7 +337,7 @@ function RecordCard({
         {r.info?.reviewURI ? (
           <li>
             <Mark tone="ok">
-              Reviewed in <a href={r.info.reviewURI}>{reviewLabel(r.info.reviewURI)}</a>
+              Reviewed in <a {...NEW_TAB} href={r.info.reviewURI}>{reviewLabel(r.info.reviewURI)}</a>
             </Mark>
           </li>
         ) : null}
@@ -362,7 +363,7 @@ function RecordCard({
             <>
               <dt>original</dt>
               <dd>
-                <a href={r.info.contentURI}>{r.info.contentURI}</a>
+                <a {...NEW_TAB} href={r.info.contentURI}>{r.info.contentURI}</a>
               </dd>
             </>
           ) : null}
@@ -376,7 +377,7 @@ function RecordCard({
             <>
               <dt>listed as</dt>
               <dd>
-                <a href={listed.url}>{listed.file}</a>
+                <a {...NEW_TAB} href={listed.url}>{listed.file}</a>
               </dd>
             </>
           ) : null}
@@ -482,7 +483,7 @@ function Unpublished({ rows }: { rows: ManifestRecord[] }) {
                 <td>{m.version}</td>
                 <td className="mono">{short(m.digest)}</td>
                 <td>
-                  <a href={m.url}>{m.file}</a>
+                  <a {...NEW_TAB} href={m.url}>{m.file}</a>
                 </td>
               </tr>
             ))}
