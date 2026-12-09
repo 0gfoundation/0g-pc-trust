@@ -4,8 +4,9 @@ import { GeistPixelCircle } from 'geist/font/pixel/circle'
 import { GeistSans } from 'geist/font/sans'
 import { ArrowUpRight } from 'lucide-react'
 import Link from 'next/link'
+import { Suspense } from 'react'
 import { EnvSwitch, EnvSync, InternalFlag } from '@/components/Internal'
-import { EnvBlock } from '@/components/ui'
+import { InternalBanner } from '@/components/InternalBanner'
 import { PC } from '@/lib/links'
 import { environments, REPO } from '@/lib/site'
 import { envBootScript, envCSS, isInternal } from '@/lib/visibility'
@@ -28,12 +29,14 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       suppressHydrationWarning
     >
       <head>
-        <script dangerouslySetInnerHTML={{ __html: envBootScript(names, fallback, process.env.PAGES_BASE_PATH || '') }} />
+        <script dangerouslySetInnerHTML={{ __html: envBootScript(names, fallback) }} />
         <style dangerouslySetInnerHTML={{ __html: envCSS(names) }} />
       </head>
       <body>
         <InternalFlag />
-        <EnvSync envs={names} fallback={fallback} />
+        <Suspense fallback={null}>
+          <EnvSync envs={names} fallback={fallback} />
+        </Suspense>
         <header className="site">
           <div className="wrap">
             <Link href="/" className="brand">
@@ -43,14 +46,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               PC Trust
             </Link>
             <nav>
-              {names.map((n) => (
-                <EnvBlock key={n} env={n}>
-                  <Link href={`/${n}/`}>
-                    {n[0]!.toUpperCase() + n.slice(1)}
-                    {isInternal(n) ? <span className="tag internal-tag">internal</span> : null}
-                  </Link>
-                </EnvBlock>
-              ))}
+              <Link href="/certificates/">Certificates</Link>
+              <Link href="/versions/">Approved versions</Link>
               <Link href="/check/">Check a connection</Link>
               <Link href="/verify/">Verify</Link>
             </nav>
@@ -60,7 +57,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             </a>
           </div>
         </header>
-        <main className="wrap">{children}</main>
+        <main className="wrap">
+          {names.filter(isInternal).map((n) => (
+            <InternalBanner key={n} env={n} selected />
+          ))}
+          {children}
+        </main>
         <footer className="site">
           <div className="wrap">
             <div className="brand">

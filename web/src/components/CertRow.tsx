@@ -24,7 +24,7 @@ export function MiniChain({ links }: { links: CertSummary['links'] }) {
 /** A certificate in a list: its result, what it ran, where, and the chain at a glance. */
 export function CertRow({ c, note }: { c: CertSummary; note?: React.ReactNode }) {
   return (
-    <Link href={`/${c.env}/cert/${c.sha}/`} className={`cert-row tone-${c.tone}`}>
+    <Link href={`/cert/${c.sha}/`} className={`cert-row tone-${c.tone}`}>
       <StatusIcon tone={c.tone} size={22} />
       <div className="cert-main">
         <div className="cert-title">

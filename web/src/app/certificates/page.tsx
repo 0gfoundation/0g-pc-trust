@@ -3,26 +3,29 @@ import { ArrowUpRight } from 'lucide-react'
 import { CertRow } from '@/components/CertRow'
 import { CertTimeline } from '@/components/CertTimeline'
 import { EnvHeader } from '@/components/EnvTabs'
-import { ReportInputs } from '@/components/ui'
+import { EnvBlock, ReportInputs } from '@/components/ui'
 import { buildInputs, envReport } from '@/lib/reports'
 import { environments } from '@/lib/site'
 
 /** The newest certificates listed up front; the rest behind a fold (newest first). */
 const CERT_LIST_LIMIT = 20
 
-export const dynamicParams = false
+export const metadata: Metadata = { title: 'Certificates · PC Trust' }
 
-export function generateStaticParams() {
-  return environments().map((e) => ({ env: e.name }))
+// One block per environment; the selected one shows (mainnet unless switched).
+export default function CertificatesPage() {
+  return (
+    <>
+      {environments().map((e) => (
+        <EnvBlock key={e.name} env={e.name}>
+          <EnvCertificates env={e.name} />
+        </EnvBlock>
+      ))}
+    </>
+  )
 }
 
-export async function generateMetadata({ params }: { params: Promise<{ env: string }> }): Promise<Metadata> {
-  const { env } = await params
-  return { title: `${env} certificates · PC Trust` }
-}
-
-export default async function EnvPage({ params }: { params: Promise<{ env: string }> }) {
-  const { env } = await params
+function EnvCertificates({ env }: { env: string }) {
   const r = envReport(env)
   const build = buildInputs()
   const count = (s: string) => r.certs.filter((c) => c.status === s).length

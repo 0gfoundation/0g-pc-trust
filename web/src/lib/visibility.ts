@@ -8,29 +8,42 @@ export const isInternal = (env: string) => INTERNAL_ENVS.has(env)
 /** localStorage key for "show internal environments on this browser". */
 export const INTERNAL_KEY = 'pctrust.internal'
 
-/** localStorage key for the environment an internal browser switched to. */
+/** Storage key for the environment this browser (or tab) selected. */
 export const ENV_KEY = 'pctrust.env'
 
 /**
- * The script that runs in <head> before the page paints: it marks <html> with
- * data-internal (the switch is shown) and data-env (the environment pages without one in
- * their URL show), so a browser switched to staging never flashes mainnet first. The
- * environment in a URL (/staging/…) always wins. EnvSync keeps both up to date on
- * client-side navigation, which does not rerun this.
+ * Which environment a page shows, in order: the one its URL names (?env=staging, or the
+ * certificate page's own environment, see EnvPin), else the one this browser selected,
+ * else `fallback` (mainnet). A selection lasts in localStorage on an internal browser
+ * and in sessionStorage (this tab only) on any other, so a public visitor who followed a
+ * staging link is not left on staging next time. URLs carry no environment otherwise.
+ *
+ * This runs in <head> before the page paints, so a browser on staging never flashes
+ * mainnet; EnvSync applies the same rule on client-side navigation.
  */
-export function envBootScript(envs: string[], fallback: string, basePath: string): string {
-  return `(function(){try{var d=document.documentElement,E=${JSON.stringify(envs)},F=${JSON.stringify(fallback)},B=${JSON.stringify(basePath)},s=null;try{s=window.localStorage}catch(_){}var on=!!s&&s.getItem(${JSON.stringify(INTERNAL_KEY)})==='1';var q=new URLSearchParams(location.search).get('internal');if(q!==null)on=q!=='0';if(on)d.setAttribute('data-internal','');var p=location.pathname;if(B&&p.indexOf(B)===0)p=p.slice(B.length);var m=/^\\/([^/]+)\\//.exec(p);var e=m&&E.indexOf(m[1])>=0?m[1]:(on&&s&&s.getItem(${JSON.stringify(ENV_KEY)}))||F;if(E.indexOf(e)<0)e=F;d.setAttribute('data-env',e)}catch(_){}})()`
+export function envBootScript(envs: string[], fallback: string): string {
+  return `(function(){try{var d=document.documentElement,E=${JSON.stringify(envs)},F=${JSON.stringify(fallback)},L=null,S=null;try{L=window.localStorage;S=window.sessionStorage}catch(_){}var on=!!L&&L.getItem(${JSON.stringify(INTERNAL_KEY)})==='1';var u=new URLSearchParams(location.search);var q=u.get('internal');if(q!==null)on=q!=='0';if(on)d.setAttribute('data-internal','');var st=on?L:S;var v=u.get('env');if(E.indexOf(v)>=0){if(st)st.setItem(${JSON.stringify(ENV_KEY)},v)}else{v=st&&st.getItem(${JSON.stringify(ENV_KEY)})}d.setAttribute('data-env',E.indexOf(v)>=0?v:F)}catch(_){}})()`
 }
 
-/** The CSS that shows each environment's blocks only while it is the one selected. */
+/**
+ * The CSS that shows each environment's blocks only while it is selected, marks the
+ * switch's current option, and shows the switch to anyone looking at an internal
+ * environment (so a visitor who arrived on staging can go back).
+ */
 export function envCSS(envs: string[]): string {
   return envs
-    .map((n) => `html[data-env="${n}"] [data-env-block="${n}"]{display:contents}html[data-env="${n}"] .env-switch [data-opt="${n}"]{background:var(--surface);color:var(--text)}`)
+    .map(
+      (n) =>
+        `html[data-env="${n}"] [data-env-block="${n}"]{display:contents}html[data-env="${n}"] .env-switch [data-opt="${n}"]{background:var(--surface);color:var(--text)}` +
+        (isInternal(n) ? `html[data-env="${n}"] .env-switch{display:inline-flex}` : ''),
+    )
     .join('')
 }
 
-/** The environment a path names (/staging/versions/ → staging), or null. */
-export function routeEnv(pathname: string, envs: readonly string[]): string | null {
-  const m = /^\/([^/]+)(\/|$)/.exec(pathname)
-  return m && envs.includes(m[1]!) ? m[1]! : null
+/**
+ * The inline script a page that belongs to one environment puts first in its body: it
+ * selects that environment, and remembers it as envBootScript does a URL's ?env=.
+ */
+export function envPinScript(env: string): string {
+  return `(function(){var d=document.documentElement,e=${JSON.stringify(env)};d.setAttribute('data-env',e);try{(d.hasAttribute('data-internal')?window.localStorage:window.sessionStorage).setItem(${JSON.stringify(ENV_KEY)},e)}catch(_){}})()`
 }

@@ -1,14 +1,12 @@
 import type { Metadata } from 'next'
 import { Archive, Check, FileCheck2, Landmark, Minus, Terminal as TerminalIcon } from 'lucide-react'
 import Link from 'next/link'
-import { InternalBanner } from '@/components/InternalBanner'
 import { Terminal } from '@/components/Terminal'
 import { EnvBlock } from '@/components/ui'
 import { chainInfo } from '@/lib/chains'
 import { PC } from '@/lib/links'
 import { domainOf, EVIDENCE_REPO, PCVERIFY_REPO } from '@/lib/reports'
 import { environments, REPO } from '@/lib/site'
-import { isInternal } from '@/lib/visibility'
 import { CHAIN, STEPS } from '@/lib/verdict'
 
 export const metadata: Metadata = { title: 'Verify it yourself · PC Trust' }
@@ -18,9 +16,6 @@ export default function VerifyPage() {
   const envs = environments()
   return (
     <>
-      {envs.filter((e) => isInternal(e.name)).map((e) => (
-        <InternalBanner key={e.name} env={e.name} selected />
-      ))}
       <header className="page-head">
         <span className="kicker">Verify it yourself</span>
         <h1>Don&apos;t trust this site. Rerun it.</h1>
@@ -42,7 +37,7 @@ export default function VerifyPage() {
             const c = chainInfo(e.chainId)
             return (
               <EnvBlock key={e.name} env={e.name}>
-                <Input icon={<Landmark size={20} strokeWidth={1.6} />} title="Registry contract" href={`/${e.name}/versions/`} link="Browse approved versions" internal>
+                <Input icon={<Landmark size={20} strokeWidth={1.6} />} title="Registry contract" href="/versions/" link="Browse approved versions" internal>
                   The approved code versions and OS images, with timelocks and revocations.{' '}
                   {d ? (
                     <>

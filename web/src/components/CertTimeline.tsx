@@ -64,7 +64,7 @@ export function CertTimeline({ env, certs, now, mark }: { env: string; certs: Ce
               {bars.map(({ c, from, to, open }) => (
                 <Link
                   key={c.sha}
-                  href={`/${env}/cert/${c.sha}/`}
+                  href={`/cert/${c.sha}/`}
                   className={`tl-bar tone-${c.tone}${open ? ' open' : ''}`}
                   style={{ left: pct(from), width: `calc(${pct(to)} - ${pct(from)})` }}
                   title={`${c.label}: ${c.sha}`}
