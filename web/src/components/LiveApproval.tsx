@@ -19,11 +19,11 @@ interface Item {
 type Live = { key: StateKey; block: bigint; head: bigint } | { error: string } | null
 
 const SAY: Record<StateKey, { text: string; tone: string }> = {
-  'in-force': { text: '现在仍然有效', tone: 'ok' },
-  timelock: { text: '仍在等待期', tone: 'warn' },
-  retired: { text: '已退役（例行升级）：不影响签发时的批准', tone: '' },
-  revoked: { text: '已被撤销：依据它的证书不再可信', tone: 'bad' },
-  compromised: { text: '已被标记为失陷：依据它的证书不再可信', tone: 'bad' },
+  'in-force': { text: 'still in force', tone: 'ok' },
+  timelock: { text: 'still in its timelock', tone: 'warn' },
+  retired: { text: 'retired (a routine upgrade): the approval at issuance stands', tone: '' },
+  revoked: { text: 'revoked: certificates that rest on it are no longer trusted', tone: 'bad' },
+  compromised: { text: 'marked compromised: certificates that rest on it are no longer trusted', tone: 'bad' },
 }
 
 export function LiveApproval({ items }: { items: Item[] }) {
@@ -56,18 +56,18 @@ export function LiveApproval({ items }: { items: Item[] }) {
         const l = live[i]
         return (
           <div key={it.recordId} style={{ display: 'contents' }}>
-            <dt>{it.what}（此刻）</dt>
+            <dt>{it.what}, now</dt>
             <dd>
               {!l ? (
-                <span className="muted">正在从链上读取…</span>
+                <span className="muted">reading the chain…</span>
               ) : 'error' in l ? (
                 <span className="muted" title={l.error}>
-                  读取失败
+                  could not read the chain
                 </span>
               ) : (
                 <span className={`tone-${SAY[l.key].tone}`}>
                   {SAY[l.key].text}
-                  <span className="muted">（区块 {l.head.toString()}）</span>
+                  <span className="muted"> (block {l.head.toString()})</span>
                 </span>
               )}
             </dd>

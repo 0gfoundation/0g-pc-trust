@@ -3,17 +3,18 @@ import { Suspense } from 'react'
 import { CheckView } from '@/components/CheckView'
 import { allReports, buildInputs } from '@/lib/reports'
 
-export const metadata: Metadata = { title: '核对一次连接 · 0G 公开验证' }
+export const metadata: Metadata = { title: 'Check a connection · 0G Verify' }
 
 export default function CheckPage() {
   const reports = allReports()
   const build = buildInputs()
   return (
     <>
-      <h1>核对一次连接</h1>
+      <h1>Check a connection</h1>
       <p className="lead">
-        告诉我们你的请求是什么时候发的，最好再附上当时的证书指纹。我们会找出那张证书、拿着它的机器、机器上运行的版本，以及这个版本当时是否经过批准。
-        查询只在你的浏览器里进行，不会发出任何内容。
+        Give the time a request was sent, ideally with the fingerprint of the certificate it used. You get that
+        certificate, the machine that held it, the version that machine ran, and whether the version was approved at the
+        time. The lookup runs in your browser; nothing you type is sent anywhere.
       </p>
       <Suspense>
         <CheckView

@@ -8,7 +8,7 @@ that touches `web/`, `registry/`, `contracts/deployments.json` or the ABI.
 
 ## What it shows
 
-The site is in Chinese. Its pages:
+Its pages:
 
 | Path | What it is |
 | --- | --- |

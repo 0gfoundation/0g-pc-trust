@@ -12,7 +12,7 @@ export function generateStaticParams() {
 
 export async function generateMetadata({ params }: { params: Promise<{ env: string }> }): Promise<Metadata> {
   const { env } = await params
-  return { title: `${env} 批准的版本 · 0G 公开验证` }
+  return { title: `${env} approved versions · 0G Verify` }
 }
 
 export default async function VersionsPage({ params }: { params: Promise<{ env: string }> }) {

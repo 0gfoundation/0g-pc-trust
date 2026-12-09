@@ -49,30 +49,30 @@ describe('labels', () => {
 
 describe('approvalBasis', () => {
   it('says which rule decided', () => {
-    expect(approvalBasis(undefined, '')).toContain('过渡期规则')
+    expect(approvalBasis(undefined, '')).toContain('Interim rule')
     expect(approvalBasis(approval('approved', 'eccf', true), 'release-2026.12.03.1')).toBe(
-      'staging 公示合约 0xB6aE7a…中的记录「release-2026.12.03.1」：已批准（证书签发早于合约部署，按补录的记录判断）',
+      'Approved in the staging registry 0xB6aE7a…, record “release-2026.12.03.1” (the certificate predates the contract, so it is judged by backfilled records)',
     )
-    expect(approvalBasis(approval('rejected', '0f6a'), '')).toBe('staging 公示合约 0xB6aE7a…：没有批准这个版本')
-    expect(approvalBasis(approval('unknown', '0f6a'), '')).toContain('读取失败')
+    expect(approvalBasis(approval('rejected', '0f6a'), '')).toBe('Not approved in the staging registry 0xB6aE7a…')
+    expect(approvalBasis(approval('unknown', '0f6a'), '')).toBe('The staging registry 0xB6aE7a… could not be read')
   })
 })
 
 describe('headline', () => {
   it('names the first failing step', () => {
     const r = rec({ outcome: 'fail', steps: steps(['pass', 'pass', 'pass', 'pass', 'pass', 'fail', 'pass']) })
-    expect(headline(cert('attestation_failed', [r]), labels)).toBe('核对没有通过：运行的代码版本在证书签发时没有被批准。')
+    expect(headline(cert('attestation_failed', [r]), labels)).toBe('The check failed: the code version it ran was not approved when the certificate was issued.')
   })
   it('names the first incomplete step', () => {
     const r = rec({ outcome: 'incomplete', steps: steps(['pass', 'pass', 'incomplete', 'pass', 'pass', 'pass', 'pass']) })
-    expect(headline(cert('attestation_incomplete', [r]), labels)).toContain('硬件报告无法核验')
+    expect(headline(cert('attestation_incomplete', [r]), labels)).toContain('the hardware report could not be checked')
   })
   it('says what passed', () => {
     const r = rec({ release: 'release-2026.12.03.1', os_image: 'dstack-0.6.5' })
-    expect(headline(cert('attested', [r]), labels)).toContain('release-2026.12.03.1，系统镜像 dstack-0.6.5')
+    expect(headline(cert('attested', [r]), labels)).toContain('code version release-2026.12.03.1 on the OS image dstack-0.6.5.')
   })
   it('has no record to rest on', () => {
-    expect(headline(cert('no_record', []), labels)).toContain('没有这张证书的证明材料')
+    expect(headline(cert('no_record', []), labels)).toContain('holds no evidence for this certificate')
   })
 })
 

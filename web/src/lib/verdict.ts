@@ -67,70 +67,70 @@ export interface ReportDocument {
 export type Tone = 'ok' | 'warn' | 'bad' | ''
 
 export const STATUS: Record<CertStatus, { label: string; tone: Tone }> = {
-  attested: { label: '核对通过', tone: 'ok' },
-  attestation_incomplete: { label: '未能完成核对', tone: 'warn' },
-  attestation_failed: { label: '未通过', tone: 'bad' },
-  no_record: { label: '没有证明材料', tone: 'bad' },
+  attested: { label: 'Verified', tone: 'ok' },
+  attestation_incomplete: { label: 'Could not finish', tone: 'warn' },
+  attestation_failed: { label: 'Failed', tone: 'bad' },
+  no_record: { label: 'No evidence', tone: 'bad' },
 }
 
 export const STEP_OUTCOME: Record<StepOutcome, { label: string; tone: Tone }> = {
-  pass: { label: '通过', tone: 'ok' },
-  fail: { label: '未通过', tone: 'bad' },
-  incomplete: { label: '未完成', tone: 'warn' },
-  skipped: { label: '不需要', tone: '' },
-  '': { label: '未进行', tone: '' },
+  pass: { label: 'pass', tone: 'ok' },
+  fail: { label: 'fail', tone: 'bad' },
+  incomplete: { label: 'incomplete', tone: 'warn' },
+  skipped: { label: 'not needed', tone: '' },
+  '': { label: 'not run', tone: '' },
 }
 
 /** The seven steps of GATEWAY-EVIDENCE.md §6.2, in plain words. */
 export const STEPS: { step: string; title: string; what: string; failed: string; incomplete: string }[] = [
   {
     step: 'V1',
-    title: '存档对得上',
-    what: '存档目录名就是证书和硬件报告本身的 SHA-256，材料没有被挪用。',
-    failed: '存档里的材料和这张证书对不上',
-    incomplete: '存档里的材料不全',
+    title: 'Filed under its own name',
+    what: 'The archive directories are named by the SHA-256 of the certificate and of the hardware report, so nothing was filed under another certificate.',
+    failed: 'the archived evidence does not belong to this certificate',
+    incomplete: 'the archived evidence is incomplete',
   },
   {
     step: 'V2',
-    title: '材料完整',
-    what: '证明材料逐个文件按清单（sha256sum.txt）校验，证书写的是这个域名。',
-    failed: '证明材料被改动过，或证书不是这个域名的',
-    incomplete: '证明材料不全',
+    title: 'Evidence intact',
+    what: 'Every file of the evidence matches its manifest (sha256sum.txt), and the certificate names this domain.',
+    failed: 'the evidence was altered, or the certificate is not for this domain',
+    incomplete: 'the evidence is incomplete',
   },
   {
     step: 'V3',
-    title: '硬件签名',
-    what: '硬件报告（TDX quote）由 Intel 签名，用存档时的 Intel 证书链和吊销信息核验；时间由 Sigstore 公共时间戳确定。',
-    failed: '硬件报告的 Intel 签名核验不通过',
-    incomplete: '硬件报告无法核验（缺少 Intel 证书链或时间戳）',
+    title: 'Signed by Intel',
+    what: "The hardware report (TDX quote) carries Intel's signature, checked against the certificate chain and revocation lists archived with it, at a time fixed by a public Sigstore timestamp.",
+    failed: "Intel's signature on the hardware report does not verify",
+    incomplete: "the hardware report could not be checked (Intel's collateral or a timestamp is missing)",
   },
   {
     step: 'V4',
-    title: '绑定证书',
-    what: '硬件报告里的 report_data 等于材料清单的哈希，因此这张证书出自这台机器。',
-    failed: '硬件报告没有绑定这张证书',
-    incomplete: '无法确认硬件报告绑定了这张证书',
+    title: 'Bound to the certificate',
+    what: "The report's report_data is the hash of the evidence manifest, so this certificate came from this machine.",
+    failed: 'the hardware report does not bind this certificate',
+    incomplete: 'whether the hardware report binds this certificate could not be checked',
   },
   {
     step: 'V5',
-    title: '启动日志',
-    what: '启动日志逐条重放，结果等于硬件报告里的 RTMR3，日志没有被改写。',
-    failed: '启动日志与硬件报告不符',
-    incomplete: '缺少启动日志',
+    title: 'Boot log replays',
+    what: "Replaying the boot log reproduces the report's RTMR3, so the log is the one this machine wrote.",
+    failed: 'the boot log does not match the hardware report',
+    incomplete: 'the boot log is missing',
   },
   {
     step: 'V6',
-    title: '代码版本已批准',
-    what: '机器启动的代码（app-compose 的哈希）在证书签发时已经公示并生效。',
-    failed: '运行的代码版本在证书签发时没有被批准',
-    incomplete: '无法确认代码版本是否被批准',
+    title: 'Code version approved',
+    what: 'The code the machine booted (the hash of its app-compose) was published and in force when the certificate was issued.',
+    failed: 'the code version it ran was not approved when the certificate was issued',
+    incomplete: 'whether the code version was approved could not be determined',
   },
   {
     step: 'V7',
-    title: '系统镜像已批准',
-    what: '机器的系统镜像（MRTD、RTMR1、RTMR2）是公示过的镜像。',
-    failed: '系统镜像没有被批准',
-    incomplete: '无法确认系统镜像是否被批准',
+    title: 'OS image approved',
+    what: "The machine's OS image (MRTD, RTMR1, RTMR2) is a published one.",
+    failed: 'the OS image is not approved',
+    incomplete: 'whether the OS image was approved could not be determined',
   },
 ]
 
@@ -179,14 +179,17 @@ export function osLabel(r: RecordReport | null, labels: Labels): string {
 
 /** Where an approval came from, in a sentence. */
 export function approvalBasis(a: Approval | undefined, label: string): string {
-  if (!a) return '过渡期规则：该环境尚未部署公示合约，与 0g-pc-e2ee 已发布的版本（及内置的系统镜像清单）比对'
-  const where = a.contract ? `${a.env} 公示合约 ${short(a.contract, 6)}…` : `${a.env} 公示合约`
-  const back = a.backfilled ? '（证书签发早于合约部署，按补录的记录判断）' : ''
-  if (a.outcome === 'unknown') return `${where}：读取失败，无法判断`
-  if (a.outcome === 'rejected' && !label) return `${where}：没有批准这个版本${back}`
-  const verdict = a.outcome === 'approved' ? '已批准' : '未批准'
-  return `${where}中的记录「${label || short(a.record_id)}」：${verdict}${back}`
+  if (!a)
+    return 'Interim rule: no registry contract is deployed for this environment yet, so it is compared with the published releases of 0g-pc-e2ee (and the OS images pcverify lists)'
+  const where = a.contract ? `the ${a.env} registry ${short(a.contract, 6)}…` : `the ${a.env} registry`
+  const back = a.backfilled ? ' (the certificate predates the contract, so it is judged by backfilled records)' : ''
+  if (a.outcome === 'unknown') return `${cap(where)} could not be read`
+  if (a.outcome === 'rejected' && !label) return `Not approved in ${where}${back}`
+  const verdict = a.outcome === 'approved' ? 'Approved' : 'Not approved'
+  return `${verdict} in ${where}, record “${label || short(a.record_id)}”${back}`
 }
+
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
 /** One sentence that says what a certificate's result means. */
 export function headline(c: CertReport, labels: Labels): string {
@@ -195,18 +198,18 @@ export function headline(c: CertReport, labels: Labels): string {
     case 'attested': {
       const code = codeLabel(r, labels)
       const os = osLabel(r, labels)
-      return `这张证书的私钥在 Intel TDX 可信执行环境中生成；那台机器运行的是已公示的代码版本 ${code || '（未命名）'}${os ? `，系统镜像 ${os}` : ''}。`
+      return `This certificate's key was generated inside an Intel TDX trusted execution environment, on a machine running the published code version ${code || '(unnamed)'}${os ? ` on the OS image ${os}` : ''}.`
     }
     case 'no_record':
-      return '存档里没有这张证书的证明材料，无法说明它来自可信执行环境。'
+      return 'The archive holds no evidence for this certificate, so nothing shows it came from a trusted execution environment.'
     case 'attestation_failed':
     case 'attestation_incomplete': {
       const want = c.status === 'attestation_failed' ? 'fail' : 'incomplete'
       const i = r ? r.steps.findIndex((s) => s.outcome === want) : -1
       const why = i >= 0 ? STEPS[i]![want === 'fail' ? 'failed' : 'incomplete'] : ''
       return c.status === 'attestation_failed'
-        ? `核对没有通过${why ? `：${why}` : ''}。`
-        : `核对没有完成${why ? `：${why}` : ''}，但没有发现不符。`
+        ? `The check failed${why ? `: ${why}` : ''}.`
+        : `The check could not finish${why ? `: ${why}` : ''}. Nothing was found that contradicts it.`
     }
   }
 }
