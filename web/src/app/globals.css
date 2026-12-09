@@ -1,0 +1,87 @@
+:root {
+  --bg: #fbfbfa;
+  --surface: #ffffff;
+  --border: #e4e4e0;
+  --text: #1c1c1a;
+  --muted: #6b6b66;
+  --link: #2459c8;
+  --ok: #17803d;
+  --ok-bg: #e7f5ec;
+  --warn: #9a5b00;
+  --warn-bg: #fdf3e1;
+  --bad: #b42318;
+  --bad-bg: #fdecea;
+  --neutral-bg: #f0f0ed;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141413;
+    --surface: #1c1c1b;
+    --border: #2f2f2c;
+    --text: #ecece8;
+    --muted: #9a9a93;
+    --link: #8ab0ff;
+    --ok: #5fd08a;
+    --ok-bg: #14301f;
+    --warn: #f0b35a;
+    --warn-bg: #33270f;
+    --bad: #ff8a80;
+    --bad-bg: #3a1714;
+    --neutral-bg: #262624;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.55 var(--sans); }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, .mono { font-family: var(--mono); font-size: 0.88em; }
+.wrap { max-width: 1100px; margin: 0 auto; padding: 0 16px; }
+header.site { border-bottom: 1px solid var(--border); background: var(--surface); }
+header.site .wrap { display: flex; align-items: baseline; gap: 24px; padding-top: 14px; padding-bottom: 14px; flex-wrap: wrap; }
+header.site .title { font-weight: 600; color: var(--text); }
+header.site nav { display: flex; gap: 16px; }
+header.site nav a { color: var(--muted); }
+main { padding: 24px 0 48px; }
+footer.site { border-top: 1px solid var(--border); color: var(--muted); font-size: 13px; padding: 20px 0 32px; }
+h1 { font-size: 24px; margin: 0 0 6px; }
+h2 { font-size: 17px; margin: 32px 0 10px; }
+p.lead { color: var(--muted); margin: 0 0 20px; max-width: 760px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
+dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
+dl.kv dt { color: var(--muted); }
+dl.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.table-scroll { overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { font-weight: 600; color: var(--muted); font-size: 13px; white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+.badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12.5px; white-space: nowrap; background: var(--neutral-bg); color: var(--muted); }
+.badge.ok { background: var(--ok-bg); color: var(--ok); }
+.badge.warn { background: var(--warn-bg); color: var(--warn); }
+.badge.bad { background: var(--bad-bg); color: var(--bad); }
+.muted { color: var(--muted); }
+.notice { border-radius: 8px; padding: 12px 14px; margin: 0 0 16px; }
+.notice.bad { background: var(--bad-bg); color: var(--bad); }
+.notice.warn { background: var(--warn-bg); color: var(--warn); }
+details > summary { cursor: pointer; }
+details.record { margin-top: 6px; }
+details.record dl.kv { margin-top: 8px; font-size: 13.5px; }
+pre.file { max-height: 360px; overflow: auto; background: var(--neutral-bg); padding: 10px; border-radius: 6px; font: 12px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+form.rpc { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0 0; font-size: 13.5px; }
+form.rpc input { flex: 1 1 280px; min-width: 0; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font: 13px var(--mono); }
+form.rpc button { padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); cursor: pointer; }
+.records { display: grid; gap: 12px; }
+.record-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.record-head .kind { font: 12.5px var(--mono); color: var(--muted); }
+.record-head .version { font-size: 16px; }
+.record-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 8px; font-size: 13px; }
+@media (max-width: 640px) {
+  dl.kv { grid-template-columns: 1fr; gap: 2px; }
+  dl.kv dd { margin-bottom: 8px; }
+  .card { padding: 12px; }
+}

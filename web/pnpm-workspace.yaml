@@ -1,0 +1,4 @@
+# Settings only: web/ is one package, not a workspace.
+# Resolve only versions published at least 14 days ago (in minutes), so a
+# compromised release has time to be caught before it reaches this site.
+minimumReleaseAge: 20160
