@@ -2,12 +2,15 @@
 
 // The lookup runs over the certificate summaries built into this page: nothing the
 // visitor types leaves the browser.
-import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useMemo, useState } from 'react'
 import type { CertSummary } from '@/lib/reports'
-import { fmtUTC, normalizeFingerprint, short } from '@/lib/verdict'
-import { Badge } from './ui'
+import { fmtUTC, normalizeFingerprint } from '@/lib/verdict'
+import { Lock, Search } from 'lucide-react'
+import { CertRow } from './CertRow'
+import { CertTimeline } from './CertTimeline'
+import { Terminal } from './Terminal'
+import { StatusIcon } from './ui'
 
 interface EnvOption {
   env: string
@@ -66,68 +69,74 @@ export function CheckView({ envs, certs, generatedAt }: { envs: EnvOption[]; cer
   const domain = envs.find((x) => x.env === env)?.domain
   return (
     <>
-      <div className="card">
-        <form className="check" onSubmit={submit}>
-          <div className="full">
-            <label>Service</label>
-            <div className="seg" role="radiogroup">
-              {envs.map((o) => (
-                <button type="button" key={o.env} className={env === o.env ? 'on' : ''} onClick={() => setEnv(o.env)} role="radio" aria-checked={env === o.env}>
-                  {o.domain}
-                </button>
-              ))}
-            </div>
+      <form className="panel check-form" onSubmit={submit}>
+        <div className="field">
+          <span className="step-n">1</span>
+          <label>Service</label>
+          <div className="seg" role="radiogroup">
+            {envs.map((o) => (
+              <button type="button" key={o.env} className={env === o.env ? 'on' : ''} onClick={() => setEnv(o.env)} role="radio" aria-checked={env === o.env}>
+                {o.domain}
+              </button>
+            ))}
           </div>
-          <div>
-            <label htmlFor="t">Time of the request</label>
-            <input id="t" type="datetime-local" value={time} onChange={(e) => setTime(e.target.value)} />
-            <div className="hint">
-              Read as{' '}
-              <a href="#" onClick={(e) => { e.preventDefault(); setUtc(!utc) }}>
-                {utc ? 'UTC' : `your time zone (${zone || 'local'})`}
-              </a>
-              ; click to switch
-            </div>
+        </div>
+        <div className="field">
+          <span className="step-n">2</span>
+          <label htmlFor="t">When was the request sent?</label>
+          <input id="t" type="datetime-local" value={time} onChange={(e) => setTime(e.target.value)} />
+          <div className="hint">
+            In{' '}
+            <a href="#" onClick={(e) => { e.preventDefault(); setUtc(!utc) }}>
+              {utc ? 'UTC' : `your time zone (${zone || 'local'})`}
+            </a>
+            ; click to switch
           </div>
-          <div>
-            <label htmlFor="fp">Certificate fingerprint (SHA-256, optional)</label>
-            <input id="fp" className="mono" value={fp} onChange={(e) => setFp(e.target.value)} placeholder="e.g. 05:BD:9F:45:…" spellCheck={false} />
-            <div className="hint">
-              <a href="#fingerprint">How to get it</a>
-            </div>
+        </div>
+        <div className="field">
+          <span className="step-n">3</span>
+          <label htmlFor="fp">
+            Certificate fingerprint <span className="muted">(optional, pins down the machine)</span>
+          </label>
+          <input id="fp" className="mono" value={fp} onChange={(e) => setFp(e.target.value)} placeholder="SHA-256, e.g. 05:BD:9F:45:…" spellCheck={false} />
+          <div className="hint">
+            <a href="#fingerprint">How to get it</a>
           </div>
-          <div className="full" style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-            <button className="button" type="submit">
-              Check
-            </button>
-            {error ? <span className="tone-bad">{error}</span> : null}
-            <span className="muted small">Results as of {fmtUTC(generatedAt) || '—'}.</span>
-          </div>
-        </form>
-      </div>
+        </div>
+        <div className="form-foot">
+          <button className="button" type="submit">
+            <Search size={16} aria-hidden /> Check
+          </button>
+          {error ? <span className="tone-bad">{error}</span> : null}
+          <span className="muted small">
+            <Lock size={13} aria-hidden /> Runs in your browser; nothing you type is sent. Results as of {fmtUTC(generatedAt) || '—'}.
+          </span>
+        </div>
+      </form>
 
       {submitted ? <Result env={submitted.env} domain={envs.find((x) => x.env === submitted.env)?.domain ?? domain ?? ''} t={submitted.t} fp={submitted.fp} certs={certs} generatedAt={generatedAt} /> : null}
 
-      <h2 id="fingerprint">How to get the certificate fingerprint</h2>
-      <div className="two">
-        <div className="card">
-          <h3>In a browser</h3>
-          <p className="muted">
-            Open https://{domain}, click the padlock (or site settings) icon by the address → the certificate → its SHA-256
-            fingerprint. This is the certificate your connection uses right now.
-          </p>
+      <section id="fingerprint">
+        <h2>Getting the fingerprint</h2>
+        <div className="split-2">
+          <div className="panel">
+            <span className="kicker">In a browser</span>
+            <ol className="howto">
+              <li>Open https://{domain}</li>
+              <li>Click the padlock, or the site settings icon, by the address</li>
+              <li>Open the certificate and copy its SHA-256 fingerprint</li>
+            </ol>
+          </div>
+          <div className="panel">
+            <span className="kicker">On the command line</span>
+            <Terminal lines={[`openssl s_client -connect ${domain}:443 \\`, `    -servername ${domain} </dev/null 2>/dev/null \\`, '  | openssl x509 -noout -fingerprint -sha256']} />
+          </div>
         </div>
-        <div className="card">
-          <h3>On the command line</h3>
-          <pre className="cmd">{`openssl s_client -connect ${domain}:443 \\
-  -servername ${domain} </dev/null 2>/dev/null \\
-  | openssl x509 -noout -fingerprint -sha256`}</pre>
-        </div>
-      </div>
-      <p className="muted small">
-        To check a past request you need the fingerprint from that connection. If your client did not record it, a lookup
-        by time lists every certificate that was valid then.
-      </p>
+        <p className="muted small">
+          A past request needs the fingerprint from that connection. Without it, a lookup by time lists every certificate
+          valid then.
+        </p>
+      </section>
     </>
   )
 }
@@ -138,20 +147,29 @@ function Result({ env, domain, t, fp, certs, generatedAt }: { env: string; domai
     if (!hit) return <NotFound fp={fp} domain={domain} generatedAt={generatedAt} />
     const when = t ? (t < new Date(hit.notBefore) ? 'before' : t > new Date(hit.notAfter) ? 'after' : 'valid') : null
     return (
-      <>
+      <section className="result">
         <h2>Result</h2>
         {hit.env !== env ? <div className="notice info">This certificate is for {hit.domain} ({hit.env}), not the service you chose.</div> : null}
         {when === 'before' ? <div className="notice warn">That time is before this certificate became valid ({fmtUTC(hit.notBefore)}), so the request cannot have used it. Check the time or the fingerprint.</div> : null}
         {when === 'after' ? <div className="notice warn">That time is after this certificate expired ({fmtUTC(hit.notAfter)}), so the request cannot have used it. Check the time or the fingerprint.</div> : null}
-        <CertCard c={hit} />
-      </>
+        <div className={`answer tone-${hit.tone}`}>
+          <StatusIcon tone={hit.tone} size={28} />
+          <div>
+            <strong>{hit.label}</strong>
+            <p>{hit.headline}</p>
+          </div>
+        </div>
+        <div className="cert-list">
+          <CertRow c={hit} />
+        </div>
+      </section>
     )
   }
   if (!t) return null
   const valid = certs.filter((c) => c.env === env && c.notBefore && new Date(c.notBefore) <= t && t <= new Date(c.notAfter))
   const allOk = valid.length > 0 && valid.every((c) => c.status === 'attested')
   return (
-    <>
+    <section className="result">
       <h2>Result</h2>
       {valid.length === 0 ? (
         <div className="notice warn">
@@ -159,61 +177,51 @@ function Result({ env, domain, t, fp, certs, generatedAt }: { env: string; domai
           not have been checked yet (results as of {fmtUTC(generatedAt)}).
         </div>
       ) : (
-        <div className={`notice ${allOk ? 'ok' : 'warn'}`}>
-          At {fmtUTC(t.toISOString())}, {valid.length} certificate{valid.length === 1 ? ' was' : 's were'} valid for {domain}{' '}
-          (the gateway runs blue and green sides, each with its own certificate). Your connection used one of them; a
-          fingerprint pins down which.{' '}
-          {allOk ? 'Whichever it was, it verified.' : 'Not all of them verified, so use the fingerprint to see which one you had.'}
+        <div className={`answer tone-${allOk ? 'ok' : 'warn'}`}>
+          <StatusIcon tone={allOk ? 'ok' : 'warn'} size={28} />
+          <div>
+            <strong>
+              {allOk
+                ? `Whichever machine served it, it verified.`
+                : 'Not every certificate valid then verified. A fingerprint tells which one you had.'}
+            </strong>
+            <p>
+              At {fmtUTC(t.toISOString())}, {valid.length} certificate{valid.length === 1 ? ' was' : 's were'} valid for {domain}.
+              The gateway runs blue and green sides, each with its own certificate; your connection used one of them.
+            </p>
+          </div>
         </div>
       )}
-      <div style={{ display: 'grid', gap: 12 }}>
+      <div className="panel">
+        <CertTimeline env={env} certs={certs.filter((c) => c.env === env)} now={generatedAt || new Date().toISOString()} mark={t.toISOString()} />
+      </div>
+      <div className="cert-list">
         {valid.map((c) => (
-          <CertCard key={c.sha} c={c} />
+          <CertRow key={c.sha} c={c} />
         ))}
       </div>
       <p className="muted small">
         Only archived certificates are listed here. For every certificate Certificate Transparency has logged for this
         domain, see <a href={`https://crt.sh/?q=${domain}`}>crt.sh</a>.
       </p>
-    </>
-  )
-}
-
-function CertCard({ c }: { c: CertSummary }) {
-  return (
-    <div className={`card verdict tone-${c.tone}`}>
-      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-        <Badge tone={c.tone}>{c.label}</Badge>
-        <Link href={`/${c.env}/cert/${c.sha}/`} className="mono">
-          {short(c.sha, 16)}…
-        </Link>
-      </div>
-      <p className="say">{c.headline}</p>
-      <dl className="kv small" style={{ marginTop: 10 }}>
-        <dt>Valid</dt>
-        <dd>
-          {fmtUTC(c.notBefore)} — {fmtUTC(c.notAfter)}
-        </dd>
-        <dt>Machine</dt>
-        <dd className="mono">{c.appId ? `app ${short(c.appId, 12)} · instance ${short(c.instanceId, 12)}` : '—'}</dd>
-        <dt>Running</dt>
-        <dd>{c.code || '—'}</dd>
-      </dl>
-      <div className="links">
-        <Link href={`/${c.env}/cert/${c.sha}/`}>Every step →</Link>
-      </div>
-    </div>
+    </section>
   )
 }
 
 function NotFound({ fp, domain, generatedAt }: { fp: string; domain: string; generatedAt: string }) {
   return (
-    <>
+    <section className="result">
       <h2>Result</h2>
-      <div className="notice warn">The archive holds no certificate with fingerprint <span className="mono">{short(fp, 16)}…</span>.</div>
-      <div className="card">
+      <div className="answer tone-bad">
+        <StatusIcon tone="bad" size={28} />
+        <div>
+          <strong>The archive holds no certificate with this fingerprint.</strong>
+          <p className="mono">{fp}</p>
+        </div>
+      </div>
+      <div className="panel">
         <h3>What that can mean</h3>
-        <ul className="plain">
+        <ul className="reasons">
           <li>The fingerprint was mistyped, or it belongs to another certificate in the chain (an intermediate). What is needed is the SHA-256 of the site&apos;s own certificate.</li>
           <li>The certificate is new and not checked yet. Evidence is archived every 15 minutes and checked here every hour (results as of {fmtUTC(generatedAt)}). Try again later.</li>
           <li>Your connection went through a corporate proxy, a debugging proxy or security software, which presents its own certificate in place of ours. Take the fingerprint again from another network.</li>
@@ -225,6 +233,6 @@ function NotFound({ fp, domain, generatedAt }: { fp: string; domain: string; gen
           {domain ? <> Every certificate for this domain: <a href={`https://crt.sh/?q=${domain}`}>crt.sh</a>.</> : null}
         </p>
       </div>
-    </>
+    </section>
   )
 }

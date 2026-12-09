@@ -1,6 +1,6 @@
 import type { Metadata } from 'next'
 import { GeistMono } from 'geist/font/mono'
-import { GeistPixelCircle } from 'geist/font/pixel'
+import { GeistPixelCircle } from 'geist/font/pixel/circle'
 import { GeistSans } from 'geist/font/sans'
 import { ArrowUpRight } from 'lucide-react'
 import Link from 'next/link'

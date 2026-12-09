@@ -3,7 +3,7 @@
 import { Check, Copy } from 'lucide-react'
 import { useState } from 'react'
 
-/** A command block in PC's terminal style, with a copy button. */
+/** A command block in PC's terminal style, with a copy button. A line that starts with a space continues the one before. */
 export function Terminal({ lines }: { lines: string[] }) {
   const [copied, setCopied] = useState(false)
   const copy = () => {
@@ -28,7 +28,11 @@ export function Terminal({ lines }: { lines: string[] }) {
       <pre>
         {lines.map((l, i) => (
           <div key={i}>
-            <span className="prompt">$</span> {l}
+            {l.startsWith(' ') ? l : (
+              <>
+                <span className="prompt">$</span> {l}
+              </>
+            )}
           </div>
         ))}
       </pre>

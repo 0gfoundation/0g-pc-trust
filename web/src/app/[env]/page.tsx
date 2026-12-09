@@ -1,10 +1,11 @@
 import type { Metadata } from 'next'
-import Link from 'next/link'
+import { ArrowUpRight } from 'lucide-react'
+import { CertRow } from '@/components/CertRow'
+import { CertTimeline } from '@/components/CertTimeline'
 import { EnvHeader } from '@/components/EnvTabs'
-import { Badge, ReportInputs } from '@/components/ui'
+import { ReportInputs } from '@/components/ui'
 import { buildInputs, envReport } from '@/lib/reports'
-import { environment, environments } from '@/lib/site'
-import { fmtUTC, short } from '@/lib/verdict'
+import { environments } from '@/lib/site'
 
 export const dynamicParams = false
 
@@ -19,75 +20,60 @@ export async function generateMetadata({ params }: { params: Promise<{ env: stri
 
 export default async function EnvPage({ params }: { params: Promise<{ env: string }> }) {
   const { env } = await params
-  const e = environment(env)
   const r = envReport(env)
   const build = buildInputs()
-  const failing = r.certs.filter((c) => c.status !== 'attested')
+  const count = (s: string) => r.certs.filter((c) => c.status === s).length
+  const failed = count('attestation_failed') + count('no_record')
+  const incomplete = count('attestation_incomplete')
   return (
     <>
       <EnvHeader env={env} tab="certs" />
-      <p className="lead">
-        Every certificate the gateway has used on {r.domain} whose evidence is archived, and what{' '}
-        <code>pcverify</code> found.{' '}
-        {e.deployments.length === 0
-          ? 'This environment has no registry contract yet, so versions are checked under the interim rule: against the published releases of 0g-pc-e2ee.'
-          : 'Whether a version was approved is decided by the on-chain registry at the time the certificate was issued.'}
-      </p>
 
       {!r.doc ? (
         <div className="notice info">No results yet: this build of the site carries no reports.</div>
-      ) : failing.length > 0 ? (
-        <div className="notice warn">
-          {failing.length} certificate{failing.length === 1 ? '' : 's'} did not verify. Open one to see which step and why;
-          what the results mean is in the <Link href="/verify/#faq">FAQ</Link>.
-        </div>
       ) : (
-        <div className="notice ok">All {r.certs.length} archived certificates verified.</div>
-      )}
+        <>
+          <div className="stat-row">
+            <Stat n={r.certs.length} label="Archived" />
+            <Stat n={count('attested')} label="Verified" tone="ok" />
+            <Stat n={incomplete} label="Could not finish" tone={incomplete ? 'warn' : ''} />
+            <Stat n={failed} label="Failed" tone={failed ? 'bad' : ''} />
+          </div>
 
-      {r.certs.length > 0 ? (
-        <div className="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Result</th>
-                <th>Fingerprint (SHA-256)</th>
-                <th>Issued</th>
-                <th>Expires</th>
-                <th>Running</th>
-                <th>Machine (app / instance)</th>
-              </tr>
-            </thead>
-            <tbody>
+          <section>
+            <div className="panel">
+              <CertTimeline env={env} certs={r.certs} now={r.doc.generated_at} />
+            </div>
+          </section>
+
+          <section>
+            <div className="section-head">
+              <h2>Every archived certificate</h2>
+              <a href={`https://crt.sh/?q=${r.domain}`} className="more">
+                All certificates in CT <ArrowUpRight size={14} aria-hidden />
+              </a>
+            </div>
+            <div className="cert-list">
               {r.certs.map((c) => (
-                <tr key={c.sha}>
-                  <td>
-                    <Badge tone={c.tone}>{c.label}</Badge>
-                  </td>
-                  <td>
-                    <Link href={`/${env}/cert/${c.sha}/`} className="mono">
-                      {short(c.sha, 16)}…
-                    </Link>
-                  </td>
-                  <td className="nowrap">{fmtUTC(c.issued)}</td>
-                  <td className="nowrap">{fmtUTC(c.notAfter)}</td>
-                  <td>{c.code || '—'}</td>
-                  <td className="mono">{c.appId ? `${short(c.appId)} / ${short(c.instanceId)}` : '—'}</td>
-                </tr>
+                <CertRow key={c.sha} c={c} />
               ))}
-            </tbody>
-          </table>
-        </div>
-      ) : null}
+            </div>
+          </section>
 
-      <h2>Where these results come from</h2>
-      <div className="card">
-        <ReportInputs doc={r.doc} build={build} />
-        <p className="muted small" style={{ marginTop: 10 }}>
-          To reproduce them, see <Link href="/verify/">Verify it yourself</Link>. Every certificate Certificate
-          Transparency logs for this domain: <a href={`https://crt.sh/?q=${r.domain}`}>crt.sh</a>.
-        </p>
-      </div>
+          <div className="panel quiet">
+            <ReportInputs doc={r.doc} build={build} />
+          </div>
+        </>
+      )}
     </>
+  )
+}
+
+function Stat({ n, label, tone = '' }: { n: number; label: string; tone?: string }) {
+  return (
+    <div className={`stat-tile tone-${tone}`}>
+      <span className="n">{n}</span>
+      <span className="kicker">{label}</span>
+    </div>
   )
 }

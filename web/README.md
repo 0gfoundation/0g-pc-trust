@@ -12,12 +12,28 @@ Its pages:
 
 | Path | What it is |
 | --- | --- |
-| `/` | What the site is for, the state of each environment (from the certificate reports), how a certificate is judged, what is published. |
-| `/check/` | **Check a connection**: a time, and optionally a certificate's SHA-256 fingerprint, give the certificate(s) valid then, the CVM that held each (app and instance id), the version it ran and whether that was approved. It runs over the reports built into the page; nothing typed leaves the browser. |
-| `/<env>/` | Every archived certificate of the environment's domain and its result. |
-| `/<env>/cert/<sha256>/` | One certificate: the result in a sentence, the CVM, the code version and OS image with what approved them, the seven steps (GATEWAY-EVIDENCE.md §6) with pcverify's own detail, and the commands that reproduce it. The approvals are also read again from the chain in the browser, so a revocation since the report shows at once. |
+| `/` | The state of each environment at a glance: counts, one card per environment, the trust chain of the newest certificate link by link, a certificate timeline (one lane per gateway machine), and the command to rerun it. |
+| `/check/` | **Check a connection**: a time, and optionally a certificate's SHA-256 fingerprint, give the certificate(s) valid then on the timeline, the CVM that held each (app and instance id), the version it ran and whether that was approved. It runs over the reports built into the page; nothing typed leaves the browser. |
+| `/<env>/` | Every archived certificate of the environment's domain: counts, the timeline, and each certificate with its five links. |
+| `/<env>/cert/<sha256>/` | One certificate: the verdict in a sentence, the trust chain with the link that failed and why, fact tiles (issued, expires, machine, code version, OS image and what approved them), the seven steps (GATEWAY-EVIDENCE.md §6) with pcverify's own detail, and the commands that reproduce it. The approvals are also read again from the chain in the browser, so a revocation since the report shows at once. |
 | `/<env>/versions/` | The registry, read in the browser: every record on chain with its state, its original fetched and hashed here, compared with `records.json`; every event of the contract. `?rpc=<url>` reads through another endpoint. |
-| `/verify/` | Every input and how to reproduce the results with `pcverify`, what each step checks, what this proves and does not, FAQ. |
+| `/verify/` | The four inputs, how to rerun `pcverify`, the seven steps grouped into the five links, what this proves and does not, FAQ. |
+
+Why the gateway is private at all is explained on 0G Private Computer's own
+[Trusted Privacy](https://pc.0g.ai/trusted-privacy) page; this site links there
+rather than repeating it, and shows the evidence.
+
+### Look
+
+The site follows 0G Private Computer's look: its dark palette, sand accent, mono
+numerals and dotted surfaces, from PC's design tokens. PC's licensed sans is not
+used here; Geist (SIL Open Font License, the `geist` package) stands in, with Geist
+Mono for numbers and hashes. Icons are `lucide-react`.
+
+The trust chain groups the seven steps into five links (`CHAIN` in
+[`src/lib/verdict.ts`](src/lib/verdict.ts)): certificate (V1, V2), signed by Intel
+(V3, V4), boot log (V5), code version (V6), OS image (V7). A link shows the worst
+outcome of its steps.
 
 ### The certificate reports
 
