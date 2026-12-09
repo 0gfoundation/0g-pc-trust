@@ -19,7 +19,7 @@ registry/
     ├── records.json        the manifest: every record in service now
     ├── os-image/…          OS_IMAGE files
     ├── gateway/…           GATEWAY files
-    └── provider/…          PROVIDER_COMPOSE files
+    └── provider/<operator>/<deployment>-<hash>.json   PROVIDER_COMPOSE files
 ```
 
 Each line of `records.json` is one record:
@@ -27,7 +27,7 @@ Each line of `records.json` is one record:
 ```json
 {"kind": "OS_IMAGE", "version": "dstack-0.6.5", "file": "os-image/dstack-0.6.5.json"}
 {"kind": "GATEWAY", "version": "release-2026.12.03.1", "file": "gateway/release-2026.12.03.1.json"}
-{"kind": "PROVIDER_COMPOSE", "version": "…", "file": "provider/…/….json", "provider": "0x…"}
+{"kind": "PROVIDER_COMPOSE", "version": "glm-5.3-26314ed0", "file": "provider/0g-foundation/glm-5.3-26314ed0.json", "provider": "0x…"}
 ```
 
 - **What decides trust** is the file's content (its digest is computed from it, never
@@ -131,7 +131,10 @@ the provider admin: an administrator of this repository who looks after provider
 - **The environment**: admission to staging and to mainnet are separate records.
 
 A compose run by several addresses is listed once per address; the lines can share one
-file. Group files under `provider/` however suits (by operator, by domain); see Layout.
+file. Name it `provider/<operator>/<deployment>-<hash>.json`: the operator in lower case
+with dashes, the operator's name for the deployment (usually the model it serves), and
+the first 8 hex digits of the compose hash, so a new version of the same deployment is
+a new file beside the old one. Use the same `<deployment>-<hash>` as the `version`.
 
 **Checked before merging:**
 
@@ -139,19 +142,26 @@ file. Group files under `provider/` however suits (by operator, by domain); see 
    provider: its quote verifies, its on-chain signer matches, and the compose hash it
    reports equals the digest `registry-check` lists.
 2. **The address is the operator's**, registered in the InferenceServing contract above.
-3. **The images are pinned** by digest. `registry-check` checks build provenance only for
+3. **The key provider is named.** A provider compose normally takes its keys from a KMS
+   (`kms_enabled`), and the compose hash does not say which one: anyone could run the
+   same file against a KMS they control. The quote does: RTMR3's `key-provider` event
+   carries the KMS's root public key, and pcverify checks the event log replays to
+   RTMR3. The description states that key and whose KMS it is. This, and the operator's
+   accountability, is why the record is scoped to the provider's address.
+4. **The images are pinned** by digest. `registry-check` checks build provenance only for
    gateway records today, so a provider's images are reviewed by hand.
-4. **The description is complete**, and also names the operator, the models served, and
+5. **The description is complete**, and also names the operator, the models served, and
    where the CVM runs. A provider's freedoms are usually wider than the gateway's:
    brokers can swap their image at runtime (recorded in RTMR3) and choose their
    upstreams.
 
-**Where it is read.** The gateway already judges every provider it seals to against a
-recorded deployment, from a file built into it (0g-pc-e2ee
-`client/evidence/compose/brokercompose.json`), and only observes the result unless
-`-provider-enforce` is on. Reading these records instead is planned the same way:
-observed first (counted, logged, alerted on; routing unchanged), enforced only once
-every provider routed to has a record.
+**Where it is read.** The gateway (0g-pc-e2ee `-provider-registry`, set to the
+environment its certificate's domain belongs to) looks up the record for each provider it
+seals to, by address and the compose hash in the provider's quote, and reports the
+result as `provider_record` (`pass`, `no_match`, `no_baseline`, `unavailable`). It only
+observes (counted, logged, alerted on; routing unchanged) unless `-provider-enforce` is
+on, which is to be turned on once every provider routed to has a record.
+`pcverify -provider 0x… -registry <environment>` makes the same lookup.
 
 ## Changing and ending a record
 
