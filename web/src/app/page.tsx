@@ -7,10 +7,11 @@ import { Kicker, StatusIcon } from '@/components/ui'
 import { PC, PCVERIFY_REPO } from '@/lib/links'
 import { allReports, buildInputs, type EnvReport } from '@/lib/reports'
 import { environments } from '@/lib/site'
+import { isInternal } from '@/lib/visibility'
 import { primaryRecord, STATUS } from '@/lib/verdict'
 
 export default function Home() {
-  const reports = allReports()
+  const reports = allReports().filter((r) => !isInternal(r.env))
   const build = buildInputs()
   const envs = environments()
   const certs = reports.flatMap((r) => r.certs)
