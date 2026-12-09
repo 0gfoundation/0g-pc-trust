@@ -3,12 +3,10 @@ import Link from 'next/link'
 import { CertTimeline } from '@/components/CertTimeline'
 import { Terminal } from '@/components/Terminal'
 import { chainValues, TrustChain } from '@/components/TrustChain'
-import { InternalBanner } from '@/components/InternalBanner'
 import { EnvBlock, Kicker, StatusIcon } from '@/components/ui'
 import { PC, PCVERIFY_REPO } from '@/lib/links'
 import { allReports, buildInputs, type EnvReport } from '@/lib/reports'
 import { environments } from '@/lib/site'
-import { isInternal } from '@/lib/visibility'
 import { CHAIN_CLAIM, primaryRecord, STATUS } from '@/lib/verdict'
 
 export default function Home() {
@@ -20,9 +18,6 @@ export default function Home() {
 
   return (
     <>
-      {reports.filter((r) => isInternal(r.env)).map((r) => (
-        <InternalBanner key={r.env} env={r.env} selected />
-      ))}
       <section className="hero dotted">
         <span className="pill">
           <i className="live-dot" /> Live evidence · re-checked hourly
@@ -135,7 +130,7 @@ function EnvHome({ r, hasRegistry, now }: { r: EnvReport; hasRegistry: boolean; 
               <h2>Every link, checked</h2>
               <p className="muted">
                 The newest {r.env} certificate,{' '}
-                <Link href={`/${r.env}/cert/${latest.sha}/`} className="mono">
+                <Link href={`/cert/${latest.sha}/`} className="mono">
                   {latest.sha.slice(0, 12)}…
                 </Link>
                 , from its key to the approved versions it runs.
@@ -146,7 +141,7 @@ function EnvHome({ r, hasRegistry, now }: { r: EnvReport; hasRegistry: boolean; 
               <TrustChain
                 record={latestRecord}
                 values={chainValues(latestRecord, latest.sha, latest.code, latest.os)}
-                certPath={`/${r.env}/cert/${latest.sha}/`}
+                certPath={`/cert/${latest.sha}/`}
               />
               <Link href="/verify/#steps" className="more chain-more">
                 How each link is checked <ArrowRight size={14} aria-hidden />
@@ -201,7 +196,7 @@ function EnvCard({ r, hasRegistry }: { r: EnvReport; hasRegistry: boolean }) {
   const tone = r.status ? STATUS[r.status].tone : ''
   const latest = r.certs[0]
   return (
-    <Link href={`/${r.env}/`} className={`env-card tone-${tone}`}>
+    <Link href="/certificates/" className={`env-card tone-${tone}`}>
       <div className="env-top">
         <div>
           <Kicker>{r.env}</Kicker>

@@ -7,9 +7,6 @@ export function EnvHeader({ env, tab }: { env: string; tab: 'certs' | 'versions'
   const registry = environment(env).deployments.length > 0
   return (
     <header className="page-head">
-      <div className="crumbs">
-        <Link href="/">Home</Link> / {env}
-      </div>
       <div className="env-title">
         <div>
           <span className="kicker">Environment</span>
@@ -20,10 +17,10 @@ export function EnvHeader({ env, tab }: { env: string; tab: 'certs' | 'versions'
         <span className="chip">{registry ? 'Approved by the on-chain registry' : 'Interim rule: published releases'}</span>
       </div>
       <nav className="seg-tabs">
-        <Link href={`/${env}/`} className={tab === 'certs' ? 'on' : ''}>
+        <Link href="/certificates/" className={tab === 'certs' ? 'on' : ''}>
           Certificates
         </Link>
-        <Link href={`/${env}/versions/`} className={tab === 'versions' ? 'on' : ''}>
+        <Link href="/versions/" className={tab === 'versions' ? 'on' : ''}>
           Approved versions
         </Link>
       </nav>

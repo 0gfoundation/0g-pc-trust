@@ -14,22 +14,34 @@ Its pages:
 | --- | --- |
 | `/` | The state of each environment at a glance: counts, one card per environment, the trust chain of the newest certificate link by link, a certificate timeline (one lane per gateway machine), and the command to rerun it. |
 | `/check/` | **Check a connection**: a time, and optionally a certificate's SHA-256 fingerprint, give the certificate(s) valid then on the timeline, the CVM that held each (app and instance id), the version it ran and whether that was approved. It runs over the reports built into the page; nothing typed leaves the browser. |
-| `/<env>/` | Every archived certificate of the environment's domain: counts, the timeline, and each certificate with its five links. |
-| `/<env>/cert/<sha256>/` | One certificate: the verdict in a sentence, the trust chain with the link that failed and why, fact tiles (issued, expires, machine, code version, OS image and what approved them), the seven steps (GATEWAY-EVIDENCE.md §6) with pcverify's own detail, and the commands that reproduce it. The approvals are also read again from the chain in the browser, so a revocation since the report shows at once. |
-| `/<env>/versions/` | The registry, read in the browser: every record on chain with its state, its original fetched and hashed here, compared with `records.json`; every event of the contract. `?rpc=<url>` reads through another endpoint. |
+| `/certificates/` | Every archived certificate of the environment's domain: counts, the timeline, and each certificate with its five links. |
+| `/cert/<sha256>/` | One certificate (its fingerprint names the environment): the verdict in a sentence, the trust chain with the link that failed and why, fact tiles (issued, expires, machine, code version, OS image and what approved them), the seven steps (GATEWAY-EVIDENCE.md §6) with pcverify's own detail, and the commands that reproduce it. The approvals are also read again from the chain in the browser, so a revocation since the report shows at once. |
+| `/versions/` | The registry, read in the browser: every record on chain with its state, its original fetched and hashed here, compared with `records.json`; every event of the contract. `?rpc=<url>` reads through another endpoint. |
 | `/verify/` | The four inputs, how to rerun `pcverify`, the seven steps grouped into the five links, what this proves and does not, FAQ. |
 
-### Staging is built but not linked
+### One set of pages, one environment at a time
 
-The public pages lead only to mainnet. `/staging/` and everything under it is still
-built and reachable by its URL, with an "internal" banner and a `noindex` robots tag,
-but the home page, the menu, `/check/` and `/verify/` do not offer it. Which
-environments count as internal is `INTERNAL_ENVS` in `src/lib/visibility.ts`.
+URLs carry no environment. Every page is built with a block per environment, and
+`<html data-env>` decides which one shows: mainnet unless something says otherwise.
+A script in `<head>` sets it before the page paints, so a browser on staging never
+flashes mainnet. In order, the environment comes from:
 
-Opening any page with `?internal` (or `?internal=1`) makes that browser show staging
-in the menu and among `/check/`'s services; `?internal=0`, or the button on the banner,
-undoes it. It is a localStorage preference, not access control: the site is static and
-staging's evidence and registry are public anyway.
+1. the URL: `?env=staging`, or a certificate page's own environment;
+2. the one this browser selected, with the switch or by a URL as above;
+3. mainnet.
+
+Opening any page with `?internal` (or `?internal=1`) shows a Mainnet / Staging switch
+in the header, and flipping it changes every page; the selection lasts on that
+browser. `?internal=0`, or the button on the banner, hides the switch again. Any other
+browser that follows a staging link (`?env=staging`, a staging certificate) sees
+staging with an "internal" banner and the switch, so it can go back; there the
+selection lasts only for the tab. Staging's certificate pages carry a `noindex`
+robots tag. Which environments are internal is `INTERNAL_ENVS` in
+`src/lib/visibility.ts`.
+
+None of this is access control: the site is static, every page carries staging's
+results, and staging's evidence and registry are public anyway. To share a page as
+staging shows it, add `?env=staging`.
 
 Why the gateway is private at all is explained on 0G Private Computer's own
 [Trusted Privacy](https://pc.0g.ai/trusted-privacy) page; this site links there

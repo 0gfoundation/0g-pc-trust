@@ -167,7 +167,7 @@ function Skel({ w, chip }: { w: number; chip?: boolean }) {
 }
 
 /** The records' shape while the chain is read, so the page does not jump when they land. */
-function RegistrySkeleton() {
+export function RegistrySkeleton() {
   return (
     <div role="status" aria-label="Reading the chain">
       <h2>Records</h2>

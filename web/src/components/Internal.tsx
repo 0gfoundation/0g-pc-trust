@@ -2,10 +2,10 @@
 
 // "Show staging on this browser": a display preference set by visiting any page with
 // ?internal (or ?internal=1) and cleared by ?internal=0. It is not access control:
-// staging's pages are built into the site and readable by anyone who has the URL.
-import { usePathname, useRouter } from 'next/navigation'
+// staging's results are built into every page and readable by anyone (?env=staging).
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { useEffect, useState } from 'react'
-import { ENV_KEY, INTERNAL_KEY, routeEnv } from '@/lib/visibility'
+import { ENV_KEY, INTERNAL_KEY } from '@/lib/visibility'
 
 const EVENT = 'pctrust-internal'
 
@@ -30,23 +30,38 @@ export function setInternal(on: boolean) {
 
 const ENV_EVENT = 'pctrust-env'
 
-function storedEnv(): string | null {
+/** Where a selection lasts: the browser on an internal one, this tab on any other. */
+function selectionStore(): Storage | null {
   try {
-    return window.localStorage.getItem(ENV_KEY)
+    return read() ? window.localStorage : window.sessionStorage
   } catch {
     return null
   }
 }
 
-/** Marks <html> with env (what env-agnostic pages show) and tells listeners. */
-function applyEnv(env: string, remember: boolean) {
-  if (remember) {
-    try {
-      window.localStorage.setItem(ENV_KEY, env)
-    } catch {
-      // Storage blocked: the switch lasts until the page is left.
-    }
+function remember(env: string) {
+  try {
+    selectionStore()?.setItem(ENV_KEY, env)
+  } catch {
+    // Storage blocked: the selection lasts until the page is left.
   }
+}
+
+function storedEnv(): string | null {
+  try {
+    return selectionStore()?.getItem(ENV_KEY) ?? null
+  } catch {
+    return null
+  }
+}
+
+/** The environment the current page belongs to (EnvPin), if any. */
+function pinnedEnv(): string | null {
+  return document.querySelector<HTMLElement>('[data-env-pin]')?.dataset.envPin ?? null
+}
+
+/** Marks <html> with env (what pages show) and tells listeners. */
+function applyEnv(env: string) {
   if (document.documentElement.dataset.env === env) return
   document.documentElement.dataset.env = env
   window.dispatchEvent(new CustomEvent(ENV_EVENT, { detail: env }))
@@ -65,29 +80,29 @@ export function useEnv(fallback: string): string {
 }
 
 /**
- * Keeps <html data-env> right across client-side navigation (the <head> script only runs
- * on a full load): a URL that names an environment sets it; elsewhere an internal browser
- * keeps the one it switched to and any other browser sees `fallback`.
+ * Applies envBootScript's rule on client-side navigation, which does not rerun it: the
+ * environment the URL names (?env= or the page's EnvPin) wins and is remembered; else the
+ * remembered one; else `fallback`. Needs a Suspense boundary (useSearchParams).
  */
 export function EnvSync({ envs, fallback }: { envs: string[]; fallback: string }) {
   const path = usePathname()
+  const q = useSearchParams()
   const internal = useInternal()
   useEffect(() => {
-    const fromRoute = routeEnv(path, envs)
-    const on = read()
-    const kept = on ? storedEnv() : null
-    const env = fromRoute ?? (kept && envs.includes(kept) ? kept : fallback)
-    applyEnv(env, on && !!fromRoute)
-  }, [path, envs, fallback, internal])
+    const named = [pinnedEnv(), q.get('env')].find((x): x is string => !!x && envs.includes(x))
+    if (named) remember(named)
+    const kept = storedEnv()
+    applyEnv(named ?? (kept && envs.includes(kept) ? kept : fallback))
+  }, [path, q, envs, fallback, internal])
   return null
 }
 
 /**
- * The Mainnet / Staging switch, shown (by CSS, on html[data-internal]) only on browsers
- * that asked for internal environments. It switches everything: pages without an
- * environment in their URL redraw for the new one; on /<env>/… it goes to the same page
- * of the other environment (a certificate page goes to that environment's overview,
- * since certificates are not shared).
+ * The Mainnet / Staging switch. CSS shows it to browsers that asked for internal
+ * environments, and to anyone looking at one. It switches everything; a URL that named
+ * the old environment no longer fits, so on a certificate page it goes to the new
+ * environment's certificates, and elsewhere it drops ?env= (and, on /check, the lookup
+ * that came with it).
  */
 export function EnvSwitch({ envs }: { envs: string[] }) {
   const path = usePathname()
@@ -100,9 +115,12 @@ export function EnvSwitch({ envs }: { envs: string[] }) {
           type="button"
           data-opt={e}
           onClick={() => {
-            applyEnv(e, true)
-            const from = routeEnv(path, envs)
-            if (from && from !== e) router.push(`/${e}/${/^\/[^/]+\/versions\//.test(path) ? 'versions/' : ''}`)
+            remember(e)
+            applyEnv(e)
+            const pin = pinnedEnv()
+            const named = new URLSearchParams(window.location.search).get('env')
+            if (pin && pin !== e) router.push('/certificates/')
+            else if (named && named !== e) router.replace(path, { scroll: false })
           }}
         >
           {title(e)}
@@ -110,6 +128,19 @@ export function EnvSwitch({ envs }: { envs: string[] }) {
       ))}
     </div>
   )
+}
+
+/**
+ * Renders children only while env is the selected environment, and `placeholder` until
+ * mounted. For blocks that do work in the browser (chain reads), which CSS hiding alone
+ * would still run.
+ */
+export function WhenSelected({ env, fallback, placeholder, children }: { env: string; fallback: string; placeholder: React.ReactNode; children: React.ReactNode }) {
+  const selected = useEnv(fallback)
+  const [mounted, setMounted] = useState(false)
+  useEffect(() => setMounted(true), [])
+  if (!mounted) return <>{placeholder}</>
+  return selected === env ? <>{children}</> : null
 }
 
 /** Whether this browser shows internal environments. False until mounted. */

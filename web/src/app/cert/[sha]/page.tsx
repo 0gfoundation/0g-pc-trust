@@ -2,6 +2,7 @@ import type { Metadata } from 'next'
 import { ArrowUpRight } from 'lucide-react'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
+import { EnvPin } from '@/components/EnvPin'
 import { LiveApproval } from '@/components/LiveApproval'
 import { OpenOnHash } from '@/components/OpenOnHash'
 import { Terminal } from '@/components/Terminal'
@@ -10,6 +11,7 @@ import { Badge, Kicker, ReportInputs, StatusIcon } from '@/components/ui'
 import { chainInfo } from '@/lib/chains'
 import { buildInputs, EVIDENCE_REPO, envReport, PCVERIFY_REPO } from '@/lib/reports'
 import { environments } from '@/lib/site'
+import { isInternal } from '@/lib/visibility'
 import {
   CHAIN,
   codeLabel,
@@ -26,31 +28,37 @@ import {
 
 export const dynamicParams = false
 
-// One page per certificate in the reports. A dynamic segment with no pages fails a static
-// export, so an environment without reports gets one placeholder that says so.
+// One page per certificate in the reports, across environments: a certificate belongs to
+// one domain, so its fingerprint alone names the environment. A dynamic segment with no
+// pages fails a static export, so a build without reports gets one placeholder.
 export function generateStaticParams() {
-  const out: { env: string; sha: string }[] = []
-  for (const e of environments()) {
-    const certs = envReport(e.name).certs
-    if (certs.length === 0) out.push({ env: e.name, sha: 'none' })
-    for (const c of certs) out.push({ env: e.name, sha: c.sha })
+  const out = environments().flatMap((e) => envReport(e.name).certs.map((c) => ({ sha: c.sha })))
+  return out.length ? out : [{ sha: 'none' }]
+}
+
+/** The environment whose report holds this certificate. */
+function envOf(sha: string): string | undefined {
+  return environments().find((e) => envReport(e.name).certs.some((c) => c.sha === sha))?.name
+}
+
+export async function generateMetadata({ params }: { params: Promise<{ sha: string }> }): Promise<Metadata> {
+  const { sha } = await params
+  const env = envOf(sha)
+  return {
+    title: `Certificate ${sha.slice(0, 12)}${env ? ` · ${env}` : ''} · PC Trust`,
+    ...(env && isInternal(env) ? { robots: { index: false, follow: false } } : {}),
   }
-  return out
 }
 
-export async function generateMetadata({ params }: { params: Promise<{ env: string; sha: string }> }): Promise<Metadata> {
-  const { env, sha } = await params
-  return { title: `Certificate ${sha.slice(0, 12)} · ${env} · PC Trust` }
-}
-
-export default async function CertPage({ params }: { params: Promise<{ env: string; sha: string }> }) {
-  const { env, sha } = await params
-  const r = envReport(env)
-  const c = r.doc?.certificates.find((x) => x.cert_sha256 === sha)
-  if (!c) {
-    if (sha === 'none') return <div className="notice info">No results for {env} yet.</div>
+export default async function CertPage({ params }: { params: Promise<{ sha: string }> }) {
+  const { sha } = await params
+  const env = envOf(sha)
+  if (!env) {
+    if (sha === 'none') return <div className="notice info">No results yet: this build of the site carries no reports.</div>
     notFound()
   }
+  const r = envReport(env)
+  const c = r.doc!.certificates.find((x) => x.cert_sha256 === sha)!
   const build = buildInputs()
   const st = STATUS[c.status]
   const [main, ...others] = c.records
@@ -58,8 +66,9 @@ export default async function CertPage({ params }: { params: Promise<{ env: stri
   const os = osLabel(main ?? null, r.labels)
   return (
     <>
+      <EnvPin env={env} />
       <div className="crumbs">
-        <Link href="/">Home</Link> / <Link href={`/${env}/`}>{env}</Link> / certificate
+        <Link href="/">Home</Link> / <Link href="/certificates/">Certificates</Link> / certificate
       </div>
 
       <section className={`verdict-hero tone-${st.tone}`}>
@@ -153,7 +162,7 @@ function Facts({ env, r, code, os, sha, domain }: { env: string; r: RecordReport
         <a href={`${EVIDENCE_REPO}/tree/evidence/evidence/dstack/${domain}/${sha}`}>
           Archived evidence <ArrowUpRight size={13} aria-hidden />
         </a>
-        <Link href={`/${env}/versions/`}>Approved versions</Link>
+        <Link href="/versions/">Approved versions</Link>
       </div>
     </>
   )
