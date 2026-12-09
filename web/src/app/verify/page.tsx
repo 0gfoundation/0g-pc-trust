@@ -4,7 +4,7 @@ import Link from 'next/link'
 import { Terminal } from '@/components/Terminal'
 import { EnvBlock } from '@/components/ui'
 import { chainInfo } from '@/lib/chains'
-import { PC } from '@/lib/links'
+import { NEW_TAB, PC } from '@/lib/links'
 import { domainOf, EVIDENCE_REPO, PCVERIFY_REPO } from '@/lib/reports'
 import { environments, REPO } from '@/lib/site'
 import { CHAIN, STEPS } from '@/lib/verdict'
@@ -21,7 +21,7 @@ export default function VerifyPage() {
         <h1>Don&apos;t trust this site. Rerun it.</h1>
         <p className="lead">
           Every result here comes from four public inputs. Run the same verifier over them and you get the same answers.
-          Why the gateway is private in the first place: <a href={`${PC}/trusted-privacy`}>Trusted Privacy</a>.
+          Why the gateway is private in the first place: <a href={`${PC}/trusted-privacy`} {...NEW_TAB}>Trusted Privacy</a>.
         </p>
       </header>
 
