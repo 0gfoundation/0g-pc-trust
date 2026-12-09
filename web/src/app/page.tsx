@@ -3,7 +3,8 @@ import Link from 'next/link'
 import { CertTimeline } from '@/components/CertTimeline'
 import { Terminal } from '@/components/Terminal'
 import { chainValues, TrustChain } from '@/components/TrustChain'
-import { Kicker, StatusIcon } from '@/components/ui'
+import { InternalBanner } from '@/components/InternalBanner'
+import { EnvBlock, Kicker, StatusIcon } from '@/components/ui'
 import { PC, PCVERIFY_REPO } from '@/lib/links'
 import { allReports, buildInputs, type EnvReport } from '@/lib/reports'
 import { environments } from '@/lib/site'
@@ -11,21 +12,17 @@ import { isInternal } from '@/lib/visibility'
 import { CHAIN_CLAIM, primaryRecord, STATUS } from '@/lib/verdict'
 
 export default function Home() {
-  const reports = allReports().filter((r) => !isInternal(r.env))
+  // One block per environment; the selected one shows (EnvBlock). Mainnet, unless an
+  // internal browser switched.
+  const reports = allReports()
   const build = buildInputs()
   const envs = environments()
-  const certs = reports.flatMap((r) => r.certs)
-  const checked = reports.map((r) => r.doc?.generated_at).filter(Boolean).sort().at(-1) ?? build?.built_at ?? ''
-  const now = checked || new Date().toISOString()
-
-  // The newest certificate of the first environment that has one, shown link by link.
-  const show = reports.find((r) => r.certs.length > 0)
-  const latest = show?.certs[0]
-  const latestReport = latest ? show!.doc!.certificates.find((c) => c.cert_sha256 === latest.sha) : undefined
-  const latestRecord = latestReport ? primaryRecord(latestReport) : null
 
   return (
     <>
+      {reports.filter((r) => isInternal(r.env)).map((r) => (
+        <InternalBanner key={r.env} env={r.env} selected />
+      ))}
       <section className="hero dotted">
         <span className="pill">
           <i className="live-dot" /> Live evidence · re-checked hourly
@@ -45,75 +42,18 @@ export default function Home() {
             Why this is private <ShieldCheck size={16} aria-hidden />
           </a>
         </div>
-        <div className="stats">
-          <Stat n={String(certs.length)} label="Certificates" />
-          <Stat n={String(certs.filter((c) => c.status === 'attested').length)} label="Verified" />
-          <Stat n={checked ? checked.slice(11, 16) : '—'} label="Last check (UTC)" />
-        </div>
-      </section>
-
-      <section className="envs">
         {reports.map((r) => (
-          <EnvCard key={r.env} r={r} hasRegistry={(envs.find((e) => e.name === r.env)?.deployments.length ?? 0) > 0} />
+          <EnvBlock key={r.env} env={r.env}>
+            <Stats r={r} fallback={build?.built_at ?? ''} />
+          </EnvBlock>
         ))}
       </section>
 
-      {latest && latestRecord ? (
-        <section>
-          <div className="section-head">
-            <h2>Every link, checked</h2>
-            <p className="muted">
-              The newest {show!.env} certificate,{' '}
-              <Link href={`/${show!.env}/cert/${latest.sha}/`} className="mono">
-                {latest.sha.slice(0, 12)}…
-              </Link>
-              , from its key to the approved versions it runs.
-            </p>
-          </div>
-          <div className="panel">
-            <p className="chain-claim">{CHAIN_CLAIM}</p>
-            <TrustChain
-              record={latestRecord}
-              values={chainValues(latestRecord, latest.sha, latest.code, latest.os)}
-              certPath={`/${show!.env}/cert/${latest.sha}/`}
-            />
-            <Link href="/verify/#steps" className="more chain-more">
-              How each link is checked <ArrowRight size={14} aria-hidden />
-            </Link>
-          </div>
-        </section>
-      ) : null}
-
-      <section>
-        <div className="section-head">
-          <h2>Certificate timeline</h2>
-          <p className="muted">One lane per gateway machine. Click a certificate to see how it was checked.</p>
-        </div>
-        <div className="panel timelines">
-          {reports.map((r) => (
-            <div key={r.env}>
-              <div className="tl-env">
-                <Kicker>{r.env}</Kicker> <span className="mono muted small">{r.domain}</span>
-              </div>
-              <CertTimeline env={r.env} certs={r.certs} now={now} />
-            </div>
-          ))}
-          <div className="legend">
-            <span title="Every step passed.">
-              <i className="sw tone-ok" /> Verified
-            </span>
-            <span title="Nothing contradicts it, but something the check needs is missing, so it is neither trusted nor untrusted.">
-              <i className="sw tone-warn" /> Incomplete
-            </span>
-            <span title="Something contradicts the claim.">
-              <i className="sw tone-bad" /> Failed
-            </span>
-            <Link href="/verify/#faq" className="legend-more">
-              What these mean
-            </Link>
-          </div>
-        </div>
-      </section>
+      {reports.map((r) => (
+        <EnvBlock key={r.env} env={r.env}>
+          <EnvHome r={r} hasRegistry={(envs.find((e) => e.name === r.env)?.deployments.length ?? 0) > 0} now={checkedAt(r, build?.built_at ?? '')} />
+        </EnvBlock>
+      ))}
 
       <section className="panel split">
         <div>
@@ -126,14 +66,18 @@ export default function Home() {
             Every input and step <ArrowRight size={14} aria-hidden />
           </Link>
         </div>
-        <Terminal
-          lines={[
-            'git clone --depth 1 --branch evidence https://github.com/0gfoundation/0g-pc-records',
-            `git clone ${PCVERIFY_REPO} && cd 0g-pc-e2ee/client`,
-            'go build -o pcverify ./cmd/pcverify',
-            './pcverify cert -all -archive ../../0g-pc-records -domain router-api.0g.ai',
-          ]}
-        />
+        {reports.map((r) => (
+          <EnvBlock key={r.env} env={r.env}>
+            <Terminal
+              lines={[
+                'git clone --depth 1 --branch evidence https://github.com/0gfoundation/0g-pc-records',
+                `git clone ${PCVERIFY_REPO} && cd 0g-pc-e2ee/client`,
+                'go build -o pcverify ./cmd/pcverify',
+                `./pcverify cert -all -archive ../../0g-pc-records -domain ${r.domain}`,
+              ]}
+            />
+          </EnvBlock>
+        ))}
       </section>
 
       <section className="links-grid">
@@ -153,6 +97,92 @@ export default function Home() {
           <ArrowRight size={16} aria-hidden />
         </Link>
       </section>
+    </>
+  )
+}
+
+/** When r was last checked: its report's time, else the site build's. */
+function checkedAt(r: EnvReport, built: string): string {
+  return r.doc?.generated_at || built || new Date().toISOString()
+}
+
+function Stats({ r, fallback }: { r: EnvReport; fallback: string }) {
+  const checked = r.doc?.generated_at || fallback
+  return (
+    <div className="stats">
+      <Stat n={String(r.certs.length)} label="Certificates" />
+      <Stat n={String(r.certs.filter((c) => c.status === 'attested').length)} label="Verified" />
+      <Stat n={checked ? checked.slice(11, 16) : '—'} label="Last check (UTC)" />
+    </div>
+  )
+}
+
+/** Everything on the home page that belongs to one environment. */
+function EnvHome({ r, hasRegistry, now }: { r: EnvReport; hasRegistry: boolean; now: string }) {
+  // Its newest certificate, shown link by link.
+  const latest = r.certs[0]
+  const latestReport = latest ? r.doc?.certificates.find((c) => c.cert_sha256 === latest.sha) : undefined
+  const latestRecord = latestReport ? primaryRecord(latestReport) : null
+  return (
+    <>
+        <section className="envs">
+          <EnvCard r={r} hasRegistry={hasRegistry} />
+        </section>
+
+        {latest && latestRecord ? (
+          <section>
+            <div className="section-head">
+              <h2>Every link, checked</h2>
+              <p className="muted">
+                The newest {r.env} certificate,{' '}
+                <Link href={`/${r.env}/cert/${latest.sha}/`} className="mono">
+                  {latest.sha.slice(0, 12)}…
+                </Link>
+                , from its key to the approved versions it runs.
+              </p>
+            </div>
+            <div className="panel">
+              <p className="chain-claim">{CHAIN_CLAIM}</p>
+              <TrustChain
+                record={latestRecord}
+                values={chainValues(latestRecord, latest.sha, latest.code, latest.os)}
+                certPath={`/${r.env}/cert/${latest.sha}/`}
+              />
+              <Link href="/verify/#steps" className="more chain-more">
+                How each link is checked <ArrowRight size={14} aria-hidden />
+              </Link>
+            </div>
+          </section>
+        ) : null}
+
+        <section>
+          <div className="section-head">
+            <h2>Certificate timeline</h2>
+            <p className="muted">One lane per gateway machine. Click a certificate to see how it was checked.</p>
+          </div>
+          <div className="panel timelines">
+            <div>
+              <div className="tl-env">
+                <Kicker>{r.env}</Kicker> <span className="mono muted small">{r.domain}</span>
+              </div>
+              <CertTimeline env={r.env} certs={r.certs} now={now} />
+            </div>
+            <div className="legend">
+              <span title="Every step passed.">
+                <i className="sw tone-ok" /> Verified
+              </span>
+              <span title="Nothing contradicts it, but something the check needs is missing, so it is neither trusted nor untrusted.">
+                <i className="sw tone-warn" /> Incomplete
+              </span>
+              <span title="Something contradicts the claim.">
+                <i className="sw tone-bad" /> Failed
+              </span>
+              <Link href="/verify/#faq" className="legend-more">
+                What these mean
+              </Link>
+            </div>
+          </div>
+        </section>
     </>
   )
 }

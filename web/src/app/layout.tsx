@@ -4,10 +4,11 @@ import { GeistPixelCircle } from 'geist/font/pixel/circle'
 import { GeistSans } from 'geist/font/sans'
 import { ArrowUpRight } from 'lucide-react'
 import Link from 'next/link'
-import { InternalFlag, InternalNavLinks } from '@/components/Internal'
+import { EnvSwitch, EnvSync, InternalFlag } from '@/components/Internal'
+import { EnvBlock } from '@/components/ui'
 import { PC } from '@/lib/links'
 import { environments, REPO } from '@/lib/site'
-import { isInternal } from '@/lib/visibility'
+import { envBootScript, envCSS, isInternal } from '@/lib/visibility'
 import './globals.css'
 
 export const metadata: Metadata = {
@@ -17,12 +18,22 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   const names = environments().map((e) => e.name)
-  const shown = names.filter((n) => !isInternal(n))
-  const internal = names.filter(isInternal)
+  // What a browser that has not switched sees: the first public environment (mainnet).
+  const fallback = names.find((n) => !isInternal(n)) ?? names[0] ?? ''
   return (
-    <html lang="en" className={`${GeistSans.variable} ${GeistMono.variable} ${GeistPixelCircle.variable}`}>
+    <html
+      lang="en"
+      className={`${GeistSans.variable} ${GeistMono.variable} ${GeistPixelCircle.variable}`}
+      data-env={fallback}
+      suppressHydrationWarning
+    >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: envBootScript(names, fallback, process.env.PAGES_BASE_PATH || '') }} />
+        <style dangerouslySetInnerHTML={{ __html: envCSS(names) }} />
+      </head>
       <body>
         <InternalFlag />
+        <EnvSync envs={names} fallback={fallback} />
         <header className="site">
           <div className="wrap">
             <Link href="/" className="brand">
@@ -32,15 +43,18 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               PC Trust
             </Link>
             <nav>
-              {shown.map((n) => (
-                <Link key={n} href={`/${n}/`}>
-                  {n[0]!.toUpperCase() + n.slice(1)}
-                </Link>
+              {names.map((n) => (
+                <EnvBlock key={n} env={n}>
+                  <Link href={`/${n}/`}>
+                    {n[0]!.toUpperCase() + n.slice(1)}
+                    {isInternal(n) ? <span className="tag internal-tag">internal</span> : null}
+                  </Link>
+                </EnvBlock>
               ))}
-              <InternalNavLinks envs={internal} />
               <Link href="/check/">Check a connection</Link>
               <Link href="/verify/">Verify</Link>
             </nav>
+            <EnvSwitch envs={names} />
             <a className="button small" href={PC}>
               Private Computer <ArrowUpRight size={14} aria-hidden />
             </a>
