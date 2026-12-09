@@ -6,49 +6,38 @@ A static Next.js export (`output: 'export'`), published to GitHub Pages by
 [`.github/workflows/web.yml`](../.github/workflows/web.yml) on every push to `main`
 that touches `web/`, `registry/`, `contracts/deployments.json` or the ABI.
 
-## What it shows today
+## What it shows
 
-For each environment in `contracts/deployments.json` (one page each: `/staging/`,
-`/mainnet/`), read in the visitor's browser:
+The site is in Chinese. Its pages:
 
-- **The contract**: publisher, guardian (and pending transfers), the timelock of each
-  kind, the current block.
-- **Every record on chain** (`recordCount` / `recordIdAt` / `getRecord`), with its
-  state at the current block: in its timelock, in force, retired, revoked or
-  compromised. Its version, contentURI and reviewURI come from its `Published` event,
-  which is the only place the contract emits them.
-- **Its original, hashed here**: the file its contentURI names at a commit is fetched
-  from `raw.githubusercontent.com` and its digest recomputed (`src/lib/records.ts`,
-  the same rule as `contracts/ops/sync.sh`) and compared with the one on chain. A
-  GATEWAY record lists the image of each service in its compose; an OS_IMAGE record
-  its measurements.
-- **Against `records.json`**: a record in force that the repository does not list is
-  flagged (it was published outside a merged pull request, or is about to be
-  retired); a listed one not on chain yet is shown apart.
-- **Activity**: every event of the contract, newest first, linked to the explorer.
+| Path | What it is |
+| --- | --- |
+| `/` | What the site is for, the state of each environment (from the certificate reports), how a certificate is judged, what is published. |
+| `/check/` | **Check a connection**: a time, and optionally a certificate's SHA-256 fingerprint, give the certificate(s) valid then, the CVM that held each (app and instance id), the version it ran and whether that was approved. It runs over the reports built into the page; nothing typed leaves the browser. |
+| `/<env>/` | Every archived certificate of the environment's domain and its result. |
+| `/<env>/cert/<sha256>/` | One certificate: the result in a sentence, the CVM, the code version and OS image with what approved them, the seven steps (GATEWAY-EVIDENCE.md §6) with pcverify's own detail, and the commands that reproduce it. The approvals are also read again from the chain in the browser, so a revocation since the report shows at once. |
+| `/<env>/versions/` | The registry, read in the browser: every record on chain with its state, its original fetched and hashed here, compared with `records.json`; every event of the contract. `?rpc=<url>` reads through another endpoint. |
+| `/verify/` | Every input and how to reproduce the results with `pcverify`, what each step checks, what this proves and does not, FAQ. |
 
-The RPC is the chain's public endpoint by default; `?rpc=<url>`, or the field on
-the page, reads through another. The page checks the endpoint serves the expected
-chain id.
+### The certificate reports
 
-## Planned
+[`web.yml`](../.github/workflows/web.yml) builds `pcverify` from 0g-pc-e2ee at the
+commit `PCVERIFY_REF` pins, runs `pcverify cert -all -json` over the evidence archive
+(0g-pc-records, branch `evidence`) for each domain in
+[`src/lib/domains.json`](src/lib/domains.json), and writes `web/reports/<env>.json`
+with `web/reports/build.json` (the evidence commit, the pcverify commit, the run).
+The site shows these inputs beside every result. It runs on every build and every
+hour, so the reports follow the archive; `web/reports/` is never committed.
 
-- **Registry**: filters by kind and status, the diff against the previous version.
-- **Build provenance** of a GATEWAY record's images, as the registry check reports it.
-- **Certificate check**: for a time range, every certificate valid for the domain
-  in Certificate Transparency, each traced through its evidence bundle and quote
-  to a trusted `OS_IMAGE` and `GATEWAY` entry at every reference block it was in
-  service, or flagged when it is not. Approved, retired, revoked and compromised
-  status are shown separately, so routine upgrades (retired) do not look like
-  incidents (revoked or compromised).
-- **Certificate transparency view**: the domain's certificates over time and their
-  evidence bundles, with known gaps marked.
+To build with reports locally, run the same command into `web/reports/` (or point
+`REPORTS_DIR` elsewhere). Without them every page still builds and says there is no
+result yet.
 
 ## Not a root of trust
 
-Everything this site shows comes from the chain, the published originals and
-self-authenticating evidence. Each check runs in the visitor's browser and can be
-repeated offline with the SDKs or `pcverify`.
+Everything this site shows comes from the chain, the published originals,
+self-authenticating evidence and an open-source verifier at a pinned commit.
+Anyone can run the same verifier over the same inputs and get the same result.
 
 ## Develop
 
@@ -57,7 +46,7 @@ cd web
 corepack enable
 pnpm install
 pnpm dev        # http://localhost:3000
-pnpm test       # digest and id rules, the ABI against contracts/abi, compose parsing
+pnpm test       # digest and id rules, the ABI, compose parsing, how a report is worded
 pnpm build      # out/; PAGES_BASE_PATH=/0g-pc-trust for the Pages path
 ```
 

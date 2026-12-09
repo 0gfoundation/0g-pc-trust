@@ -53,3 +53,6 @@ contracts/broadcast/
 .DS_Store
 .cache
 .swc
+
+# The certificate reports CI computes for the site (web.yml); never committed.
+web/reports/

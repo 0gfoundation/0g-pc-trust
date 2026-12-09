@@ -1,0 +1,118 @@
+// Build time only (Node): the certificate reports this site republishes. CI writes them
+// (.github/workflows/web.yml): `pcverify cert -all -json` over the evidence archive, one
+// document per environment, plus build.json naming the inputs. Without them (a local
+// build) the site says there is no result yet.
+import { existsSync, readFileSync } from 'node:fs'
+import path from 'node:path'
+import domains from './domains.json'
+import { environments } from './site'
+import {
+  codeLabel,
+  headline,
+  osLabel,
+  primaryRecord,
+  STATUS,
+  worstStatus,
+  type CertReport,
+  type CertStatus,
+  type Labels,
+  type ReportDocument,
+  type Tone,
+} from './verdict'
+
+const DIR = process.env.REPORTS_DIR || path.join(process.cwd(), 'reports')
+
+export { EVIDENCE_REPO, PCVERIFY_REPO } from './links'
+
+/** What the reports were computed from: written by the workflow beside them. */
+export interface BuildInputs {
+  evidence_commit: string
+  evidence_committed_at?: string
+  pcverify_commit: string
+  run_url?: string
+  built_at: string
+}
+
+/** A certificate, reduced to what a list or the lookup shows. Serializable. */
+export interface CertSummary {
+  env: string
+  domain: string
+  sha: string
+  status: CertStatus
+  label: string
+  tone: Tone
+  headline: string
+  notBefore: string
+  notAfter: string
+  issued: string
+  code: string
+  os: string
+  appId: string
+  instanceId: string
+}
+
+export interface EnvReport {
+  env: string
+  domain: string
+  doc: ReportDocument | null
+  certs: CertSummary[]
+  status: CertStatus | null
+  labels: Labels
+}
+
+export function domainOf(env: string): string {
+  return (domains as Record<string, string>)[env] ?? ''
+}
+
+export function buildInputs(): BuildInputs | null {
+  const p = path.join(DIR, 'build.json')
+  return existsSync(p) ? (JSON.parse(readFileSync(p, 'utf8')) as BuildInputs) : null
+}
+
+/** Record id → the version records.json gives it, for the environment's registry. */
+export function labelsOf(env: string): Labels {
+  const e = environments().find((x) => x.name === env)
+  const out: Labels = {}
+  for (const m of e?.manifest ?? []) out[m.id.slice(2).toLowerCase()] = m.version
+  return out
+}
+
+export function summarize(env: string, c: CertReport, labels: Labels): CertSummary {
+  const r = primaryRecord(c)
+  return {
+    env,
+    domain: c.domain,
+    sha: c.cert_sha256,
+    status: c.status,
+    label: STATUS[c.status].label,
+    tone: STATUS[c.status].tone,
+    headline: headline(c, labels),
+    notBefore: r?.not_before ?? '',
+    notAfter: r?.not_after ?? '',
+    issued: r?.issued ?? '',
+    code: codeLabel(r, labels),
+    os: osLabel(r, labels),
+    appId: r?.app_id ?? '',
+    instanceId: r?.instance_id ?? '',
+  }
+}
+
+export function envReport(env: string): EnvReport {
+  const domain = domainOf(env)
+  const labels = labelsOf(env)
+  const p = path.join(DIR, `${env}.json`)
+  if (!existsSync(p)) return { env, domain, doc: null, certs: [], status: null, labels }
+  const doc = JSON.parse(readFileSync(p, 'utf8')) as ReportDocument
+  if (doc.domain !== domain) throw new Error(`${p} is for ${doc.domain}, not ${domain}`)
+  // Newest first: the order a reader looks for.
+  const certs = doc.certificates.map((c) => summarize(env, c, labels)).sort((a, b) => (a.issued < b.issued ? 1 : -1))
+  return { env, domain, doc, certs, status: doc.certificates.length ? worstStatus(doc.certificates.map((c) => c.status)) : null, labels }
+}
+
+export function allReports(): EnvReport[] {
+  return environments().map((e) => envReport(e.name))
+}
+
+export function certReport(env: string, sha: string): CertReport | null {
+  return envReport(env).doc?.certificates.find((c) => c.cert_sha256 === sha) ?? null
+}

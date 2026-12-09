@@ -1,0 +1,106 @@
+import { describe, expect, it } from 'vitest'
+import {
+  approvalBasis,
+  codeLabel,
+  headline,
+  normalizeFingerprint,
+  validityAt,
+  worstStatus,
+  type Approval,
+  type CertReport,
+  type RecordReport,
+} from './verdict'
+
+const steps = (outcomes: string[]) =>
+  outcomes.map((o, i) => ({ step: `V${i + 1}`, title: '', outcome: o as RecordReport['steps'][number]['outcome'], detail: '' }))
+
+const approval = (outcome: Approval['outcome'], record_id: string, backfilled = false): Approval => ({
+  source: '',
+  outcome,
+  detail: '',
+  env: 'staging',
+  chain_id: 16602,
+  contract: '0xB6aE7aE1f2651e81E92889a51Ec73690AeD7C389',
+  block: 69939510,
+  record_id,
+  backfilled,
+})
+
+const rec = (over: Partial<RecordReport>): RecordReport => ({
+  quote_sha256: 'q',
+  outcome: 'pass',
+  steps: steps(['pass', 'pass', 'pass', 'pass', 'pass', 'pass', 'pass']),
+  not_before: '2026-12-03T08:54:25Z',
+  not_after: '2027-03-03T08:54:24Z',
+  ...over,
+})
+
+const cert = (status: CertReport['status'], records: RecordReport[]): CertReport => ({ domain: 'd', cert_sha256: 'c', status, records })
+
+const labels = { eccf: 'release-2026.12.03.1', '3095': 'dstack-0.6.5' }
+
+describe('labels', () => {
+  it('names the release the stand-in matched, else the registry record, else the hash', () => {
+    expect(codeLabel(rec({ release: 'release-2026.12.03.1' }), {})).toBe('release-2026.12.03.1')
+    expect(codeLabel(rec({ compose_approval: approval('approved', 'ECCF') }), labels)).toBe('release-2026.12.03.1')
+    expect(codeLabel(rec({ compose_hash: 'bb19c75e19907b84', compose_approval: approval('rejected', '0f6a') }), labels)).toBe('compose bb19c75e')
+  })
+})
+
+describe('approvalBasis', () => {
+  it('says which rule decided', () => {
+    expect(approvalBasis(undefined, '')).toContain('过渡期规则')
+    expect(approvalBasis(approval('approved', 'eccf', true), 'release-2026.12.03.1')).toBe(
+      'staging 公示合约 0xB6aE7a…中的记录「release-2026.12.03.1」：已批准（证书签发早于合约部署，按补录的记录判断）',
+    )
+    expect(approvalBasis(approval('rejected', '0f6a'), '')).toBe('staging 公示合约 0xB6aE7a…：没有批准这个版本')
+    expect(approvalBasis(approval('unknown', '0f6a'), '')).toContain('读取失败')
+  })
+})
+
+describe('headline', () => {
+  it('names the first failing step', () => {
+    const r = rec({ outcome: 'fail', steps: steps(['pass', 'pass', 'pass', 'pass', 'pass', 'fail', 'pass']) })
+    expect(headline(cert('attestation_failed', [r]), labels)).toBe('核对没有通过：运行的代码版本在证书签发时没有被批准。')
+  })
+  it('names the first incomplete step', () => {
+    const r = rec({ outcome: 'incomplete', steps: steps(['pass', 'pass', 'incomplete', 'pass', 'pass', 'pass', 'pass']) })
+    expect(headline(cert('attestation_incomplete', [r]), labels)).toContain('硬件报告无法核验')
+  })
+  it('says what passed', () => {
+    const r = rec({ release: 'release-2026.12.03.1', os_image: 'dstack-0.6.5' })
+    expect(headline(cert('attested', [r]), labels)).toContain('release-2026.12.03.1，系统镜像 dstack-0.6.5')
+  })
+  it('has no record to rest on', () => {
+    expect(headline(cert('no_record', []), labels)).toContain('没有这张证书的证明材料')
+  })
+})
+
+describe('normalizeFingerprint', () => {
+  const h = '05bd9f458eff6f6df0de3e5e0cf1c2a5bb84e688652a70809cbbdcd14c95c0ce'
+  it('accepts what browsers and openssl print', () => {
+    expect(normalizeFingerprint(h.toUpperCase().match(/../g)!.join(':'))).toBe(h)
+    expect(normalizeFingerprint(`sha256 Fingerprint=${h.toUpperCase().match(/../g)!.join(':')}`)).toBe(h)
+    expect(normalizeFingerprint(h.match(/../g)!.join(' '))).toBe(h)
+  })
+  it('refuses anything else', () => {
+    expect(normalizeFingerprint(h.slice(2))).toBeNull()
+    expect(normalizeFingerprint(`${h}00`)).toBeNull()
+    expect(normalizeFingerprint('')).toBeNull()
+  })
+})
+
+describe('validityAt and worstStatus', () => {
+  it('places a time against the validity', () => {
+    const r = rec({})
+    expect(validityAt(r, new Date('2026-12-01T00:00:00Z'))).toBe('before')
+    expect(validityAt(r, new Date('2026-12-05T00:00:00Z'))).toBe('valid')
+    expect(validityAt(r, new Date('2027-04-01T00:00:00Z'))).toBe('after')
+    expect(validityAt(null, new Date())).toBe('unknown')
+  })
+  it('orders statuses as pcverify does', () => {
+    expect(worstStatus(['attested', 'attestation_incomplete'])).toBe('attestation_incomplete')
+    expect(worstStatus(['attestation_incomplete', 'attestation_failed', 'no_record'])).toBe('attestation_failed')
+    expect(worstStatus([])).toBe('attested')
+  })
+})
