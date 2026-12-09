@@ -6,13 +6,14 @@ import { chainInfo } from '@/lib/chains'
 import { PC } from '@/lib/links'
 import { domainOf, EVIDENCE_REPO, PCVERIFY_REPO } from '@/lib/reports'
 import { environments, REPO } from '@/lib/site'
+import { isInternal } from '@/lib/visibility'
 import { CHAIN, STEPS } from '@/lib/verdict'
 
 export const metadata: Metadata = { title: 'Verify it yourself · PC Trust' }
 
 export default function VerifyPage() {
-  const envs = environments()
-  const registryEnv = envs.find((e) => e.deployments.length)?.name ?? envs[0]?.name
+  const envs = environments().filter((e) => !isInternal(e.name))
+  const registryEnv = envs[0]?.name
   return (
     <>
       <header className="page-head">

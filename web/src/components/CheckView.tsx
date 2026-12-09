@@ -9,6 +9,7 @@ import { fmtUTC, normalizeFingerprint } from '@/lib/verdict'
 import { Lock, Search } from 'lucide-react'
 import { CertRow } from './CertRow'
 import { CertTimeline } from './CertTimeline'
+import { useInternal } from './Internal'
 import { Terminal } from './Terminal'
 import { StatusIcon } from './ui'
 
@@ -16,6 +17,8 @@ interface EnvOption {
   env: string
   domain: string
   hasReport: boolean
+  /** Listed only on browsers that show internal environments, or when the link names it. */
+  internal: boolean
 }
 
 /** A datetime-local value in the visitor's zone, or in UTC → a Date. */
@@ -37,7 +40,7 @@ export function CheckView({ envs, certs, generatedAt }: { envs: EnvOption[]; cer
   const zone = typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : ''
 
   // The query string holds a submitted lookup, so a result can be linked to.
-  const qEnv = q.get('env') ?? envs[0]?.env ?? ''
+  const qEnv = q.get('env') ?? envs.find((o) => !o.internal)?.env ?? envs[0]?.env ?? ''
   const qT = q.get('t') ? new Date(q.get('t')!) : null
   const qFp = q.get('fp') ?? ''
 
@@ -66,6 +69,8 @@ export function CheckView({ envs, certs, generatedAt }: { envs: EnvOption[]; cer
     router.replace(`?${p.toString()}`, { scroll: false })
   }
 
+  const showInternal = useInternal()
+  const options = envs.filter((o) => !o.internal || showInternal || o.env === qEnv)
   const domain = envs.find((x) => x.env === env)?.domain
   return (
     <>
@@ -74,7 +79,7 @@ export function CheckView({ envs, certs, generatedAt }: { envs: EnvOption[]; cer
           <span className="step-n">1</span>
           <label>Service</label>
           <div className="seg" role="radiogroup">
-            {envs.map((o) => (
+            {options.map((o) => (
               <button type="button" key={o.env} className={env === o.env ? 'on' : ''} onClick={() => setEnv(o.env)} role="radio" aria-checked={env === o.env}>
                 {o.domain}
               </button>

@@ -19,6 +19,18 @@ Its pages:
 | `/<env>/versions/` | The registry, read in the browser: every record on chain with its state, its original fetched and hashed here, compared with `records.json`; every event of the contract. `?rpc=<url>` reads through another endpoint. |
 | `/verify/` | The four inputs, how to rerun `pcverify`, the seven steps grouped into the five links, what this proves and does not, FAQ. |
 
+### Staging is built but not linked
+
+The public pages lead only to mainnet. `/staging/` and everything under it is still
+built and reachable by its URL, with an "internal" banner and a `noindex` robots tag,
+but the home page, the menu, `/check/` and `/verify/` do not offer it. Which
+environments count as internal is `INTERNAL_ENVS` in `src/lib/visibility.ts`.
+
+Opening any page with `?internal` (or `?internal=1`) makes that browser show staging
+in the menu and among `/check/`'s services; `?internal=0`, or the button on the banner,
+undoes it. It is a localStorage preference, not access control: the site is static and
+staging's evidence and registry are public anyway.
+
 Why the gateway is private at all is explained on 0G Private Computer's own
 [Trusted Privacy](https://pc.0g.ai/trusted-privacy) page; this site links there
 rather than repeating it, and shows the evidence.

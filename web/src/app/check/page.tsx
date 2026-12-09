@@ -2,6 +2,7 @@ import type { Metadata } from 'next'
 import { Suspense } from 'react'
 import { CheckView } from '@/components/CheckView'
 import { allReports, buildInputs } from '@/lib/reports'
+import { isInternal } from '@/lib/visibility'
 
 export const metadata: Metadata = { title: 'Check a connection · PC Trust' }
 
@@ -17,7 +18,7 @@ export default function CheckPage() {
       </header>
       <Suspense>
         <CheckView
-          envs={reports.map((r) => ({ env: r.env, domain: r.domain, hasReport: !!r.doc }))}
+          envs={reports.map((r) => ({ env: r.env, domain: r.domain, hasReport: !!r.doc, internal: isInternal(r.env) }))}
           certs={reports.flatMap((r) => r.certs)}
           generatedAt={build?.built_at ?? reports.find((r) => r.doc)?.doc?.generated_at ?? ''}
         />
