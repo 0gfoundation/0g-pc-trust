@@ -3,6 +3,7 @@ import { ArrowUpRight } from 'lucide-react'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { LiveApproval } from '@/components/LiveApproval'
+import { OpenOnHash } from '@/components/OpenOnHash'
 import { Terminal } from '@/components/Terminal'
 import { chainValues, TrustChain } from '@/components/TrustChain'
 import { Badge, Kicker, ReportInputs, StatusIcon } from '@/components/ui'
@@ -10,6 +11,7 @@ import { chainInfo } from '@/lib/chains'
 import { buildInputs, EVIDENCE_REPO, envReport, PCVERIFY_REPO } from '@/lib/reports'
 import { environments } from '@/lib/site'
 import {
+  CHAIN,
   codeLabel,
   fmtUTC,
   headline,
@@ -75,11 +77,12 @@ export default async function CertPage({ params }: { params: Promise<{ env: stri
       {main ? (
         <>
           <div className="panel">
-            <TrustChain record={main} values={chainValues(main, sha, code, os)} />
+            <TrustChain record={main} values={chainValues(main, sha, code, os)} certPath="" />
           </div>
           <Facts env={env} r={main} code={code} os={os} sha={sha} domain={c.domain} />
           <h2>The seven steps</h2>
           <Steps r={main} />
+          <OpenOnHash />
         </>
       ) : (
         <div className="notice bad">The archive holds no evidence for this certificate.</div>
@@ -184,7 +187,7 @@ function Steps({ r }: { r: RecordReport }) {
         const plain = STEPS[i]
         return (
           <li key={s.step} className={`tone-${o.tone}`}>
-            <details>
+            <details data-link={CHAIN.find((l) => l.steps.includes(s.step))?.key}>
               <summary>
                 <StatusIcon tone={o.tone} />
                 <span className="n mono">{s.step}</span>

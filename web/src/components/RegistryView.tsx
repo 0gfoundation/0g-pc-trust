@@ -4,7 +4,7 @@ import { CircleAlert, CircleCheck, CircleDashed, CircleX, Landmark, Radio } from
 import { useEffect, useMemo, useState } from 'react'
 import type { Hex } from 'viem'
 import { loadSnapshot, type Activity, type ChainRecord, type Snapshot } from '@/lib/chain'
-import type { ChainInfo } from '@/lib/chains'
+import { readError, type ChainInfo } from '@/lib/chains'
 import { checkContent, composeImages, osFields, type ContentCheck } from '@/lib/content'
 import { kindName, platformName, stateOf, type StateKey } from '@/lib/records'
 import type { Environment, ManifestRecord } from '@/lib/site'
@@ -29,8 +29,10 @@ export function RegistryView({ env, chain }: { env: Environment; chain: ChainInf
   const [rpc, setRpc] = useState(chain.rpc)
   const [draft, setDraft] = useState(chain.rpc)
   const [snap, setSnap] = useState<Snapshot | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<{ short: string; full: string } | null>(null)
   const [checks, setChecks] = useState<Record<Hex, ContentCheck | 'checking'>>({})
+  // Bumped by "Read again": re-reading the same RPC changes no other state.
+  const [round, setRound] = useState(0)
 
   // ?rpc= names another endpoint for the same chain: nothing here depends on ours.
   useEffect(() => {
@@ -57,11 +59,11 @@ export function RegistryView({ env, chain }: { env: Environment; chain: ChainInf
           checkContent(r.kind, r.info.contentURI, r.digest).then((res) => live && setChecks((c) => ({ ...c, [r.id]: res })))
         }
       })
-      .catch((e: unknown) => live && setError(e instanceof Error ? e.message : String(e)))
+      .catch((e: unknown) => live && setError(readError(e)))
     return () => {
       live = false
     }
-  }, [chain, rpc, deployment])
+  }, [chain, rpc, deployment, round])
 
   const tx = (h: Hex) => (chain.explorer ? <a href={`${chain.explorer}/tx/${h}`}>{short(h)}</a> : <code>{short(h)}</code>)
   const addr = (a: Hex) =>
@@ -91,15 +93,15 @@ export function RegistryView({ env, chain }: { env: Environment; chain: ChainInf
           <div className="tiles four">
             <Tile k="Contract">{addr(deployment.address)}</Tile>
             <Tile k="Current block">
-              {snap ? snap.head.toString() : '…'}
+              {snap ? snap.head.toString() : <Skel w={110} />}
               <span className="sub">deployed at {deployment.fromBlock}{snap && snap.deployedAt !== BigInt(deployment.fromBlock) ? ` (the contract says ${snap.deployedAt})` : ''}</span>
             </Tile>
             <Tile k="Publisher">
-              {snap ? addr(snap.publisher) : '…'}
+              {snap ? addr(snap.publisher) : <Skel w={260} />}
               {snap && snap.pendingPublisher !== ZERO ? <span className="sub">transfer to {addr(snap.pendingPublisher)} pending</span> : null}
             </Tile>
             <Tile k="Guardian">
-              {snap ? addr(snap.guardian) : '…'}
+              {snap ? addr(snap.guardian) : <Skel w={260} />}
               {snap && snap.pendingGuardian !== ZERO ? <span className="sub">transfer to {addr(snap.pendingGuardian)} pending</span> : null}
             </Tile>
           </div>
@@ -112,12 +114,13 @@ export function RegistryView({ env, chain }: { env: Environment; chain: ChainInf
                     {t.pending ? ` (${t.pending.value} from block ${t.pending.activateAt})` : ''}
                   </span>
                 ))
-              : '…'}
+              : [0, 1, 2].map((i) => <Skel key={i} w={150} chip />)}
             <form
               className="rpc"
               onSubmit={(e) => {
                 e.preventDefault()
                 setRpc(draft.trim())
+                setRound((n) => n + 1)
               }}
             >
               <label htmlFor="rpc" className="kicker">RPC</label>
@@ -131,13 +134,44 @@ export function RegistryView({ env, chain }: { env: Environment; chain: ChainInf
             </p>
           ) : null}
 
-          {error ? <div className="notice bad" style={{ marginTop: 16 }}>Could not read the registry: {error}</div> : null}
-          {snap ? <Registry env={env} snap={snap} checks={checks} tx={tx} /> : !error ? <p className="muted">Reading the chain…</p> : null}
+          {error ? (
+            <div className="notice bad" style={{ marginTop: 16 }}>
+              Could not read the registry through {rpc}: <span title={error.full}>{error.short}</span>{' '}
+              <button type="button" className="inline-btn" onClick={() => setRound((n) => n + 1)}>
+                Read again
+              </button>
+            </div>
+          ) : null}
+          {snap ? <Registry env={env} snap={snap} checks={checks} tx={tx} /> : !error ? <RegistrySkeleton /> : null}
         </>
       )}
 
       {!deployment && env.manifest ? <Unpublished rows={env.manifest} /> : null}
     </>
+  )
+}
+
+/** A grey bar where a value will be; `chip` matches the timelock chips. */
+function Skel({ w, chip }: { w: number; chip?: boolean }) {
+  return <span className={chip ? 'skel chip-skel' : 'skel'} style={{ width: w }} aria-hidden />
+}
+
+/** The records' shape while the chain is read, so the page does not jump when they land. */
+function RegistrySkeleton() {
+  return (
+    <div role="status" aria-label="Reading the chain">
+      <h2>Records</h2>
+      <div className="record-grid">
+        {[0, 1, 2].map((i) => (
+          <div key={i} className="record-card">
+            <Skel w={90} />
+            <Skel w={200} />
+            <Skel w={260} />
+            <Skel w={170} />
+          </div>
+        ))}
+      </div>
+    </div>
   )
 }
 

@@ -1,7 +1,7 @@
 // Browser: what the registry contract holds, read straight from an RPC.
-import { createPublicClient, http, type Hex, type PublicClient } from 'viem'
+import { createPublicClient, type Hex, type PublicClient } from 'viem'
 import { registryAbi } from './abi'
-import { viemChain, type ChainInfo } from './chains'
+import { rpcTransport, viemChain, type ChainInfo } from './chains'
 import type { Lifecycle } from './records'
 
 export interface Info {
@@ -77,12 +77,13 @@ async function allLogs(client: PublicClient, address: Hex, from: bigint, to: big
 }
 
 export async function loadSnapshot(info: ChainInfo, rpc: string, address: Hex, fromBlock: number, toBlock: number | null): Promise<Snapshot> {
-  const client = createPublicClient({ chain: viemChain(info, rpc), transport: http(rpc) }) as PublicClient
-  const id = await client.getChainId()
+  const client = createPublicClient({ chain: viemChain(info, rpc), transport: rpcTransport(rpc) }) as PublicClient
+  const [id, head] = await Promise.all([client.getChainId(), client.getBlockNumber()])
   if (id !== info.id) throw new Error(`${rpc} serves chain ${id}, not ${info.id}`)
-  const head = await client.getBlockNumber()
   const reg = { address, abi: registryAbi } as const
 
+  // The event log does not depend on the contract's state: read it alongside.
+  const logsP = allLogs(client, address, BigInt(fromBlock), toBlock === null ? head : BigInt(toBlock))
   const [deployedAt, publisher, guardian, pendingPublisher, pendingGuardian, count, t0, t1, t2, p0, p1, p2] = await client.multicall({
     allowFailure: false,
     contracts: [
@@ -108,7 +109,7 @@ export async function loadSnapshot(info: ChainInfo, rpc: string, address: Hex, f
     allowFailure: false,
     contracts: ids.map((x) => ({ ...reg, functionName: 'getRecord' as const, args: [x] as const })),
   })
-  const logs = await allLogs(client, address, BigInt(fromBlock), toBlock === null ? head : BigInt(toBlock))
+  const logs = await logsP
 
   const activity: Activity[] = logs.map((l) => {
     const args = l.args as Record<string, unknown>
