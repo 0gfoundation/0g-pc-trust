@@ -1,5 +1,5 @@
 import type { Metadata } from 'next'
-import { InternalToggle } from '@/components/Internal'
+import { InternalBanner } from '@/components/InternalBanner'
 import { isInternal } from '@/lib/visibility'
 
 export async function generateMetadata({ params }: { params: Promise<{ env: string }> }): Promise<Metadata> {
@@ -11,16 +11,7 @@ export default async function EnvLayout({ children, params }: { children: React.
   const { env } = await params
   return (
     <>
-      {isInternal(env) ? (
-        <div className="internal-banner" role="note">
-          <span className="tag">internal</span>
-          <span>
-            <strong>Test environment.</strong> Not linked from the public site. Its results say nothing about the service
-            users reach.
-          </span>
-          <InternalToggle />
-        </div>
-      ) : null}
+      {isInternal(env) ? <InternalBanner env={env} /> : null}
       {children}
     </>
   )

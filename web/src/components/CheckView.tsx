@@ -3,13 +3,13 @@
 // The lookup runs over the certificate summaries built into this page: nothing the
 // visitor types leaves the browser.
 import { useRouter, useSearchParams } from 'next/navigation'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CertSummary } from '@/lib/reports'
 import { fmtUTC, normalizeFingerprint } from '@/lib/verdict'
 import { Lock, Search } from 'lucide-react'
 import { CertRow } from './CertRow'
 import { CertTimeline } from './CertTimeline'
-import { useInternal } from './Internal'
+import { useEnv } from './Internal'
 import { Terminal } from './Terminal'
 import { StatusIcon } from './ui'
 
@@ -40,11 +40,26 @@ export function CheckView({ envs, certs, generatedAt }: { envs: EnvOption[]; cer
   const zone = typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : ''
 
   // The query string holds a submitted lookup, so a result can be linked to.
-  const qEnv = q.get('env') ?? envs.find((o) => !o.internal)?.env ?? envs[0]?.env ?? ''
+  // Without ?env=, the environment this browser has selected (mainnet unless switched).
+  const fallback = envs.find((o) => !o.internal)?.env ?? envs[0]?.env ?? ''
+  const selected = useEnv(fallback)
+  const qEnv = q.get('env') ?? selected
   const qT = q.get('t') ? new Date(q.get('t')!) : null
   const qFp = q.get('fp') ?? ''
 
-  const [env, setEnv] = useState(qEnv)
+  const env = qEnv
+  // Flipping the site-wide switch wins over a linked ?env=: the lookup is for the other environment, so drop it.
+  // useEnv starts at the fallback and catches up to <html data-env> after mount; only a later change is a flip.
+  const lastSelected = useRef<string | null>(null)
+  useEffect(() => {
+    if (selected !== document.documentElement.dataset.env) return
+    if (lastSelected.current === null || lastSelected.current === selected) {
+      lastSelected.current = selected
+      return
+    }
+    lastSelected.current = selected
+    if (q.get('env') && q.get('env') !== selected) router.replace('?', { scroll: false })
+  }, [selected, q, router])
   const [utc, setUtc] = useState(false)
   const [time, setTime] = useState(qT && !Number.isNaN(qT.getTime()) ? toLocalInput(qT, false) : '')
   const [fp, setFp] = useState(qFp)
@@ -69,8 +84,8 @@ export function CheckView({ envs, certs, generatedAt }: { envs: EnvOption[]; cer
     router.replace(`?${p.toString()}`, { scroll: false })
   }
 
-  const showInternal = useInternal()
-  const options = envs.filter((o) => !o.internal || showInternal || o.env === qEnv)
+  // Which environment is checked follows the site-wide switch (or a linked ?env=); this only names its service.
+  const options = envs.filter((o) => o.env === env)
   const domain = envs.find((x) => x.env === env)?.domain
   return (
     <>
@@ -80,7 +95,7 @@ export function CheckView({ envs, certs, generatedAt }: { envs: EnvOption[]; cer
           <label>Service</label>
           <div className="seg" role="radiogroup">
             {options.map((o) => (
-              <button type="button" key={o.env} className={env === o.env ? 'on' : ''} onClick={() => setEnv(o.env)} role="radio" aria-checked={env === o.env}>
+              <button type="button" key={o.env} className={env === o.env ? 'on' : ''} role="radio" aria-checked={env === o.env}>
                 {o.domain}
               </button>
             ))}

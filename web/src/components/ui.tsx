@@ -50,3 +50,12 @@ export function ReportInputs({ doc, build }: { doc: ReportDocument | null; build
     </div>
   )
 }
+
+/**
+ * Content for one environment, shown only while that environment is selected (html
+ * data-env, set before paint; see lib/visibility.ts). Pages without an environment in
+ * their URL render one block per environment.
+ */
+export function EnvBlock({ env, children }: { env: string; children: React.ReactNode }) {
+  return <div data-env-block={env}>{children}</div>
+}

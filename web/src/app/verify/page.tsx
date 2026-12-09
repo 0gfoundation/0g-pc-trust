@@ -1,7 +1,9 @@
 import type { Metadata } from 'next'
 import { Archive, Check, FileCheck2, Landmark, Minus, Terminal as TerminalIcon } from 'lucide-react'
 import Link from 'next/link'
+import { InternalBanner } from '@/components/InternalBanner'
 import { Terminal } from '@/components/Terminal'
+import { EnvBlock } from '@/components/ui'
 import { chainInfo } from '@/lib/chains'
 import { PC } from '@/lib/links'
 import { domainOf, EVIDENCE_REPO, PCVERIFY_REPO } from '@/lib/reports'
@@ -12,10 +14,13 @@ import { CHAIN, STEPS } from '@/lib/verdict'
 export const metadata: Metadata = { title: 'Verify it yourself · PC Trust' }
 
 export default function VerifyPage() {
-  const envs = environments().filter((e) => !isInternal(e.name))
-  const registryEnv = envs[0]?.name
+  // One block per environment; the selected one shows (mainnet unless switched).
+  const envs = environments()
   return (
     <>
+      {envs.filter((e) => isInternal(e.name)).map((e) => (
+        <InternalBanner key={e.name} env={e.name} selected />
+      ))}
       <header className="page-head">
         <span className="kicker">Verify it yourself</span>
         <h1>Don&apos;t trust this site. Rerun it.</h1>
@@ -32,26 +37,28 @@ export default function VerifyPage() {
             Each certificate with its Intel hardware report, Intel&apos;s certificate chain and revocation lists, and a public
             timestamp. Written every 15 minutes by a public workflow.
           </Input>
-          <Input icon={<Landmark size={20} strokeWidth={1.6} />} title="Registry contract" href={`/${registryEnv}/versions/`} link="Browse approved versions" internal>
-            The approved code versions and OS images, with timelocks and revocations.{' '}
-            {envs.map((e) => {
-              const d = e.deployments.at(-1)
-              const c = chainInfo(e.chainId)
-              return (
-                <span key={e.name} className="nowrap-ish">
-                  {e.name}:{' '}
+          {envs.map((e) => {
+            const d = e.deployments.at(-1)
+            const c = chainInfo(e.chainId)
+            return (
+              <EnvBlock key={e.name} env={e.name}>
+                <Input icon={<Landmark size={20} strokeWidth={1.6} />} title="Registry contract" href={`/${e.name}/versions/`} link="Browse approved versions" internal>
+                  The approved code versions and OS images, with timelocks and revocations.{' '}
                   {d ? (
-                    <a href={`${c.explorer}/address/${d.address}`} className="mono">
-                      {d.address.slice(0, 10)}…
-                    </a>
+                    <>
+                      On {e.name}:{' '}
+                      <a href={`${c.explorer}/address/${d.address}`} className="mono">
+                        {d.address.slice(0, 10)}…
+                      </a>
+                      .
+                    </>
                   ) : (
-                    'not deployed yet'
+                    <>Not deployed on {e.name} yet.</>
                   )}
-                  .{' '}
-                </span>
-              )
-            })}
-          </Input>
+                </Input>
+              </EnvBlock>
+            )
+          })}
           <Input icon={<FileCheck2 size={20} strokeWidth={1.6} />} title="Published originals" href={`${REPO}/tree/main/registry`} link="0g-pc-trust/registry">
             The file behind each record and its code review. The chain stores only a hash; the versions page rehashes the file
             in your browser.
@@ -78,14 +85,18 @@ export default function VerifyPage() {
             </span>
           </div>
         </div>
-        <Terminal
-          lines={[
-            `git clone --depth 1 --branch evidence ${EVIDENCE_REPO}`,
-            `git clone ${PCVERIFY_REPO} && cd 0g-pc-e2ee/client`,
-            'go build -o pcverify ./cmd/pcverify',
-            `./pcverify cert -domain ${domainOf('mainnet')} -archive ../../0g-pc-records -all -json`,
-          ]}
-        />
+        {envs.map((e) => (
+          <EnvBlock key={e.name} env={e.name}>
+            <Terminal
+              lines={[
+                `git clone --depth 1 --branch evidence ${EVIDENCE_REPO}`,
+                `git clone ${PCVERIFY_REPO} && cd 0g-pc-e2ee/client`,
+                'go build -o pcverify ./cmd/pcverify',
+                `./pcverify cert -domain ${domainOf(e.name)} -archive ../../0g-pc-records -all -json`,
+              ]}
+            />
+          </EnvBlock>
+        ))}
       </section>
 
       <section id="steps">
