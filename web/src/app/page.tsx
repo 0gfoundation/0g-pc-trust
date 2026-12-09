@@ -8,7 +8,7 @@ import { PC, PCVERIFY_REPO } from '@/lib/links'
 import { allReports, buildInputs, type EnvReport } from '@/lib/reports'
 import { environments } from '@/lib/site'
 import { isInternal } from '@/lib/visibility'
-import { CHAIN_CLAIM, primaryRecord, STATUS } from '@/lib/verdict'
+import { primaryRecord, STATUS } from '@/lib/verdict'
 
 export default function Home() {
   const reports = allReports().filter((r) => !isInternal(r.env))
@@ -73,7 +73,6 @@ export default function Home() {
             </p>
           </div>
           <div className="panel">
-            <p className="chain-claim">{CHAIN_CLAIM}</p>
             <TrustChain record={latestRecord} values={chainValues(latestRecord, latest.sha, latest.code, latest.os)} />
             <Link href="/verify/#steps" className="more chain-more">
               How each link is checked <ArrowRight size={14} aria-hidden />
