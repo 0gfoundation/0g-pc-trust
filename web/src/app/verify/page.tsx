@@ -88,7 +88,7 @@ export default function VerifyPage() {
         />
       </section>
 
-      <section>
+      <section id="steps">
         <div className="section-head">
           <h2>Seven steps, five links</h2>
           <a href={`${PCVERIFY_REPO}/blob/main/protocol/GATEWAY-EVIDENCE.md`} className="more">
@@ -100,6 +100,7 @@ export default function VerifyPage() {
             <div key={l.key} className="guide-link">
               <span className="kicker">{l.kicker}</span>
               <strong>{l.title}</strong>
+              <p className="muted small">{l.plain}</p>
               {l.steps.map((id) => {
                 const s = STEPS.find((x) => x.step === id)!
                 return (
@@ -151,9 +152,10 @@ export default function VerifyPage() {
           <a href={`${REPO}/issues`}>report it</a>. Staging is a test environment and can have machines booted on an old
           version that take no traffic.
         </Faq>
-        <Faq q="How is “Could not finish” different from “Failed”?">
-          “Failed” means something contradicts the claim. “Could not finish” means nothing does, but something needed is
-          missing, for example the registry could not be read. It is neither trusted nor untrusted.
+        <Faq q="How is “Incomplete” different from “Failed”?">
+          “Failed” means something contradicts the claim. “Incomplete” means nothing does, but something the check needs is
+          missing: Intel’s collateral or a timestamp, the boot log, or a registry that could not be read. It is neither
+          trusted nor untrusted.
         </Faq>
         <Faq q="What is the difference between retired and revoked?">
           Retiring is routine: the old version is retired when a new one ships, and certificates issued before stay valid.

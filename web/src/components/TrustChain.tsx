@@ -23,10 +23,9 @@ export function TrustChain({ record, values }: { record: RecordReport | null; va
               <I size={20} strokeWidth={1.6} aria-hidden />
               <StatusIcon tone={tone} size={18} />
             </div>
-            <span className="kicker">
-              {l.kicker} · {l.steps.join(' ')}
-            </span>
+            <span className="kicker">{l.kicker}</span>
             <strong>{l.title}</strong>
+            <span className="plain">{l.plain}</span>
             <span className="value mono">{values[l.key] || '—'}</span>
             {why ? <span className="why">{why}</span> : null}
           </li>
@@ -41,9 +40,9 @@ export function chainValues(r: RecordReport | null, sha: string, code: string, o
   return {
     cert: `${short(sha, 12)}…`,
     intel: r?.timestamp
-      ? `Intel TDX · ${new Date(r.timestamp).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })}`
+      ? `attested ${new Date(r.timestamp).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })}`
       : 'Intel TDX',
-    boot: r?.app_id ? `app ${short(r.app_id, 10)}…` : '',
+    boot: r?.app_id ? `app id ${short(r.app_id, 10)}…` : '',
     code,
     os,
   }

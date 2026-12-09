@@ -45,7 +45,11 @@ Mono for numbers and hashes. Icons are `lucide-react`.
 The trust chain groups the seven steps into five links (`CHAIN` in
 [`src/lib/verdict.ts`](src/lib/verdict.ts)): certificate (V1, V2), signed by Intel
 (V3, V4), boot log (V5), code version (V6), OS image (V7). A link shows the worst
-outcome of its steps.
+outcome of its steps. Each link carries a one-line `plain` description; the step
+ids (V1–V7) are shown only where steps are listed one by one (the certificate page
+and `/verify`), because they match pcverify's output and the specification. A
+certificate whose check could not run to the end is labelled **Incomplete**: nothing
+contradicts it, but something the check needs is missing.
 
 ### The certificate reports
 

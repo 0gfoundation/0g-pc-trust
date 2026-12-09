@@ -8,7 +8,7 @@ import { PC, PCVERIFY_REPO } from '@/lib/links'
 import { allReports, buildInputs, type EnvReport } from '@/lib/reports'
 import { environments } from '@/lib/site'
 import { isInternal } from '@/lib/visibility'
-import { primaryRecord, STATUS } from '@/lib/verdict'
+import { CHAIN_CLAIM, primaryRecord, STATUS } from '@/lib/verdict'
 
 export default function Home() {
   const reports = allReports().filter((r) => !isInternal(r.env))
@@ -73,7 +73,11 @@ export default function Home() {
             </p>
           </div>
           <div className="panel">
+            <p className="chain-claim">{CHAIN_CLAIM}</p>
             <TrustChain record={latestRecord} values={chainValues(latestRecord, latest.sha, latest.code, latest.os)} />
+            <Link href="/verify/#steps" className="more chain-more">
+              How each link is checked <ArrowRight size={14} aria-hidden />
+            </Link>
           </div>
         </section>
       ) : null}
@@ -93,15 +97,18 @@ export default function Home() {
             </div>
           ))}
           <div className="legend">
-            <span>
+            <span title="Every step passed.">
               <i className="sw tone-ok" /> Verified
             </span>
-            <span>
-              <i className="sw tone-warn" /> Could not finish
+            <span title="Nothing contradicts it, but something the check needs is missing, so it is neither trusted nor untrusted.">
+              <i className="sw tone-warn" /> Incomplete
             </span>
-            <span>
+            <span title="Something contradicts the claim.">
               <i className="sw tone-bad" /> Failed
             </span>
+            <Link href="/verify/#faq" className="legend-more">
+              What these mean
+            </Link>
           </div>
         </div>
       </section>

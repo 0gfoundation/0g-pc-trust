@@ -68,7 +68,7 @@ export type Tone = 'ok' | 'warn' | 'bad' | ''
 
 export const STATUS: Record<CertStatus, { label: string; tone: Tone }> = {
   attested: { label: 'Verified', tone: 'ok' },
-  attestation_incomplete: { label: 'Could not finish', tone: 'warn' },
+  attestation_incomplete: { label: 'Incomplete', tone: 'warn' },
   attestation_failed: { label: 'Failed', tone: 'bad' },
   no_record: { label: 'No evidence', tone: 'bad' },
 }
@@ -209,7 +209,7 @@ export function headline(c: CertReport, labels: Labels): string {
       const why = i >= 0 ? STEPS[i]![want === 'fail' ? 'failed' : 'incomplete'] : ''
       return c.status === 'attestation_failed'
         ? `The check failed${why ? `: ${why}` : ''}.`
-        : `The check could not finish${why ? `: ${why}` : ''}. Nothing was found that contradicts it.`
+        : `The check is incomplete${why ? `: ${why}` : ''}. Nothing was found that contradicts it.`
     }
   }
 }
@@ -235,12 +235,21 @@ export function worstStatus(s: CertStatus[]): CertStatus {
 }
 
 /** The trust chain as a picture shows it: five links, each one or two of the seven steps. */
-export const CHAIN: { key: string; kicker: string; title: string; steps: string[] }[] = [
-  { key: 'cert', kicker: 'TLS · archived', title: 'Certificate', steps: ['V1', 'V2'] },
-  { key: 'intel', kicker: 'TDX quote', title: 'Signed by Intel', steps: ['V3', 'V4'] },
-  { key: 'boot', kicker: 'RTMR3 replay', title: 'Boot log', steps: ['V5'] },
-  { key: 'code', kicker: 'App-compose', title: 'Code version', steps: ['V6'] },
-  { key: 'os', kicker: 'MRTD · RTMR1-2', title: 'OS image', steps: ['V7'] },
+/** What the five links prove together, in one sentence. */
+export const CHAIN_CLAIM =
+  'Together, the five links show that this certificate’s key was created inside a genuine Intel TDX machine, running approved code on an approved OS image.'
+
+/**
+ * The five links of the trust chain. `plain` says what a link establishes, for a reader
+ * who does not know the registers in `kicker`; `steps` are the spec's step ids, shown
+ * only where steps are listed one by one (they match pcverify's output).
+ */
+export const CHAIN: { key: string; kicker: string; title: string; plain: string; steps: string[] }[] = [
+  { key: 'cert', kicker: 'TLS · archived', title: 'Certificate', plain: 'The evidence on file is this certificate’s, unaltered.', steps: ['V1', 'V2'] },
+  { key: 'intel', kicker: 'TDX quote', title: 'Signed by Intel', plain: 'A genuine Intel TDX machine vouches for this certificate.', steps: ['V3', 'V4'] },
+  { key: 'boot', kicker: 'RTMR3 replay', title: 'Boot log', plain: 'The machine wrote this log itself; it names the app it booted.', steps: ['V5'] },
+  { key: 'code', kicker: 'App-compose', title: 'Code version', plain: 'The code it ran was approved when the certificate was issued.', steps: ['V6'] },
+  { key: 'os', kicker: 'MRTD · RTMR1-2', title: 'OS image', plain: 'Its operating system is an approved image.', steps: ['V7'] },
 ]
 
 const STEP_RANK: Record<StepOutcome, number> = { pass: 0, skipped: 0, '': 1, incomplete: 2, fail: 3 }
