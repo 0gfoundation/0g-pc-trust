@@ -14,7 +14,7 @@ export function generateStaticParams() {
 
 export async function generateMetadata({ params }: { params: Promise<{ env: string }> }): Promise<Metadata> {
   const { env } = await params
-  return { title: `${env} certificates · 0G Verify` }
+  return { title: `${env} certificates · PC Trust` }
 }
 
 export default async function EnvPage({ params }: { params: Promise<{ env: string }> }) {

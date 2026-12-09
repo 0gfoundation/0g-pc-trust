@@ -12,7 +12,7 @@ export function generateStaticParams() {
 
 export async function generateMetadata({ params }: { params: Promise<{ env: string }> }): Promise<Metadata> {
   const { env } = await params
-  return { title: `${env} approved versions · 0G Verify` }
+  return { title: `${env} approved versions · PC Trust` }
 }
 
 export default async function VersionsPage({ params }: { params: Promise<{ env: string }> }) {
