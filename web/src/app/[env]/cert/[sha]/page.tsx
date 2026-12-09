@@ -1,13 +1,15 @@
 import type { Metadata } from 'next'
+import { ArrowUpRight } from 'lucide-react'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { LiveApproval } from '@/components/LiveApproval'
-import { Badge, ReportInputs, StatusIcon } from '@/components/ui'
+import { Terminal } from '@/components/Terminal'
+import { chainValues, TrustChain } from '@/components/TrustChain'
+import { Badge, Kicker, ReportInputs, StatusIcon } from '@/components/ui'
 import { chainInfo } from '@/lib/chains'
 import { buildInputs, EVIDENCE_REPO, envReport, PCVERIFY_REPO } from '@/lib/reports'
 import { environments } from '@/lib/site'
 import {
-  approvalBasis,
   codeLabel,
   fmtUTC,
   headline,
@@ -16,8 +18,7 @@ import {
   STATUS,
   STEP_OUTCOME,
   STEPS,
-  labelOf,
-  type Labels,
+  type Approval,
   type RecordReport,
 } from '@/lib/verdict'
 
@@ -51,60 +52,45 @@ export default async function CertPage({ params }: { params: Promise<{ env: stri
   const build = buildInputs()
   const st = STATUS[c.status]
   const [main, ...others] = c.records
+  const code = codeLabel(main ?? null, r.labels)
+  const os = osLabel(main ?? null, r.labels)
   return (
     <>
       <div className="crumbs">
-        <Link href="/">Home</Link> / <Link href={`/${env}/`}>{env}</Link> / certificate {short(sha, 12)}
+        <Link href="/">Home</Link> / <Link href={`/${env}/`}>{env}</Link> / certificate
       </div>
-      <h1>Certificate {short(sha, 12)}…</h1>
 
-      <div className={`card verdict tone-${st.tone}`}>
-        <div className={`status-line tone-${st.tone}`} style={{ margin: 0 }}>
-          <StatusIcon tone={st.tone} />
-          {st.label}
+      <section className={`verdict-hero tone-${st.tone}`}>
+        <StatusIcon tone={st.tone} size={56} />
+        <div>
+          <Kicker>
+            {env} · {c.domain}
+          </Kicker>
+          <h1>{st.label}</h1>
+          <p className="lead">{headline(c, r.labels)}</p>
+          <span className="mono muted small fp">{c.cert_sha256}</span>
         </div>
-        <p className="say">{headline(c, r.labels)}</p>
-      </div>
+      </section>
 
-      <h2>The certificate</h2>
-      <div className="card">
-        <dl className="kv">
-          <dt>Domain</dt>
-          <dd className="mono">{c.domain}</dd>
-          <dt>Fingerprint (SHA-256)</dt>
-          <dd className="mono">{c.cert_sha256}</dd>
-          {main ? (
-            <>
-              <dt>Valid</dt>
-              <dd>
-                {fmtUTC(main.not_before)} — {fmtUTC(main.not_after)}
-              </dd>
-              <dt>Issued</dt>
-              <dd>
-                {fmtUTC(main.issued)} <span className="muted">(its earliest Certificate Transparency timestamp; approval is judged at this time)</span>
-              </dd>
-            </>
-          ) : null}
-          <dt>Public records</dt>
-          <dd>
-            <a href={`https://crt.sh/?q=${c.cert_sha256}`}>Certificate Transparency</a>
-            {' · '}
-            <a href={`${EVIDENCE_REPO}/tree/evidence/evidence/dstack/${c.domain}/${c.cert_sha256}`}>archived evidence</a>
-          </dd>
-        </dl>
-      </div>
-
-      {main ? <RecordSection env={env} r={main} labels={r.labels} /> : <div className="notice bad" style={{ marginTop: 16 }}>The archive holds no evidence for this certificate.</div>}
+      {main ? (
+        <>
+          <div className="panel">
+            <TrustChain record={main} values={chainValues(main, sha, code, os)} />
+          </div>
+          <Facts env={env} r={main} code={code} os={os} sha={sha} domain={c.domain} />
+          <h2>The seven steps</h2>
+          <Steps r={main} />
+        </>
+      ) : (
+        <div className="notice bad">The archive holds no evidence for this certificate.</div>
+      )}
 
       {others.length > 0 ? (
         <>
-          <h2>Other evidence filed for this certificate ({others.length})</h2>
-          <p className="muted">
-            A certificate can have more than one hardware report on file. It is verified when one of them passes; the
-            others are listed all the same, since anyone can file evidence.
-          </p>
+          <h2>Other evidence filed ({others.length})</h2>
+          <p className="muted small">A certificate is verified when one of its reports passes; anyone can file more, so all are listed.</p>
           {others.map((o) => (
-            <details key={o.quote_sha256} className="faq">
+            <details key={o.quote_sha256} className="fold">
               <summary>
                 report <span className="mono">{short(o.quote_sha256, 12)}</span> · {o.outcome}
               </summary>
@@ -114,79 +100,79 @@ export default async function CertPage({ params }: { params: Promise<{ env: stri
         </>
       ) : null}
 
-      <h2>Reproduce this result</h2>
-      <div className="card">
-        <pre className="cmd">{`git clone --depth 1 --branch evidence ${EVIDENCE_REPO}
-git clone ${PCVERIFY_REPO}
-cd 0g-pc-e2ee/client/cmd/pcverify${r.doc?.pcverify.revision ? ` && git checkout ${r.doc.pcverify.revision}` : ''}
-go build .
-./pcverify cert -domain ${c.domain} -archive ../../../../0g-pc-records ${c.cert_sha256}`}</pre>
-        <ReportInputs doc={r.doc} build={build} />
-      </div>
+      <section className="panel split">
+        <div>
+          <h2>Reproduce this result</h2>
+          <p className="muted">Same evidence, same verifier, same answer.</p>
+          <ReportInputs doc={r.doc} build={build} />
+        </div>
+        <Terminal
+          lines={[
+            `git clone --depth 1 --branch evidence ${EVIDENCE_REPO}`,
+            `git clone ${PCVERIFY_REPO} && cd 0g-pc-e2ee/client${r.doc?.pcverify.revision ? ` && git checkout ${short(r.doc.pcverify.revision, 12)}` : ''}`,
+            'go build -o pcverify ./cmd/pcverify',
+            `./pcverify cert -domain ${c.domain} -archive ../../0g-pc-records ${c.cert_sha256}`,
+          ]}
+        />
+      </section>
     </>
   )
 }
 
-function RecordSection({ env, r, labels }: { env: string; r: RecordReport; labels: Labels }) {
-  const code = codeLabel(r, labels)
-  const os = osLabel(r, labels)
+function Facts({ env, r, code, os, sha, domain }: { env: string; r: RecordReport; code: string; os: string; sha: string; domain: string }) {
   const live = [
-    { what: 'Code version record', a: r.compose_approval },
-    { what: 'OS image record', a: r.os_image_approval },
+    { what: 'Code version', a: r.compose_approval },
+    { what: 'OS image', a: r.os_image_approval },
   ]
     // Only an approval can be undone since; a record never published has nothing to read.
     .filter((x) => x.a?.contract && x.a.outcome === 'approved')
     .map((x) => ({ what: x.what, contract: x.a!.contract!, recordId: x.a!.record_id, chainId: x.a!.chain_id }))
   return (
     <>
-      <h2>The machine that holds it</h2>
-      <div className="card">
-        <dl className="kv">
-          <dt>Machine</dt>
-          <dd>
-            {r.app_id ? (
-              <>
-                app <span className="mono">{r.app_id}</span>
-                <br />
-                instance <span className="mono">{r.instance_id}</span>
-              </>
-            ) : (
-              <span className="muted">unknown (the boot log did not verify)</span>
-            )}
-          </dd>
-          <dt>Code version</dt>
-          <dd>
-            {code || '—'}
-            {r.compose_hash ? <div className="mono muted small">compose {r.compose_hash}</div> : null}
-          </dd>
-          <dt>Approved by</dt>
-          <dd>{approvalBasis(r.compose_approval, labelOf(r.compose_approval, labels))}</dd>
-          <dt>OS image</dt>
-          <dd>{os || '—'}</dd>
-          <dt>Approved by</dt>
-          <dd>{approvalBasis(r.os_image_approval, labelOf(r.os_image_approval, labels))}</dd>
-          {r.timestamp ? (
-            <>
-              <dt>Report existed by</dt>
-              <dd>
-                {fmtUTC(r.timestamp)} <span className="muted">(a public Sigstore timestamp taken when it was archived)</span>
-              </dd>
-            </>
-          ) : null}
-        </dl>
-        <LiveApproval items={live} />
-        {live.length > 0 ? (
-          <p className="muted small" style={{ marginBottom: 0 }}>
-            The “now” rows were just read from {chainInfo(live[0]!.chainId).name} by your browser; the result above was
-            reached at the block of the check. Where they differ, the chain wins, and the next check updates the result.
-            See <Link href={`/${env}/versions/`}>all approved versions</Link>.
-          </p>
-        ) : null}
+      <div className="tiles">
+        <Tile k="Issued" v={fmtUTC(r.issued)} sub="first seen in CT; approval is judged here" />
+        <Tile k="Expires" v={fmtUTC(r.not_after)} />
+        <Tile k="Machine" v={r.app_id ? `app ${short(r.app_id, 12)}…` : 'unknown'} sub={r.instance_id ? `instance ${short(r.instance_id, 12)}…` : undefined} mono />
+        <Tile k="Code version" v={code || '—'} sub={approvalShort(r.compose_approval)} mono tone={tileTone(r.compose_approval)} />
+        <Tile k="OS image" v={os || '—'} sub={approvalShort(r.os_image_approval)} mono tone={tileTone(r.os_image_approval)} />
+        <Tile k="Hardware report existed by" v={fmtUTC(r.timestamp) || '—'} sub="public Sigstore timestamp" />
       </div>
-
-      <h2>The seven steps</h2>
-      <Steps r={r} />
+      {live.length > 0 ? (
+        <div className="panel live">
+          <Kicker>Still approved now? Read from {chainInfo(live[0]!.chainId).name} by your browser</Kicker>
+          <LiveApproval items={live} />
+        </div>
+      ) : null}
+      <div className="records-links">
+        <a href={`https://crt.sh/?q=${sha}`}>
+          Certificate Transparency <ArrowUpRight size={13} aria-hidden />
+        </a>
+        <a href={`${EVIDENCE_REPO}/tree/evidence/evidence/dstack/${domain}/${sha}`}>
+          Archived evidence <ArrowUpRight size={13} aria-hidden />
+        </a>
+        <Link href={`/${env}/versions/`}>Approved versions</Link>
+      </div>
     </>
+  )
+}
+
+function approvalShort(a: Approval | undefined): string {
+  if (!a) return 'Interim rule: matches a published release'
+  const where = `${a.env} registry ${short(a.contract ?? '', 6)}…`
+  const back = a.backfilled ? ' (backfilled record)' : ''
+  if (a.outcome === 'unknown') return `Could not read the ${where}`
+  return `${a.outcome === 'approved' ? 'Approved' : 'Not approved'} in the ${where}${back}`
+}
+
+const tileTone = (a: Approval | undefined) => (a ? STEP_OUTCOME[a.outcome === 'approved' ? 'pass' : a.outcome === 'rejected' ? 'fail' : 'incomplete'].tone : '')
+
+function Tile({ k, v, sub, mono, tone }: { k: string; v: string; sub?: string; mono?: boolean; tone?: string }) {
+  return (
+    <div className={`tile${tone ? ` tone-${tone}` : ''}`}>
+      <span className="kicker">{k}</span>
+      <span className={`v${mono ? ' mono' : ''}`}>{v}</span>
+      {sub ? <span className="sub">{sub}</span> : null}
+    </div>
   )
 }
 
@@ -197,14 +183,17 @@ function Steps({ r }: { r: RecordReport }) {
         const o = STEP_OUTCOME[s.outcome]
         const plain = STEPS[i]
         return (
-          <li key={s.step}>
-            <span className="n">{s.step}</span>
-            <div>
-              <strong>{plain?.title ?? s.title}</strong>
-              <div className="what">{plain?.what}</div>
-            </div>
-            <Badge tone={o.tone}>{o.label}</Badge>
-            <div className="detail">{s.detail}</div>
+          <li key={s.step} className={`tone-${o.tone}`}>
+            <details>
+              <summary>
+                <StatusIcon tone={o.tone} />
+                <span className="n mono">{s.step}</span>
+                <strong>{plain?.title ?? s.title}</strong>
+                <Badge tone={o.tone}>{o.label}</Badge>
+              </summary>
+              <p>{plain?.what}</p>
+              <code className="detail">{s.detail}</code>
+            </details>
           </li>
         )
       })}
