@@ -155,6 +155,11 @@ ol.chain .link.tone-warn .why { color: var(--warn); }
 .tl-bar.open { border-radius: 6px 0 0 6px; mask-image: linear-gradient(to right, #000 85%, rgba(0, 0, 0, 0.35)); }
 .tl-bar:hover { text-decoration: none; filter: brightness(1.1); }
 .tl-bar .tl-code { opacity: 0.75; }
+.tl-pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; }
+.tl-pager .show-more { margin-top: 0; display: inline-flex; align-items: center; gap: 4px; }
+.show-more:disabled { opacity: 0.4; cursor: default; }
+.tl-empty { margin: 8px 0 0 var(--tl-label); }
+.more-certs { margin-top: 12px; }
 .tl-now { position: absolute; top: 14px; bottom: 0; width: 0; border-left: 1px dashed var(--sand); }
 .tl-now span { position: absolute; top: -14px; left: 4px; font: 11px var(--mono); color: var(--sand); }
 .legend { display: flex; gap: 20px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }

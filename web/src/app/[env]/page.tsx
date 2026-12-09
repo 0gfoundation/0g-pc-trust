@@ -7,6 +7,9 @@ import { ReportInputs } from '@/components/ui'
 import { buildInputs, envReport } from '@/lib/reports'
 import { environments } from '@/lib/site'
 
+/** The newest certificates listed up front; the rest behind a fold (newest first). */
+const CERT_LIST_LIMIT = 20
+
 export const dynamicParams = false
 
 export function generateStaticParams() {
@@ -54,10 +57,22 @@ export default async function EnvPage({ params }: { params: Promise<{ env: strin
               </a>
             </div>
             <div className="cert-list">
-              {r.certs.map((c) => (
+              {r.certs.slice(0, CERT_LIST_LIMIT).map((c) => (
                 <CertRow key={c.sha} c={c} />
               ))}
             </div>
+            {r.certs.length > CERT_LIST_LIMIT ? (
+              <details className="fold more-certs">
+                <summary>
+                  Show {r.certs.length - CERT_LIST_LIMIT} earlier {r.certs.length - CERT_LIST_LIMIT === 1 ? 'certificate' : 'certificates'}
+                </summary>
+                <div className="cert-list">
+                  {r.certs.slice(CERT_LIST_LIMIT).map((c) => (
+                    <CertRow key={c.sha} c={c} />
+                  ))}
+                </div>
+              </details>
+            ) : null}
           </section>
 
           <div className="panel quiet">
