@@ -15,7 +15,6 @@ export default function Home() {
   const build = buildInputs()
   const envs = environments()
   const certs = reports.flatMap((r) => r.certs)
-  const machines = new Set(certs.map((c) => c.appId).filter(Boolean))
   const checked = reports.map((r) => r.doc?.generated_at).filter(Boolean).sort().at(-1) ?? build?.built_at ?? ''
   const now = checked || new Date().toISOString()
 
@@ -49,7 +48,6 @@ export default function Home() {
         <div className="stats">
           <Stat n={String(certs.length)} label="Certificates" />
           <Stat n={String(certs.filter((c) => c.status === 'attested').length)} label="Verified" />
-          <Stat n={String(machines.size)} label="Machines" />
           <Stat n={checked ? checked.slice(11, 16) : '—'} label="Last check (UTC)" />
         </div>
       </section>
