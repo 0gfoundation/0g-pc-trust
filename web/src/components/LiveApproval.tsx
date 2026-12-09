@@ -1,0 +1,79 @@
+'use client'
+
+// A report's approvals were read at the block it was computed at. This reads the same
+// records again now, in the visitor's browser, so a revocation since then shows before
+// the next rebuild does.
+import { useEffect, useState } from 'react'
+import { createPublicClient, http, type Hex } from 'viem'
+import { registryAbi } from '@/lib/abi'
+import { CHAINS, viemChain } from '@/lib/chains'
+import { stateOf, type StateKey } from '@/lib/records'
+
+interface Item {
+  what: string
+  contract: string
+  recordId: string
+  chainId: number
+}
+
+type Live = { key: StateKey; block: bigint; head: bigint } | { error: string } | null
+
+const SAY: Record<StateKey, { text: string; tone: string }> = {
+  'in-force': { text: '现在仍然有效', tone: 'ok' },
+  timelock: { text: '仍在等待期', tone: 'warn' },
+  retired: { text: '已退役（例行升级）：不影响签发时的批准', tone: '' },
+  revoked: { text: '已被撤销：依据它的证书不再可信', tone: 'bad' },
+  compromised: { text: '已被标记为失陷：依据它的证书不再可信', tone: 'bad' },
+}
+
+export function LiveApproval({ items }: { items: Item[] }) {
+  const [live, setLive] = useState<Live[]>(items.map(() => null))
+  useEffect(() => {
+    let on = true
+    items.forEach((it, i) => {
+      const info = CHAINS[it.chainId]
+      if (!info) return
+      const client = createPublicClient({ chain: viemChain(info, info.rpc), transport: http(info.rpc) })
+      Promise.all([
+        client.readContract({ address: it.contract as Hex, abi: registryAbi, functionName: 'getRecord', args: [`0x${it.recordId}` as Hex] }),
+        client.getBlockNumber(),
+      ])
+        .then(([r, head]) => {
+          const st = stateOf(r, head)
+          on && setLive((l) => l.map((x, j) => (j === i ? { ...st, head } : x)))
+        })
+        .catch((e: unknown) => on && setLive((l) => l.map((x, j) => (j === i ? { error: e instanceof Error ? e.message : String(e) } : x))))
+    })
+    return () => {
+      on = false
+    }
+  }, [items])
+
+  if (items.length === 0) return null
+  return (
+    <dl className="kv small" style={{ marginTop: 10 }}>
+      {items.map((it, i) => {
+        const l = live[i]
+        return (
+          <div key={it.recordId} style={{ display: 'contents' }}>
+            <dt>{it.what}（此刻）</dt>
+            <dd>
+              {!l ? (
+                <span className="muted">正在从链上读取…</span>
+              ) : 'error' in l ? (
+                <span className="muted" title={l.error}>
+                  读取失败
+                </span>
+              ) : (
+                <span className={`tone-${SAY[l.key].tone}`}>
+                  {SAY[l.key].text}
+                  <span className="muted">（区块 {l.head.toString()}）</span>
+                </span>
+              )}
+            </dd>
+          </div>
+        )
+      })}
+    </dl>
+  )
+}
