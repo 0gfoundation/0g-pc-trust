@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { DSTACK, digestOf, platformName, rawContentURL, recordId, scopeOf, stateOf } from './records'
+import { DSTACK, digestOf, foldRecords, platformName, rawContentURL, recordId, scopeOf, stateOf } from './records'
 
 const file = (p: string) => new Uint8Array(readFileSync(new URL(`../../../registry/staging/${p}`, import.meta.url)))
 
@@ -48,4 +48,22 @@ describe('stateOf', () => {
   it('revoked over retired', () => expect(stateOf({ ...r, ret: 150n, rev: 160n }, 200n).key).toBe('revoked'))
   it('compromised over revoked, from its block', () =>
     expect(stateOf({ ...r, rev: 160n, compromisedFrom: 120n }, 200n)).toEqual({ key: 'compromised', block: 120n }))
+})
+
+describe('foldRecords', () => {
+  const at = (name: string, l: Partial<{ eff: bigint; ret: bigint; rev: bigint; compromisedFrom: bigint }>) => ({
+    name, eff: 1n, ret: 0n, rev: 0n, compromisedFrom: 0n, ...l,
+  })
+  const rs = [
+    at('in force', {}),
+    at('retired', { ret: 5n }),
+    at('timelock', { eff: 50n }),
+    at('revoked', { rev: 6n }),
+    at('compromised', { rev: 7n, compromisedFrom: 2n }),
+  ]
+  it('folds retired and revoked, keeps the rest in order', () => {
+    const { shown, folded } = foldRecords(rs, 10n)
+    expect(shown.map((r) => r.name)).toEqual(['in force', 'timelock', 'compromised'])
+    expect(folded.map((r) => r.name)).toEqual(['retired', 'revoked'])
+  })
 })
