@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import {
   approvalBasis,
+  CHAIN,
   codeLabel,
   headline,
+  linkOutcome,
+  linkReason,
   normalizeFingerprint,
   validityAt,
   worstStatus,
   type Approval,
   type CertReport,
   type RecordReport,
+  type StepOutcome,
 } from './verdict'
 
 const steps = (outcomes: string[]) =>
@@ -102,5 +106,29 @@ describe('validityAt and worstStatus', () => {
     expect(worstStatus(['attested', 'attestation_incomplete'])).toBe('attestation_incomplete')
     expect(worstStatus(['attestation_incomplete', 'attestation_failed', 'no_record'])).toBe('attestation_failed')
     expect(worstStatus([])).toBe('attested')
+  })
+})
+
+describe('the trust chain', () => {
+  const rec = (outcomes: StepOutcome[]): RecordReport => ({
+    quote_sha256: 'q',
+    outcome: 'pass',
+    steps: outcomes.map((o, i) => ({ step: `V${i + 1}`, title: '', outcome: o, detail: `d${i + 1}` })),
+  })
+  it('covers each of the seven steps exactly once', () => {
+    expect(CHAIN.flatMap((l) => l.steps).sort()).toEqual(['V1', 'V2', 'V3', 'V4', 'V5', 'V6', 'V7'])
+  })
+  it('takes the worst step of a link', () => {
+    const r = rec(['pass', 'pass', 'pass', 'incomplete', 'pass', 'fail', 'skipped'])
+    expect(linkOutcome(r, ['V3', 'V4'])).toBe('incomplete')
+    expect(linkOutcome(r, ['V6'])).toBe('fail')
+    expect(linkOutcome(r, ['V7'])).toBe('skipped')
+    expect(linkOutcome(null, ['V1'])).toBe('')
+    expect(linkOutcome(rec([]), ['V1'])).toBe('')
+  })
+  it('says why a link did not pass', () => {
+    const r = rec(['pass', 'pass', 'pass', 'pass', 'pass', 'fail', 'pass'])
+    expect(linkReason(r, ['V6'])).toBe('the code version it ran was not approved when the certificate was issued')
+    expect(linkReason(r, ['V1', 'V2'])).toBe('')
   })
 })

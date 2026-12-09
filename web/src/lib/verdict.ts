@@ -233,3 +233,34 @@ export function worstStatus(s: CertStatus[]): CertStatus {
   const rank: Record<CertStatus, number> = { attested: 0, attestation_incomplete: 1, attestation_failed: 2, no_record: 2 }
   return s.reduce<CertStatus>((w, x) => (rank[x] > rank[w] ? x : w), 'attested')
 }
+
+/** The trust chain as a picture shows it: five links, each one or two of the seven steps. */
+export const CHAIN: { key: string; kicker: string; title: string; steps: string[] }[] = [
+  { key: 'cert', kicker: 'TLS · archived', title: 'Certificate', steps: ['V1', 'V2'] },
+  { key: 'intel', kicker: 'TDX quote', title: 'Signed by Intel', steps: ['V3', 'V4'] },
+  { key: 'boot', kicker: 'RTMR3 replay', title: 'Boot log', steps: ['V5'] },
+  { key: 'code', kicker: 'App-compose', title: 'Code version', steps: ['V6'] },
+  { key: 'os', kicker: 'MRTD · RTMR1-2', title: 'OS image', steps: ['V7'] },
+]
+
+const STEP_RANK: Record<StepOutcome, number> = { pass: 0, skipped: 0, '': 1, incomplete: 2, fail: 3 }
+
+/** One link's outcome: the worst of its steps; a link with no steps run is ''. */
+export function linkOutcome(r: RecordReport | null, steps: string[]): StepOutcome {
+  if (!r) return ''
+  const got = r.steps.filter((s) => steps.includes(s.step))
+  if (got.length === 0) return ''
+  return got.reduce<StepOutcome>((w, s) => (STEP_RANK[s.outcome] > STEP_RANK[w] ? s.outcome : w), got[0]!.outcome)
+}
+
+/** Why a link did not pass, in the words of its first failing step, or ''. */
+export function linkReason(r: RecordReport | null, steps: string[]): string {
+  if (!r) return ''
+  for (const s of r.steps) {
+    if (!steps.includes(s.step)) continue
+    const plain = STEPS.find((p) => p.step === s.step)
+    if (s.outcome === 'fail') return plain?.failed ?? s.detail
+    if (s.outcome === 'incomplete') return plain?.incomplete ?? s.detail
+  }
+  return ''
+}
