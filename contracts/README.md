@@ -326,7 +326,21 @@ A `GATEWAY` record approves a compose, and the compose names images by digest; t
 digest says nothing about which code it is. So both modes check the images of every
 `GATEWAY` record that no deployment of the environment has approved yet, against
 [`registry/provenance.json`](../registry/provenance.json), and list each image and
-what it is in the summary:
+what it is in the summary. The images are the services' `image`s, read by parsing
+the compose (mikefarah `yq`, preinstalled on GitHub's runners; anchors expanded as
+the YAML spec has them), not by matching lines: a flow mapping, a quoted key, a value
+on the next line or `image :` would slip past a line match, and an image missed is an
+image approved. The compose is refused outright if it
+
+- has a service with `build`, `extends` or `provider`, or without a string `image`,
+  or whose `image` interpolates (`$`);
+- has a top-level key other than `services`, `volumes`, `networks`, `configs`,
+  `secrets`, `name`, `version` and `x-*` (so no `include`, no `models`);
+- has a duplicate key, or more than one YAML document;
+- names, anywhere a line match finds `image:` (comments aside), an image that is no
+  service's: a cross-check that the parse and the text agree.
+
+Then:
 
 - every image is pinned by digest;
 - an image of ours (its name starts with the policy's `owned`) is listed in the

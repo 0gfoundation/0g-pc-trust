@@ -2,7 +2,7 @@
 # test.sh — runs deploy.sh, op.sh and sync.sh against a local anvil (chain id 16602) on a copy
 # of deployments.json: every refusal, then a deployment, publications, a retirement,
 # a deployment that fails after sending and its recovery, and a replacement. CI runs
-# it; so can you, with Foundry on PATH.
+# it; so can you, with Foundry and yq (github.com/mikefarah/yq) on PATH.
 set -euo pipefail
 OPS=$(cd "$(dirname "$0")" && pwd)
 PORT=${PORT:-8595}
@@ -514,6 +514,65 @@ with9 "$(ours 9 "$OURS:latest")"
 refuses "not pinned by digest" sync check
 with9 '{"name":"gateway","v":9}'
 refuses "not an app-compose.json" sync check
+
+# The compose is parsed, not grepped: an image in any YAML spelling is checked, and
+# a service that runs something other than a named image is refused.
+# compose9 TEXT: v9 runs the good gateway beside services TEXT (indented 2).
+compose9() { with9 "$(jq -nc --arg i "$OURS@$(dg a)" --arg t "$1" '{name: "gateway", v: 9, docker_compose_file: ("services:\n  gateway:\n    image: " + $i + "\n" + $t)}')"; }
+EVIL=ghcr.io/0gfoundation/evil:latest
+compose9 "  gw: {image: $EVIL}"
+refuses "| v9 | \`$EVIL\` | **not pinned by digest** |" sync check
+compose9 "  gw:
+    \"image\": $EVIL"
+refuses "| v9 | \`$EVIL\` | **not pinned by digest** |" sync check
+compose9 "  gw:
+    image:
+      $EVIL"
+refuses "| v9 | \`$EVIL\` | **not pinned by digest** |" sync check
+compose9 "  gw:
+    image : $EVIL"
+refuses "| v9 | \`$EVIL\` | **not pinned by digest** |" sync check
+compose9 "  gw:
+    build: https://github.com/attacker/x.git"
+refuses "docker_compose_file refused: service gw has build" sync check
+compose9 "  gw:
+    extends: {file: base.yml, service: gw}"
+refuses "docker_compose_file refused: service gw has extends" sync check
+compose9 "  gw:
+    restart: always"
+refuses "docker_compose_file refused: service gw has no image string" sync check
+compose9 "  gw:
+    image: ghcr.io/x@\${DIGEST}"
+refuses "docker_compose_file refused: service gw's image interpolates" sync check
+compose9 "include:
+  - https://github.com/attacker/x.git"
+refuses "docker_compose_file refused: top-level include" sync check
+compose9 "---
+services:
+  gw:
+    image: $EVIL"
+refuses "docker_compose_file refused: 2 YAML documents, not one" sync check
+compose9 "  gw:
+    image: $OURS@$(dg a)
+    image: $EVIL"
+refuses "docker_compose_file refused: a duplicate key" sync check
+compose9 "  gw:
+    build: https://github.com/attacker/x.git
+  gw:
+    image: $OURS@$(dg a)"
+refuses "docker_compose_file refused: a duplicate key" sync check
+compose9 "  gw:
+    image: $OURS@$(dg a)
+    command: |
+      image: $EVIL"
+refuses "docker_compose_file refused: the text names $EVIL where no service's image is" sync check
+# A key beside a merge key wins over the anchor's (YAML spec): the anchor's image is
+# not the service's, so the cross-check refuses it.
+with9 "$(jq -nc --arg i "$OURS@$(dg a)" --arg e "$EVIL" '{name: "gateway", v: 9, docker_compose_file: ("x-evil: &evil\n  image: " + $e + "\nservices:\n  gateway:\n    image: " + $i + "\n    <<: *evil\n")}')"
+refuses "docker_compose_file refused: the text names $EVIL where no service's image is" sync check
+# Anchors are expanded: a service's image may come from one.
+with9 "$(jq -nc --arg i "$OURS@$(dg a)" '{name: "gateway", v: 9, docker_compose_file: ("x-gw: &gw\n  image: " + $i + "\nservices:\n  gateway:\n    <<: *gw\n")}')"
+out=$(sync check) && grep -qF "| v9 | \`$OURS@$(dg a)\` | built by" <<<"$out" && ok "an image from an anchor is checked" || bad "anchor: $out"
 
 # Merged all the same (check is not a required status), apply publishes nothing for it.
 with9 "$(ours 9 "$OURS@$(dg b)")"

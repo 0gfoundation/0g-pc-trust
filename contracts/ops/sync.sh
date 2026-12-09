@@ -303,21 +303,62 @@ image_provenance() {
 	echo "built by \`$(jq -r .buildSignerURI <<<"$cert" | sed "s#^https://github.com/$repo/##")\` from [\`$repo@${commit:0:10}\`]($SERVER/$repo/commit/$commit), on $branch"
 }
 
-# gateway_images VERSION FILE: checks the images FILE's compose names, adding a row
-# per image to IMAGES; fails if any is refused.
+# compose_images COMPOSE: prints the image of each of COMPOSE's services, one per line
+# (sorted, unique); fails, printing why, unless every service plainly names one. The
+# file is parsed (yq), not grepped: a flow mapping, a quoted key, a value on the next
+# line, `image :` and anchors are all YAML a line match misses, and an image missed
+# would be one approved. Anything that brings in a container some other way is
+# refused: `build`, `extends`, `provider`, a service with no image string, an image
+# that interpolates (`$`), a top-level key compose may read beyond services,
+# volumes, networks, configs, secrets, name, version and x-* (`include`, `models`, …),
+# a duplicate key, and more than one document. As a cross-check, an image a line match finds in the
+# text (comments aside) that is no service's image refuses it too, should YAML be
+# read one way here and another by the deployment (or sit in an anchor or a string).
+compose_images() {
+	local json n why imgs
+	# Merge keys as the YAML spec (and compose) has them: a key written beside `<<` wins.
+	json=$(yq -p=yaml -o=json -I=0 --yaml-fix-merge-anchor-to-spec=true 'explode(.)' 2>/dev/null <<<"$1") || { echo "not YAML"; return 1; }
+	n=$(grep -c . <<<"$json")
+	[ "$n" = 1 ] || { echo "$n YAML documents, not one"; return 1; }
+	# A duplicate key is read as one value here and may be another there.
+	[ "$(yq -p=yaml '[.. | select(tag == "!!map") | (keys | length) != (keys | unique | length)] | any' 2>/dev/null <<<"$1")" = false ] ||
+		{ echo "a duplicate key"; return 1; }
+	why=$(jq -r 'if type != "object" then "not a mapping"
+		else ([keys[] | select(test("^(services|volumes|networks|configs|secrets|name|version|x-.*)$") | not)]) as $k
+		| if $k != [] then "top-level \($k | join(", "))"
+		elif (.services | type) != "object" or (.services | length) == 0 then "no services"
+		else [.services | to_entries[] | .key as $s | .value
+			| if type != "object" then "service \($s) is not a mapping"
+			elif ([keys[] | select(. == "build" or . == "extends" or . == "provider")] | length) > 0 then
+				"service \($s) has \([keys[] | select(. == "build" or . == "extends" or . == "provider")] | join(", "))"
+			elif (.image | type) != "string" then "service \($s) has no image string"
+			elif (.image | test("[$[:space:]]")) then "service \($s)'"'"'s image interpolates" else empty end]
+			| join("; ") end end' <<<"$json")
+	[ -z "$why" ] || { echo "$why"; return 1; }
+	imgs=$(jq -r '.services[].image' <<<"$json" | sort -u)
+	why=$(sed -E 's/(^|[[:space:]])#.*$//' <<<"$1" |
+		grep -oE "(^|[[:space:]{,-])[\"']?image[\"']?[[:space:]]*:[[:space:]]*[\"']?[^\"'[:space:],}#]+" |
+		sed -E "s/.*image[\"']?[[:space:]]*:[[:space:]]*[\"']?//" | sort -u | comm -23 - <(echo "$imgs") | paste -sd, -)
+	[ -z "$why" ] || { echo "the text names $why where no service's image is"; return 1; }
+	echo "$imgs"
+}
+
+# gateway_images VERSION FILE: checks the images of FILE's docker_compose_file, adding a
+# row per image to IMAGES; fails if any is refused, or the compose is.
 IMAGES=()
 gateway_images() {
-	local compose img v bad=0 imgs
+	local compose img v bad=0 out imgs
 	policy
+	yq --version 2>/dev/null | grep -q mikefarah || die "needs yq (github.com/mikefarah/yq) on PATH"
 	compose=$(content "$2" | jq -er '.docker_compose_file | strings' 2>/dev/null) || {
 		IMAGES+=("| $1 | (none) | **not an app-compose.json: no docker_compose_file** |")
 		return 1
 	}
-	mapfile -t imgs < <(sed -nE "s/^[[:space:]]*-?[[:space:]]*image:[[:space:]]*[\"']?([^\"'[:space:]#]+).*/\1/p" <<<"$compose" | sort -u)
-	if [ "${#imgs[@]}" = 0 ]; then
-		IMAGES+=("| $1 | (none) | **no image in docker_compose_file** |")
+	out=$(compose_images "$compose") || {
+		IMAGES+=("| $1 | (none) | **docker_compose_file refused: ${out//|/\\|}** |")
 		return 1
-	fi
+	}
+	mapfile -t imgs <<<"$out"
 	for img in "${imgs[@]}"; do
 		v=$(image_provenance "$img") || bad=1
 		IMAGES+=("| $1 | \`$img\` | $v |")
