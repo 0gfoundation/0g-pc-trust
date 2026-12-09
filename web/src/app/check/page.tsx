@@ -3,7 +3,7 @@ import { Suspense } from 'react'
 import { CheckView } from '@/components/CheckView'
 import { allReports, buildInputs } from '@/lib/reports'
 
-export const metadata: Metadata = { title: 'Check a connection · 0G Verify' }
+export const metadata: Metadata = { title: 'Check a connection · PC Trust' }
 
 export default function CheckPage() {
   const reports = allReports()

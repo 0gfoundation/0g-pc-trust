@@ -4,7 +4,7 @@ import { environments, REPO } from '@/lib/site'
 import './globals.css'
 
 export const metadata: Metadata = {
-  title: '0G Verify',
+  title: 'PC Trust',
   description: "The 0G Private Computer gateway's certificates, approved versions and verification results: all public, all reproducible.",
 }
 
@@ -16,7 +16,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <header className="site">
           <div className="wrap">
             <Link href="/" className="brand">
-              <span className="mark" aria-hidden>◆</span> 0G Verify
+              <span className="mark" aria-hidden>◆</span> PC Trust
             </Link>
             <nav>
               <Link href="/check/">Check a connection</Link>

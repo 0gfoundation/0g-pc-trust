@@ -5,7 +5,7 @@ import { domainOf, EVIDENCE_REPO, PCVERIFY_REPO } from '@/lib/reports'
 import { environments, REPO } from '@/lib/site'
 import { STEPS } from '@/lib/verdict'
 
-export const metadata: Metadata = { title: 'Verify it yourself · 0G Verify' }
+export const metadata: Metadata = { title: 'Verify it yourself · PC Trust' }
 
 export default function VerifyPage() {
   const envs = environments()
