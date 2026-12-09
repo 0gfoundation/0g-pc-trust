@@ -36,7 +36,7 @@ export default async function EnvPage({ params }: { params: Promise<{ env: strin
           <div className="stat-row">
             <Stat n={r.certs.length} label="Archived" />
             <Stat n={count('attested')} label="Verified" tone="ok" />
-            <Stat n={incomplete} label="Could not finish" tone={incomplete ? 'warn' : ''} />
+            <Stat n={incomplete} label="Incomplete" tone={incomplete ? 'warn' : ''} />
             <Stat n={failed} label="Failed" tone={failed ? 'bad' : ''} />
           </div>
 

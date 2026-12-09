@@ -118,6 +118,10 @@ describe('the trust chain', () => {
   it('covers each of the seven steps exactly once', () => {
     expect(CHAIN.flatMap((l) => l.steps).sort()).toEqual(['V1', 'V2', 'V3', 'V4', 'V5', 'V6', 'V7'])
   })
+  it('says in plain words what every link establishes', () => {
+    for (const l of CHAIN) expect(l.plain).toMatch(/\.$/)
+    for (const l of CHAIN) expect(l.plain).not.toMatch(/\bV\d\b|RTMR|MRTD/)
+  })
   it('takes the worst step of a link', () => {
     const r = rec(['pass', 'pass', 'pass', 'incomplete', 'pass', 'fail', 'skipped'])
     expect(linkOutcome(r, ['V3', 'V4'])).toBe('incomplete')
