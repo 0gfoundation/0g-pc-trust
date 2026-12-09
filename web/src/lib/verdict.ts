@@ -236,6 +236,13 @@ export function worstStatus(s: CertStatus[]): CertStatus {
 
 /** The trust chain as a picture shows it: five links, each one or two of the seven steps. */
 /**
+ * What the five links check, in one sentence. "Check", not "show": it sits above the
+ * newest certificate's chain whatever that certificate's result is.
+ */
+export const CHAIN_CLAIM =
+  'The five links check that this certificate’s key was created inside a genuine Intel TDX machine, running approved code on an approved OS image.'
+
+/**
  * The five links of the trust chain. `plain` says what a link establishes, for a reader
  * who does not know the registers in `kicker`; `steps` are the spec's step ids, shown
  * only where steps are listed one by one (they match pcverify's output).
