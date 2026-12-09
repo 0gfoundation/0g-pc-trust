@@ -160,7 +160,7 @@ function Result({ env, domain, t, fp, certs, generatedAt }: { env: string; domai
         </div>
       ) : (
         <div className={`notice ${allOk ? 'ok' : 'warn'}`}>
-          At {fmtUTC(t.toISOString())}, {valid.length} certificate{valid.length === 1 ? ' was' : 's were'} valid for {domain}
+          At {fmtUTC(t.toISOString())}, {valid.length} certificate{valid.length === 1 ? ' was' : 's were'} valid for {domain}{' '}
           (the gateway runs blue and green sides, each with its own certificate). Your connection used one of them; a
           fingerprint pins down which.{' '}
           {allOk ? 'Whichever it was, it verified.' : 'Not all of them verified, so use the fingerprint to see which one you had.'}
@@ -171,6 +171,10 @@ function Result({ env, domain, t, fp, certs, generatedAt }: { env: string; domai
           <CertCard key={c.sha} c={c} />
         ))}
       </div>
+      <p className="muted small">
+        Only archived certificates are listed here. For every certificate Certificate Transparency has logged for this
+        domain, see <a href={`https://crt.sh/?q=${domain}`}>crt.sh</a>.
+      </p>
     </>
   )
 }

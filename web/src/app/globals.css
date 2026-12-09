@@ -118,7 +118,7 @@ td.nowrap { white-space: nowrap; }
 .notice.ok { background: var(--ok-bg); color: var(--ok); }
 .notice.info { background: var(--neutral-bg); color: var(--text); }
 
-.verdict { border-left: 4px solid var(--border); }
+.card.verdict { border-left: 4px solid var(--border); color: var(--text); }
 .verdict.tone-ok { border-left-color: var(--ok); }
 .verdict.tone-warn { border-left-color: var(--warn); }
 .verdict.tone-bad { border-left-color: var(--bad); }
