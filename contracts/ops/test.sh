@@ -263,7 +263,7 @@ rm "$SD/gateway/v1.json"
 gw 2 >"$SD/gateway/v2.json"
 manifest '[{"kind":"OS_IMAGE","version":"dstack-0.6.5","file":"os-image/dstack-0.6.5.json"},{"kind":"GATEWAY","version":"v2","file":"gateway/v2.json"}]'
 refuses "retired by the pull request that adds v2, of the same kind" env PR_LABELS=registry-retire BASE="$BASE_SHA" "$OPS/sync.sh" staging check
-# Merged anyway (the check is not required): apply publishes v2 and holds v1.
+# Merged anyway (check bypassed): apply publishes v2 and holds v1.
 commit "replace v1 by v2" https://github.com/example/trust/pull/20 registry-retire
 n=$(nonce)
 refuses "held beside its replacement (v2, published in this same run)" sync apply
@@ -574,7 +574,7 @@ refuses "docker_compose_file refused: the text names $EVIL where no service's im
 with9 "$(jq -nc --arg i "$OURS@$(dg a)" '{name: "gateway", v: 9, docker_compose_file: ("x-gw: &gw\n  image: " + $i + "\nservices:\n  gateway:\n    <<: *gw\n")}')"
 out=$(sync check) && grep -qF "| v9 | \`$OURS@$(dg a)\` | built by" <<<"$out" && ok "an image from an anchor is checked" || bad "anchor: $out"
 
-# Merged all the same (check is not a required status), apply publishes nothing for it.
+# Merged all the same (check bypassed), apply publishes nothing for it.
 with9 "$(ours 9 "$OURS@$(dg b)")"
 commit "add v9, unattested" https://github.com/example/trust/pull/11
 n=$(nonce)
