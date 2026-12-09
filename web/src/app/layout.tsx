@@ -7,7 +7,7 @@ import Link from 'next/link'
 import { Suspense } from 'react'
 import { EnvSwitch, EnvSync, InternalFlag } from '@/components/Internal'
 import { InternalBanner } from '@/components/InternalBanner'
-import { PC } from '@/lib/links'
+import { NEW_TAB, PC } from '@/lib/links'
 import { environments, REPO } from '@/lib/site'
 import { envBootScript, envCSS, isInternal } from '@/lib/visibility'
 import './globals.css'
@@ -52,7 +52,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               <Link href="/verify/">Verify</Link>
             </nav>
             <EnvSwitch envs={names} />
-            <a className="button small" href={PC}>
+            <a className="button small" href={PC} {...NEW_TAB}>
               Private Computer <ArrowUpRight size={14} aria-hidden />
             </a>
           </div>
@@ -76,7 +76,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               open-source <code>pcverify</code>, and anyone can rerun it.
             </p>
             <nav>
-              <a href={`${PC}/trusted-privacy`}>Why this is private</a>
+              <a href={`${PC}/trusted-privacy`} {...NEW_TAB}>Why this is private</a>
               <Link href="/verify/">Verify it yourself</Link>
               <a href={REPO}>Source</a>
             </nav>

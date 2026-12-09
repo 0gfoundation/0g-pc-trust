@@ -4,7 +4,7 @@ import { CertTimeline } from '@/components/CertTimeline'
 import { Terminal } from '@/components/Terminal'
 import { chainValues, TrustChain } from '@/components/TrustChain'
 import { EnvBlock, Kicker, StatusIcon } from '@/components/ui'
-import { PC, PCVERIFY_REPO } from '@/lib/links'
+import { NEW_TAB, PC, PCVERIFY_REPO } from '@/lib/links'
 import { allReports, buildInputs, type EnvReport } from '@/lib/reports'
 import { environments } from '@/lib/site'
 import { CHAIN_CLAIM, primaryRecord, STATUS } from '@/lib/verdict'
@@ -33,7 +33,7 @@ export default function Home() {
           <Link href="/check/" className="button">
             Check a connection <ArrowRight size={16} aria-hidden />
           </Link>
-          <a href={`${PC}/trusted-privacy`} className="button ghost">
+          <a href={`${PC}/trusted-privacy`} {...NEW_TAB} className="button ghost">
             Why this is private <ShieldCheck size={16} aria-hidden />
           </a>
         </div>
@@ -76,7 +76,7 @@ export default function Home() {
       </section>
 
       <section className="links-grid">
-        <a href={`${PC}/trusted-privacy`}>
+        <a href={`${PC}/trusted-privacy`} {...NEW_TAB}>
           <strong>Why this is private</strong>
           <span>What the gateway TEE protects, and what it does not prove.</span>
           <ArrowUpRight size={16} aria-hidden />
