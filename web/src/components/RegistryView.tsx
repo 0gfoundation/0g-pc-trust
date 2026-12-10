@@ -83,7 +83,7 @@ export function RegistryView({ env, chain }: { env: Environment; chain: ChainInf
   return (
     <>
       <p className="lead">
-        A code version or OS image is approved once it is published to the registry contract and its timelock has passed.
+        A code version or OS image is approved once it is published to the registry contract.
       </p>
       {!deployment ? (
         <div className="panel empty">
@@ -117,15 +117,18 @@ export function RegistryView({ env, chain }: { env: Environment; chain: ChainInf
             </Tile>
           </div>
           <div className="timelocks">
-            <span className="kicker">Timelocks</span>
-            {snap
-              ? snap.timelocks.map((t) => (
+            {/* Every timelock is 0 today, so none is shown; one that is set, or a change on its way, appears here. */}
+            {snap && snap.timelocks.some((t) => t.value > 0n || t.pending) ? (
+              <>
+                <span className="kicker">Timelocks</span>
+                {snap.timelocks.map((t) => (
                   <span key={t.kind} className="chip">
                     {kindName(t.kind)}: {t.value.toString()} blocks
                     {t.pending ? ` (${t.pending.value} from block ${t.pending.activateAt})` : ''}
                   </span>
-                ))
-              : [0, 1, 2].map((i) => <Skel key={i} w={150} chip />)}
+                ))}
+              </>
+            ) : null}
             <form
               className="rpc"
               onSubmit={(e) => {
