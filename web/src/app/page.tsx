@@ -6,7 +6,7 @@ import { Terminal } from '@/components/Terminal'
 import { chainValues, TrustChain } from '@/components/TrustChain'
 import { EnvBlock, Kicker, StatusIcon } from '@/components/ui'
 import { NEW_TAB, PC, PCVERIFY_REPO } from '@/lib/links'
-import { tallyCT } from '@/lib/ct'
+import { certView } from '@/lib/ct'
 import { allReports, buildInputs, ctReport, type EnvReport } from '@/lib/reports'
 import { environments } from '@/lib/site'
 import { CHAIN_CLAIM, primaryRecord, STATUS, type Tone } from '@/lib/verdict'
@@ -108,12 +108,12 @@ function Stats({ r, fallback }: { r: EnvReport; fallback: string }) {
   // Every valid certificate, as Certificate Transparency lists them; the archive alone
   // only in a build without that check.
   const ct = ctReport(r.env)
-  const t = ct ? tallyCT(ct) : null
+  const v = ct ? certView(ct, r.certs, fallback || checked) : null
   return (
     <>
       <div className="stats">
-        <Stat n={String(t ? t.total : r.certs.length)} label={t ? 'Valid certificates' : 'Archived certificates'} />
-        <Stat n={String(t ? t.by.verified : r.certs.filter((c) => c.status === 'attested').length)} label="Verified in a TEE" />
+        <Stat n={String(v ? v.total : r.certs.length)} label={v ? 'Valid certificates' : 'Archived certificates'} />
+        <Stat n={String(v ? v.verified : r.certs.filter((c) => c.status === 'attested').length)} label="Verified in a TEE" />
         <Stat n={checked ? checked.slice(11, 16) : '—'} label={checked ? `Last check · ${checked.slice(0, 10)} UTC` : 'Last check'} />
       </div>
       {checked ? <Stale at={checked} /> : null}
@@ -205,10 +205,10 @@ const TONE_RANK: Record<Tone, number> = { '': 0, ok: 1, warn: 2, bad: 3 }
 function EnvCard({ r, hasRegistry }: { r: EnvReport; hasRegistry: boolean }) {
   const ok = r.certs.filter((c) => c.status === 'attested').length
   const ct = ctReport(r.env)
-  const t = ct ? tallyCT(ct) : null
+  const v = ct ? certView(ct, r.certs, buildInputs()?.built_at || r.doc?.generated_at || '') : null
   // A certificate nothing explains outweighs every archived one that verifies.
   const certTone = r.status ? STATUS[r.status].tone : ''
-  const tone = t && TONE_RANK[t.tone] > TONE_RANK[certTone] ? t.tone : certTone
+  const tone = v && TONE_RANK[v.tone] > TONE_RANK[certTone] ? v.tone : certTone
   const latest = r.certs[0]
   return (
     <Link href="/certificates/" className={`env-card tone-${tone}`}>
@@ -241,11 +241,11 @@ function EnvCard({ r, hasRegistry }: { r: EnvReport; hasRegistry: boolean }) {
           <dd>{hasRegistry ? 'On-chain registry' : 'Interim rule'}</dd>
         </div>
       </dl>
-      <div className={`env-ct tone-${t?.tone ?? ''}`}>
-        <StatusIcon tone={t?.tone ?? ''} size={15} />
+      <div className={`env-ct tone-${v?.tone ?? ''}`}>
+        <StatusIcon tone={v?.tone ?? ''} size={15} />
         <span>
           Certificate Transparency:{' '}
-          {!t ? 'not checked in this build' : t.alerts.length ? `${t.alerts.length} of ${t.total} need attention` : `all ${t.total} valid certificates accounted for`}
+          {!v ? 'not checked in this build' : v.attention ? `${v.attention} of ${v.total} need attention` : `all ${v.total} valid certificates accounted for`}
         </span>
       </div>
       <span className="more">

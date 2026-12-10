@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { groupOf, lastExpiry, tallyCT, type CTCert, type CTStatus } from './ct'
+import { certView, groupOf, lastExpiry, tallyCT, type CTCert, type CTStatus } from './ct'
 
 const cert = (status: CTStatus, sha = status): CTCert => ({
   cert_sha256: sha,
@@ -38,5 +38,23 @@ describe('Certificate Transparency', () => {
   it('finds when the last of a group expires', () => {
     expect(lastExpiry([])).toBe('')
     expect(lastExpiry([{ ...cert('known'), not_after: '2027-02-28T00:00:00Z' }, cert('known')])).toBe('2027-03-01T00:00:00Z')
+  })
+
+  it('keeps an archived certificate CT does not list yet, and folds only expired ones', () => {
+    const now = '2026-12-10T04:00:00Z'
+    const a = (sha: string, status: 'attested' | 'attestation_failed', notAfter: string) => ({ sha, status, notAfter })
+    const v = certView(
+      [{ ...cert('attested'), cert_sha256: 'in-ct' }, cert('known')],
+      [
+        a('in-ct', 'attested', '2027-03-01T00:00:00Z'),
+        a('new-ok', 'attested', '2027-03-10T00:00:00Z'),
+        a('new-bad', 'attestation_failed', '2027-03-10T00:00:00Z'),
+        a('old', 'attested', '2026-12-09T00:00:00Z'),
+      ],
+      now,
+    )
+    expect(v.pending.map((c) => c.sha)).toEqual(['new-ok', 'new-bad'])
+    expect(v.earlier.map((c) => c.sha)).toEqual(['old'])
+    expect(v).toMatchObject({ total: 4, verified: 2, attention: 1, tone: 'bad' })
   })
 })

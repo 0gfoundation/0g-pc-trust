@@ -3,7 +3,7 @@ import { CertTimeline } from '@/components/CertTimeline'
 import { CertificateList } from '@/components/CTSection'
 import { EnvHeader } from '@/components/EnvTabs'
 import { EnvBlock, ReportInputs } from '@/components/ui'
-import { tallyCT, type CTCert } from '@/lib/ct'
+import { certView, type CTCert } from '@/lib/ct'
 import { buildInputs, ctReport, envReport, type CertSummary } from '@/lib/reports'
 import { environments } from '@/lib/site'
 
@@ -26,6 +26,8 @@ function EnvCertificates({ env }: { env: string }) {
   const r = envReport(env)
   const build = buildInputs()
   const ct = ctReport(env)
+  // What "still valid" is measured against: when the list was made.
+  const now = build?.built_at || r.doc?.generated_at || ''
   return (
     <>
       <EnvHeader env={env} tab="certs" />
@@ -34,7 +36,7 @@ function EnvCertificates({ env }: { env: string }) {
         <div className="notice info">No results yet: this build of the site carries no reports.</div>
       ) : (
         <>
-          <Stats certs={r.certs} ct={ct} />
+          <Stats certs={r.certs} ct={ct} now={now} />
 
           <section>
             <div className="panel">
@@ -42,7 +44,7 @@ function EnvCertificates({ env }: { env: string }) {
             </div>
           </section>
 
-          <CertificateList domain={r.domain} ct={ct} archived={r.certs} build={build} />
+          <CertificateList domain={r.domain} ct={ct} archived={r.certs} build={build} now={now} />
 
           <div className="panel quiet">
             <ReportInputs doc={r.doc} build={build} />
@@ -54,16 +56,16 @@ function EnvCertificates({ env }: { env: string }) {
 }
 
 /** Counts over every valid certificate, or over the archive when there is no CT check. */
-function Stats({ certs, ct }: { certs: CertSummary[]; ct: CTCert[] | null }) {
+function Stats({ certs, ct, now }: { certs: CertSummary[]; ct: CTCert[] | null; now: string }) {
   if (ct) {
-    const t = tallyCT(ct)
-    const other = t.by.listed + t.by.wildcard
+    const v = certView(ct, certs, now)
+    const other = v.ct.by.listed + v.ct.by.wildcard
     return (
       <div className="stat-row">
-        <Stat n={t.total} label="Valid" />
-        <Stat n={t.by.verified} label="Verified" tone="ok" />
+        <Stat n={v.total} label="Valid" />
+        <Stat n={v.verified} label="Verified" tone="ok" />
         <Stat n={other} label="Explained otherwise" />
-        <Stat n={t.alerts.length} label="Need attention" tone={t.alerts.length ? t.tone : ''} />
+        <Stat n={v.attention} label="Need attention" tone={v.attention ? v.tone : ''} />
       </div>
     )
   }

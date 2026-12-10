@@ -3,7 +3,7 @@
 // included, each sorted by what explains it. The same check 0g-pc-records runs on
 // its archive; CI (.github/workflows/web.yml) runs it at build time. Pure, so client
 // components can import it.
-import type { Tone } from './verdict'
+import { STATUS, type CertStatus, type Tone } from './verdict'
 
 export type CTStatus =
   | 'attested'
@@ -84,4 +84,50 @@ export function tallyCT(certs: CTCert[]): { total: number; by: Record<CTGroupKey
 /** The latest not_after among certs: when the last of them stops being valid. */
 export function lastExpiry(certs: CTCert[]): string {
   return certs.reduce((m, c) => (c.not_after > m ? c.not_after : m), '')
+}
+
+/** An archived certificate, as much of it as certView needs. */
+export interface ArchivedCert {
+  sha: string
+  notAfter: string
+  status: CertStatus
+}
+
+/** The certificates of a domain as the site counts them: CT's, and the archive's that CT does not list. */
+export interface CertView<A extends ArchivedCert> {
+  ct: ReturnType<typeof tallyCT>
+  /**
+   * Archived and still valid at `now`, but not in the CT report: Cert Spotter lists a
+   * certificate some time after it is issued, and the report is hourly. Counted with
+   * the rest by pcverify's verdict, so a new certificate is neither hidden nor excused.
+   */
+  pending: A[]
+  /** Archived and no longer valid at `now`. */
+  earlier: A[]
+  total: number
+  verified: number
+  attention: number
+  tone: Tone
+}
+
+/** Splits the archive against the CT report, as of `now` (the build's time, not the reader's). */
+export function certView<A extends ArchivedCert>(ct: CTCert[], archived: A[], now: string): CertView<A> {
+  const t = tallyCT(ct)
+  const inCT = new Set(ct.map((c) => c.cert_sha256))
+  const at = Date.parse(now)
+  // No expiry known (no record to read it from): not shown as expired.
+  const expired = (c: A) => !!c.notAfter && Date.parse(c.notAfter) <= at
+  const outside = archived.filter((c) => !inCT.has(c.sha))
+  const pending = outside.filter((c) => !expired(c))
+  const pendingBad = pending.filter((c) => c.status !== 'attested')
+  const tones = [t.tone, ...pendingBad.map((c) => STATUS[c.status].tone)]
+  return {
+    ct: t,
+    pending,
+    earlier: outside.filter(expired),
+    total: t.total + pending.length,
+    verified: t.by.verified + pending.length - pendingBad.length,
+    attention: t.alerts.length + pendingBad.length,
+    tone: tones.includes('bad') ? 'bad' : tones.includes('warn') ? 'warn' : 'ok',
+  }
 }
