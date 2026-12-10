@@ -3,12 +3,13 @@
 import { CircleAlert, CircleCheck, CircleDashed, CircleX, Landmark, Radio } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Hex } from 'viem'
-import { loadSnapshot, type Activity, type ChainRecord, type Snapshot } from '@/lib/chain'
+import { blocksOf, blockTime, loadBlockTimes, loadSnapshot, type Activity, type BlockTimes, type ChainRecord, type Snapshot } from '@/lib/chain'
 import { readError, type ChainInfo } from '@/lib/chains'
 import { checkContent, composeImages, osFields, type ContentCheck } from '@/lib/content'
 import { ACTIVITY_LIMIT, foldRecords, kindName, platformName, stateOf, type StateKey } from '@/lib/records'
 import type { Environment, ManifestRecord } from '@/lib/site'
-import { NEW_TAB } from '@/lib/links'
+import { NEW_TAB, TRUST_MODEL } from '@/lib/links'
+import { fmtUTC } from '@/lib/verdict'
 
 const short = (h: string) => `${h.slice(0, 10)}…`
 const ZERO = '0x0000000000000000000000000000000000000000'
@@ -32,6 +33,8 @@ export function RegistryView({ env, chain }: { env: Environment; chain: ChainInf
   const [snap, setSnap] = useState<Snapshot | null>(null)
   const [error, setError] = useState<{ short: string; full: string } | null>(null)
   const [checks, setChecks] = useState<Record<Hex, ContentCheck | 'checking'>>({})
+  // When each block the page names was produced; block numbers show until it lands.
+  const [times, setTimes] = useState<BlockTimes | null>(null)
   // Ids whose original this read has asked for, so none is fetched twice.
   const requested = useRef(new Set<Hex>())
   // Bumped by "Read again": re-reading the same RPC changes no other state.
@@ -52,6 +55,7 @@ export function RegistryView({ env, chain }: { env: Environment; chain: ChainInf
     setSnap(null)
     setError(null)
     setChecks({})
+    setTimes(null)
     requested.current = new Set()
     loadSnapshot(chain, rpc, deployment.address, deployment.fromBlock, deployment.toBlock)
       .then((s) => {
@@ -59,6 +63,7 @@ export function RegistryView({ env, chain }: { env: Environment; chain: ChainInf
         setSnap(s)
         // Only the records in front are hashed now; folded ones when they are shown.
         hash(foldRecords(s.records, s.head).shown, () => live)
+        loadBlockTimes(chain, rpc, blocksOf(s), s.head, s.deployedAt).then((t) => live && setTimes(t), () => undefined)
       })
       .catch((e: unknown) => live && setError(readError(e)))
     return () => {
@@ -76,6 +81,7 @@ export function RegistryView({ env, chain }: { env: Environment; chain: ChainInf
     }
   }
 
+  const at = (b: bigint) => <BlockTime b={b} t={times} />
   const tx = (h: Hex) => (chain.explorer ? <a {...NEW_TAB} href={`${chain.explorer}/tx/${h}`}>{short(h)}</a> : <code>{short(h)}</code>)
   const addr = (a: Hex) =>
     a === ZERO ? <span className="muted">none</span> : chain.explorer ? <a {...NEW_TAB} href={`${chain.explorer}/address/${a}`} className="mono">{a}</a> : <code>{a}</code>
@@ -103,16 +109,27 @@ export function RegistryView({ env, chain }: { env: Environment; chain: ChainInf
           </div>
           <div className="tiles four">
             <Tile k="Contract">{addr(deployment.address)}</Tile>
-            <Tile k="Current block">
-              {snap ? snap.head.toString() : <Skel w={110} />}
-              <span className="sub">deployed at {deployment.fromBlock}{snap && snap.deployedAt !== BigInt(deployment.fromBlock) ? ` (the contract says ${snap.deployedAt})` : ''}</span>
+            <Tile k="Read at">
+              {snap ? at(snap.head) : <Skel w={110} />}
+              <span className="sub">
+                deployed {snap ? at(snap.deployedAt) : `at block ${deployment.fromBlock}`}
+                {snap && snap.deployedAt !== BigInt(deployment.fromBlock) ? ` (records.json says block ${deployment.fromBlock})` : ''}
+              </span>
             </Tile>
             <Tile k="Publisher">
               {snap ? addr(snap.publisher) : <Skel w={260} />}
+              <span className="sub">
+                Approves versions, and can revoke them.{' '}
+                {snap ? <KeyKind contract={snap.publisherIsContract} approves /> : null}
+              </span>
               {snap && snap.pendingPublisher !== ZERO ? <span className="sub">transfer to {addr(snap.pendingPublisher)} pending</span> : null}
             </Tile>
             <Tile k="Guardian">
               {snap ? addr(snap.guardian) : <Skel w={260} />}
+              <span className="sub">
+                Can revoke a version or mark it compromised, but approve none.{' '}
+                {snap ? <KeyKind contract={snap.guardianIsContract} /> : null}
+              </span>
               {snap && snap.pendingGuardian !== ZERO ? <span className="sub">transfer to {addr(snap.pendingGuardian)} pending</span> : null}
             </Tile>
           </div>
@@ -124,7 +141,7 @@ export function RegistryView({ env, chain }: { env: Environment; chain: ChainInf
                 {snap.timelocks.map((t) => (
                   <span key={t.kind} className="chip">
                     {kindName(t.kind)}: {t.value.toString()} blocks
-                    {t.pending ? ` (${t.pending.value} from block ${t.pending.activateAt})` : ''}
+                    {t.pending ? <> ({t.pending.value.toString()} from {at(t.pending.activateAt)})</> : null}
                   </span>
                 ))}
               </>
@@ -156,7 +173,7 @@ export function RegistryView({ env, chain }: { env: Environment; chain: ChainInf
               </button>
             </div>
           ) : null}
-          {snap ? <Registry env={env} snap={snap} checks={checks} tx={tx} onShowFolded={(rs) => hash(rs, () => true)} /> : !error ? <RegistrySkeleton /> : null}
+          {snap ? <Registry env={env} snap={snap} checks={checks} tx={tx} at={at} onShowFolded={(rs) => hash(rs, () => true)} /> : !error ? <RegistrySkeleton /> : null}
         </>
       )}
 
@@ -203,12 +220,14 @@ function Registry({
   snap,
   checks,
   tx,
+  at,
   onShowFolded,
 }: {
   env: Environment
   snap: Snapshot
   checks: Record<Hex, ContentCheck | 'checking'>
   tx: (h: Hex) => React.ReactNode
+  at: (b: bigint) => React.ReactNode
   onShowFolded: (records: ChainRecord[]) => void
 }) {
   const manifest = useMemo(() => new Map((env.manifest ?? []).map((m) => [m.id, m])), [env.manifest])
@@ -219,7 +238,7 @@ function Registry({
   const [showFolded, setShowFolded] = useState(false)
   const [allActivity, setAllActivity] = useState(false)
   const activity = allActivity ? snap.activity : snap.activity.slice(0, ACTIVITY_LIMIT)
-  const card = (r: ChainRecord) => <RecordCard key={r.id} r={r} head={snap.head} check={checks[r.id]} listed={manifest.get(r.id)} tx={tx} />
+  const card = (r: ChainRecord) => <RecordCard key={r.id} r={r} head={snap.head} check={checks[r.id]} listed={manifest.get(r.id)} tx={tx} at={at} />
 
   const unlisted = records.filter((r) => {
     const k = stateOf(r, snap.head).key
@@ -246,7 +265,8 @@ function Registry({
       ) : null}
       {mismatched.length > 0 ? (
         <div className="notice bad" style={{ marginTop: 16 }}>
-          The original of {mismatched.map((r) => r.info?.version ?? short(r.id)).join(', ')} does not hash to the digest on chain.
+          The published file of {mismatched.map((r) => r.info?.version ?? short(r.id)).join(', ')} differs from what was approved
+          on chain: what it shows is not what is trusted.
         </div>
       ) : null}
 
@@ -278,7 +298,7 @@ function Registry({
         <table>
           <thead>
             <tr>
-              <th>Block</th>
+              <th>Time (UTC)</th>
               <th>Event</th>
               <th>Record</th>
               <th>Detail</th>
@@ -288,10 +308,10 @@ function Registry({
           <tbody>
             {activity.map((a) => (
               <tr key={`${a.tx}-${a.logIndex}`}>
-                <td className="mono">{a.block.toString()}</td>
+                <td style={{ whiteSpace: 'nowrap' }}>{at(a.block)}</td>
                 <td>{a.name}</td>
                 <td style={{ whiteSpace: 'nowrap' }}>{label(a.id)}</td>
-                <td>{detail(a)}</td>
+                <td>{detail(a, at)}</td>
                 <td>{tx(a.tx)}</td>
               </tr>
             ))}
@@ -313,17 +333,19 @@ function RecordCard({
   check,
   listed,
   tx,
+  at,
 }: {
   r: ChainRecord
   head: bigint
   check: ContentCheck | 'checking' | undefined
   listed: ManifestRecord | undefined
   tx: (h: Hex) => React.ReactNode
+  at: (b: bigint) => React.ReactNode
 }) {
   const st = stateOf(r, head)
   const s = STATE[st.key]
   const live = st.key === 'in-force' || st.key === 'timelock'
-  const when = st.key === 'timelock' ? `from block ${st.block}` : st.key === 'in-force' ? `since block ${st.block}` : `at block ${st.block}`
+  const when = { 'in-force': 'In force since', timelock: 'In force from', retired: 'Retired', revoked: 'Revoked', compromised: 'Compromised from' }[st.key]
   return (
     <div className={`record-card state-${s.tone}`}>
       <div className="record-top">
@@ -331,12 +353,18 @@ function RecordCard({
         <Badge tone={s.tone}>{s.label}</Badge>
       </div>
       <strong className="version mono">{r.info?.version ?? short(r.id)}</strong>
-      <span className="muted small">{when}</span>
+      <span className="muted small">
+        {when} {at(st.block)}
+      </span>
       <ul className="record-checks">
-        <li>
-          <CheckBadge check={check} hasInfo={!!r.info} />
-        </li>
-        <li>{listed ? <Mark tone="ok">Listed in records.json</Mark> : live ? <Mark tone="bad">Not in records.json</Mark> : <Mark tone="">No longer listed</Mark>}</li>
+        {/* Only what is wrong, or could not be checked: both checks pass for every record
+            published the normal way, and a mark that is always green says nothing. */}
+        <CheckBadge check={check} hasInfo={!!r.info} />
+        {!listed && live ? (
+          <li title="Records are published only from a merged pull request, which lists them in records.json.">
+            <Mark tone="bad">Not in records.json</Mark>
+          </li>
+        ) : null}
         {r.info?.reviewURI ? (
           <li>
             <Mark tone="ok">
@@ -361,7 +389,7 @@ function RecordCard({
             </>
           ) : null}
           <dt>effective</dt>
-          <dd>block {r.eff.toString()}</dd>
+          <dd>{at(r.eff)}</dd>
           {r.info ? (
             <>
               <dt>original</dt>
@@ -385,7 +413,7 @@ function RecordCard({
             </>
           ) : null}
         </dl>
-        {typeof check === 'object' && (check.status === 'match' || check.status === 'mismatch') ? <FileView kind={r.kind} text={check.text} /> : null}
+        {typeof check === 'object' && (check.status === 'match' || check.status === 'mismatch') ? <FileView kind={r.kind} check={check} /> : null}
       </details>
     </div>
   )
@@ -400,30 +428,39 @@ function Mark({ tone, children }: { tone: string; children: React.ReactNode }) {
   )
 }
 
+/** The card's line about its published file, only when there is something to say. */
 function CheckBadge({ check, hasInfo }: { check: ContentCheck | 'checking' | undefined; hasInfo: boolean }) {
-  if (!hasInfo) return <Mark tone="warn">No Published event</Mark>
-  if (!check || check === 'checking') return <Mark tone="">Hashing the original…</Mark>
+  if (!hasInfo)
+    return (
+      <li>
+        <Mark tone="warn">No published file</Mark>
+      </li>
+    )
+  if (!check || check === 'checking' || check.status === 'match') return null
   switch (check.status) {
-    case 'match':
-      return <Mark tone="ok">Original hashes to the digest on chain</Mark>
     case 'mismatch':
       return (
-        <span title={`computed ${check.computed}`}>
-          <Mark tone="bad">Original hash differs from the chain</Mark>
-        </span>
+        <li title={`Its SHA-256 here is ${check.computed}.`}>
+          <Mark tone="bad">File differs from what was approved</Mark>
+        </li>
       )
     case 'unpinned':
-      return <Mark tone="warn">Original not at a commit</Mark>
+      return (
+        <li title="Its link does not name a commit, so the file could change; it is not checked.">
+          <Mark tone="warn">File not checked: not at a commit</Mark>
+        </li>
+      )
     case 'error':
       return (
-        <span title={check.message}>
-          <Mark tone="warn">Could not fetch the original</Mark>
-        </span>
+        <li title={check.message}>
+          <Mark tone="warn">File not checked: could not fetch it</Mark>
+        </li>
       )
   }
 }
 
-function FileView({ kind, text }: { kind: number; text: string }) {
+function FileView({ kind, check }: { kind: number; check: Extract<ContentCheck, { status: 'match' | 'mismatch' }> }) {
+  const text = check.text
   let summary: React.ReactNode = null
   try {
     if (kind === 0 || kind === 2) {
@@ -455,6 +492,15 @@ function FileView({ kind, text }: { kind: number; text: string }) {
   }
   return (
     <div style={{ marginTop: 10 }}>
+      {check.status === 'match' ? (
+        <p className="small file-check" title="The chain stores only a hash of this file. Your browser fetched the file from the commit it names and hashed it: the same hash means this is the file that was approved.">
+          <Mark tone="ok">This file matches what was approved on chain, checked by your browser.</Mark>
+        </p>
+      ) : (
+        <p className="small file-check">
+          <Mark tone="bad">This file does not match what was approved on chain: its hash here is {check.computed}.</Mark>
+        </p>
+      )}
       <div className="muted" style={{ fontSize: 13, margin: '4px 0' }}>{kind === 1 ? 'Measurements' : 'Images'}</div>
       {summary}
       <details style={{ marginTop: 8 }}>
@@ -502,21 +548,21 @@ function reviewLabel(uri: string) {
   return m ? `PR #${m[1]}` : 'review'
 }
 
-function detail(a: Activity): React.ReactNode {
+function detail(a: Activity, at: (b: bigint) => React.ReactNode): React.ReactNode {
   const g = a.args
   const s = (v: unknown) => String(v)
   const who = (v: unknown) => (v === ZERO ? 'none' : s(v))
   switch (a.name) {
     case 'Published':
-      return `in force from block ${s(g.eff)}`
+      return <>in force from {at(g.eff as bigint)}</>
     case 'Retired':
-      return `at block ${s(g.ret)}`
+      return <>at {at(g.ret as bigint)}</>
     case 'Revoked':
-      return `at block ${s(g.rev)}: ${s(g.reason)}`
+      return <>at {at(g.rev as bigint)}: {s(g.reason)}</>
     case 'CompromiseMarked':
-      return `from block ${s(g.compromisedFrom)}: ${s(g.reason)}`
+      return <>from {at(g.compromisedFrom as bigint)}: {s(g.reason)}</>
     case 'TimelockChanged':
-      return `${kindName(Number(g.kind))}: ${s(g.oldValue)} → ${s(g.newValue)} blocks, from block ${s(g.activateAt)}`
+      return <>{kindName(Number(g.kind))}: {s(g.oldValue)} → {s(g.newValue)} blocks, from {at(g.activateAt as bigint)}</>
     case 'PublisherTransferStarted':
     case 'GuardianTransferStarted':
       return <span className="mono">{who(g.current)} → {who(g.proposed)}</span>
@@ -526,4 +572,36 @@ function detail(a: Activity): React.ReactNode {
     default:
       return ''
   }
+}
+
+/**
+ * A block shown as the time it was produced, its number on hover; a block still to come
+ * as an estimate. The number alone until the times are read, or if one cannot be.
+ */
+function BlockTime({ b, t }: { b: bigint; t: BlockTimes | null }) {
+  const n = `block ${b.toString()}`
+  const bt = t ? blockTime(t, b) : null
+  if (!bt) return <span className="mono">{n}</span>
+  const iso = new Date(bt.at * 1000).toISOString()
+  return (
+    <time className="blk" dateTime={iso} title={bt.estimated ? `${n}, not produced yet: estimated from the average block time` : n}>
+      {bt.estimated ? '≈ ' : ''}
+      {fmtUTC(iso)}
+    </time>
+  )
+}
+
+/** What kind of holder a role has: a contract (a multisig, say) or one key. */
+function KeyKind({ contract, approves }: { contract: boolean; approves?: boolean }) {
+  return contract ? (
+    <>A contract, such as a multisig: who signs for it decides.</>
+  ) : (
+    <>
+      A single key{approves ? ', so one secret is enough to approve anything' : ''} (
+      <a {...NEW_TAB} href={TRUST_MODEL}>
+        trust model
+      </a>
+      ).
+    </>
+  )
 }

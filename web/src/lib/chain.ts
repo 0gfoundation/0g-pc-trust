@@ -46,6 +46,9 @@ export interface Snapshot {
   guardian: Hex
   pendingPublisher: Hex
   pendingGuardian: Hex
+  /** Whether each role's address holds code: a contract (a multisig, say) rather than a single key. */
+  publisherIsContract: boolean
+  guardianIsContract: boolean
   timelocks: Timelock[]
   records: ChainRecord[]
   activity: Activity[]
@@ -109,6 +112,8 @@ export async function loadSnapshot(info: ChainInfo, rpc: string, address: Hex, f
     allowFailure: false,
     contracts: ids.map((x) => ({ ...reg, functionName: 'getRecord' as const, args: [x] as const })),
   })
+  const hasCode = async (a: Hex) => /^0x[0-9a-f]+$/i.test(a) && ((await client.getCode({ address: a })) ?? '0x') !== '0x'
+  const [publisherIsContract, guardianIsContract] = await Promise.all([hasCode(publisher), hasCode(guardian)])
   const logs = await logsP
 
   const activity: Activity[] = logs.map((l) => {
@@ -153,6 +158,8 @@ export async function loadSnapshot(info: ChainInfo, rpc: string, address: Hex, f
     guardian,
     pendingPublisher,
     pendingGuardian,
+    publisherIsContract,
+    guardianIsContract,
     timelocks: [
       { kind: 0, value: t0, pending: pend(p0) },
       { kind: 1, value: t1, pending: pend(p1) },
@@ -161,4 +168,63 @@ export async function loadSnapshot(info: ChainInfo, rpc: string, address: Hex, f
     records,
     activity,
   }
+}
+
+/**
+ * When blocks were produced, for showing times instead of block numbers. A block after
+ * `head` has not been produced: its time is estimated from the average block time
+ * since the contract was deployed.
+ */
+export interface BlockTimes {
+  /** Block → its timestamp, in seconds. */
+  known: Map<bigint, number>
+  head: bigint
+  /** Seconds per block, on average; 0 when it cannot be told. */
+  rate: number
+}
+
+/** Every block the page names: lifecycle blocks, events and the blocks their arguments name. */
+export function blocksOf(snap: Snapshot): bigint[] {
+  const out = new Set<bigint>([snap.head, snap.deployedAt])
+  for (const r of snap.records) for (const b of [r.eff, r.ret, r.rev, r.compromisedFrom]) if (b) out.add(b)
+  for (const a of snap.activity) {
+    out.add(a.block)
+    for (const k of ['eff', 'ret', 'rev', 'compromisedFrom', 'activateAt']) {
+      const v = a.args[k]
+      if (typeof v === 'bigint' && v > 0n) out.add(v)
+    }
+  }
+  for (const t of snap.timelocks) if (t.pending) out.add(t.pending.activateAt)
+  return [...out].filter((b) => b > 0n && b <= snap.head)
+}
+
+/** Reads the timestamp of each block, a few requests at a time. */
+export async function loadBlockTimes(info: ChainInfo, rpc: string, blocks: bigint[], head: bigint, deployedAt: bigint): Promise<BlockTimes> {
+  const client = createPublicClient({ chain: viemChain(info, rpc), transport: rpcTransport(rpc) }) as PublicClient
+  const known = new Map<bigint, number>()
+  const todo = [...new Set(blocks)]
+  for (let i = 0; i < todo.length; i += 8) {
+    await Promise.all(
+      // One block that cannot be read keeps its number on the page; the rest still get times.
+      todo.slice(i, i + 8).map((b) =>
+        client.getBlock({ blockNumber: b }).then(
+          (blk) => void known.set(b, Number(blk.timestamp)),
+          () => undefined,
+        ),
+      ),
+    )
+  }
+  const h = known.get(head)
+  const d = known.get(deployedAt)
+  const rate = h !== undefined && d !== undefined && head > deployedAt ? (h - d) / Number(head - deployedAt) : 0
+  return { known, head, rate }
+}
+
+/** A block's time in seconds: read, estimated (a block still to come), or unknown. */
+export function blockTime(t: BlockTimes, b: bigint): { at: number; estimated: boolean } | null {
+  const k = t.known.get(b)
+  if (k !== undefined) return { at: k, estimated: false }
+  const h = t.known.get(t.head)
+  if (b > t.head && h !== undefined && t.rate > 0) return { at: h + Number(b - t.head) * t.rate, estimated: true }
+  return null
 }
