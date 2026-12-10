@@ -19,6 +19,12 @@ describe('the records on staging', () => {
 })
 
 describe('digestOf', () => {
+  it('PROVIDER_OS_IMAGE: the OS image rule, its own id', () => {
+    const f = file('os-image/dstack-0.6.5.json')
+    const d = digestOf(3, f)
+    expect(d).toBe(digestOf(1, f))
+    expect(recordId(3, DSTACK, d, scopeOf())).not.toBe(recordId(1, DSTACK, d, scopeOf()))
+  })
   it('refuses OS measurements that are not 96 lowercase hex digits', () => {
     const bad = new TextEncoder().encode(JSON.stringify({ mrtd: 'AB', rtmr1: '', rtmr2: '' }))
     expect(() => digestOf(1, bad)).toThrow(/96 lowercase hex/)
@@ -88,12 +94,13 @@ describe('groupRecords', () => {
   })
 
   it('groups by kind, then provider, newest first, folding what is retired', () => {
-    // Published in this order: OS, provider A, gateway, provider B, gateway again (the first retired), OS again.
+    // Published in this order: OS, provider A, gateway, provider OS, provider B, gateway again (the first retired), OS again.
     const groups = groupRecords(
       [
         rec('os1', 1, 10n),
         rec('pa', 2, 20n, { provider: A }),
         rec('gw1', 0, 30n, { ret: 50n }),
+        rec('pos', 3, 35n),
         rec('pb', 2, 40n, { provider: B }),
         rec('gw2', 0, 50n),
         rec('os2', 1, 60n),
@@ -103,9 +110,10 @@ describe('groupRecords', () => {
     expect(groups.map((g) => [g.key, g.shown.map((r) => r.id), g.folded.map((r) => r.id)])).toEqual([
       ['0', ['gw2'], ['gw1']],
       ['1', ['os2', 'os1'], []],
+      ['3', ['pos'], []],
       [`2:${B}`, ['pb'], []],
       [`2:${A}`, ['pa'], []],
     ])
-    expect(groups[2]!.provider).toBe(B)
+    expect(groups[3]!.provider).toBe(B)
   })
 })

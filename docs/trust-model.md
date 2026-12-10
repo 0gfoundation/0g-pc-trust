@@ -20,8 +20,9 @@ approved deployment:
 | Kind | Identified by |
 | --- | --- |
 | Gateway | the gateway CVM's compose hash: SHA-256 of its `app-compose.json` |
-| Guest OS image | the dstack OS measurement (MRTD and RTMR1–2) |
+| Guest OS image | the dstack OS measurement (MRTD and RTMR1–2) of the gateway's CVMs |
 | Provider deployment | the provider CVM's compose hash, defined the same way |
+| Provider OS image | the same OS measurement, of the provider CVMs: a list of its own |
 
 Each entry links to its original (the app-compose or measurement file) and its
 review report. Entries are append-only. The blocks that mark an entry's lifecycle

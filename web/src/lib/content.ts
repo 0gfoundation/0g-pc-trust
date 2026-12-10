@@ -39,7 +39,7 @@ export function composeImages(appCompose: string): { service: string; image: str
   }))
 }
 
-/** An OS_IMAGE file's measurements and the fields beside them. */
+/** An OS image file's (OS_IMAGE, PROVIDER_OS_IMAGE) measurements and the fields beside them. */
 export function osFields(text: string): [string, string][] {
   const j = JSON.parse(text) as Record<string, unknown>
   return Object.entries(j).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)])

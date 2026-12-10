@@ -11,7 +11,7 @@ import {
   type Hex,
 } from 'viem'
 
-export const KINDS = ['GATEWAY', 'OS_IMAGE', 'PROVIDER_COMPOSE'] as const
+export const KINDS = ['GATEWAY', 'OS_IMAGE', 'PROVIDER_COMPOSE', 'PROVIDER_OS_IMAGE'] as const
 export type KindName = (typeof KINDS)[number]
 
 export function kindName(kind: number): string {
@@ -23,6 +23,7 @@ export const KIND_LABEL: Record<KindName, string> = {
   GATEWAY: 'Gateway code',
   OS_IMAGE: 'OS image',
   PROVIDER_COMPOSE: 'Provider code',
+  PROVIDER_OS_IMAGE: 'Provider OS image',
 }
 
 export function kindLabel(kind: number): string {
@@ -43,14 +44,19 @@ export function platformName(platform: Hex): string {
   return hexToString(platform, { size: 32 }).replace(/\0+$/, '')
 }
 
+/** OS_IMAGE and PROVIDER_OS_IMAGE: an OS image, by its measurements. */
+export function isOSKind(kind: number): boolean {
+  return kind === 1 || kind === 3
+}
+
 /**
  * A record's digest, from the bytes of its file. GATEWAY and PROVIDER_COMPOSE:
- * SHA-256 of the file (an app-compose.json). OS_IMAGE: SHA-256 of
- * MRTD ‖ RTMR1 ‖ RTMR2, from the file's mrtd, rtmr1 and rtmr2 (48 bytes each).
+ * SHA-256 of the file (an app-compose.json). OS_IMAGE and PROVIDER_OS_IMAGE:
+ * SHA-256 of MRTD ‖ RTMR1 ‖ RTMR2, from the file's mrtd, rtmr1 and rtmr2 (48 bytes each).
  */
 export function digestOf(kind: number, bytes: Uint8Array): Hex {
   if (kind === 0 || kind === 2) return sha256(bytes)
-  if (kind === 1) {
+  if (isOSKind(kind)) {
     const j = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>
     const parts = [j.mrtd, j.rtmr1, j.rtmr2]
     for (const p of parts) {
@@ -143,14 +149,18 @@ export interface RecordGroup<T> {
   folded: T[]
 }
 
+/** The order kinds are shown in: GATEWAY, OS_IMAGE, PROVIDER_OS_IMAGE, PROVIDER_COMPOSE; unknown kinds last. */
+const GROUP_ORDER = [0, 1, 3, 2]
+
 /** The provider a PROVIDER_COMPOSE scope names: its ABI-encoded address. */
 export function providerOf(scope?: Hex): Hex | undefined {
   return scope && /^0x[0-9a-f]{64}$/i.test(scope) ? (`0x${scope.slice(26)}` as Hex) : undefined
 }
 
 /**
- * Records by what they approve: the gateway's code, the OS image, then each provider's
- * code, so the versions of one thing sit together however publishing interleaved them.
+ * Records by what they approve: our side (the gateway's code, the OS image), then the
+ * providers' (their OS image, each provider's code), so the versions of one thing sit
+ * together however publishing interleaved them.
  * In each group the newest comes first, and retired or revoked ones fold (foldRecords).
  */
 export function groupRecords<T extends Lifecycle & { kind: number; scope?: Hex; scopeHash: Hex }>(records: T[], head: bigint): RecordGroup<T>[] {
@@ -162,9 +172,13 @@ export function groupRecords<T extends Lifecycle & { kind: number; scope?: Hex; 
     g.items.push(r)
     byKey.set(key, g)
   }
+  const rank = (kind: number) => {
+    const i = GROUP_ORDER.indexOf(kind)
+    return i < 0 ? GROUP_ORDER.length + kind : i
+  }
   const newest = (g: { items: T[] }) => g.items.reduce((m, r) => (r.eff > m ? r.eff : m), 0n)
   return [...byKey.entries()]
-    .sort(([, a], [, b]) => a.kind - b.kind || (newest(b) > newest(a) ? 1 : newest(b) < newest(a) ? -1 : 0))
+    .sort(([, a], [, b]) => rank(a.kind) - rank(b.kind) || (newest(b) > newest(a) ? 1 : newest(b) < newest(a) ? -1 : 0))
     .map(([key, g]) => {
       const sorted = [...g.items].sort((a, b) => (a.eff === b.eff ? 0 : a.eff > b.eff ? -1 : 1))
       return { key, kind: g.kind, provider: g.provider, ...foldRecords(sorted, head) }
