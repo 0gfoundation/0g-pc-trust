@@ -18,6 +18,18 @@ export function kindName(kind: number): string {
   return KINDS[kind] ?? `kind ${kind}`
 }
 
+/** What each kind is called on the page. */
+export const KIND_LABEL: Record<KindName, string> = {
+  GATEWAY: 'Gateway code',
+  OS_IMAGE: 'OS image',
+  PROVIDER_COMPOSE: 'Provider code',
+}
+
+export function kindLabel(kind: number): string {
+  const n = KINDS[kind]
+  return n ? KIND_LABEL[n] : `kind ${kind}`
+}
+
 export function kindOf(name: string): number {
   const k = (KINDS as readonly string[]).indexOf(name)
   if (k < 0) throw new Error(`unknown kind ${name}`)
@@ -120,3 +132,41 @@ export function foldRecords<T extends Lifecycle>(records: T[], head: bigint): { 
 
 /** How many events the activity table shows before "Show all". */
 export const ACTIVITY_LIMIT = 20
+
+/** A group of records the page shows together: one kind, and for a provider's code, one provider. */
+export interface RecordGroup<T> {
+  key: string
+  kind: number
+  /** PROVIDER_COMPOSE: the provider's address, from the record's scope. */
+  provider?: Hex
+  shown: T[]
+  folded: T[]
+}
+
+/** The provider a PROVIDER_COMPOSE scope names: its ABI-encoded address. */
+export function providerOf(scope?: Hex): Hex | undefined {
+  return scope && /^0x[0-9a-f]{64}$/i.test(scope) ? (`0x${scope.slice(26)}` as Hex) : undefined
+}
+
+/**
+ * Records by what they approve: the gateway's code, the OS image, then each provider's
+ * code, so the versions of one thing sit together however publishing interleaved them.
+ * In each group the newest comes first, and retired or revoked ones fold (foldRecords).
+ */
+export function groupRecords<T extends Lifecycle & { kind: number; scope?: Hex; scopeHash: Hex }>(records: T[], head: bigint): RecordGroup<T>[] {
+  const byKey = new Map<string, { kind: number; provider?: Hex; items: T[] }>()
+  for (const r of records) {
+    const provider = r.kind === 2 ? providerOf(r.scope) : undefined
+    const key = r.kind === 2 ? `2:${(provider ?? r.scopeHash).toLowerCase()}` : String(r.kind)
+    const g = byKey.get(key) ?? { kind: r.kind, provider, items: [] }
+    g.items.push(r)
+    byKey.set(key, g)
+  }
+  const newest = (g: { items: T[] }) => g.items.reduce((m, r) => (r.eff > m ? r.eff : m), 0n)
+  return [...byKey.entries()]
+    .sort(([, a], [, b]) => a.kind - b.kind || (newest(b) > newest(a) ? 1 : newest(b) < newest(a) ? -1 : 0))
+    .map(([key, g]) => {
+      const sorted = [...g.items].sort((a, b) => (a.eff === b.eff ? 0 : a.eff > b.eff ? -1 : 1))
+      return { key, kind: g.kind, provider: g.provider, ...foldRecords(sorted, head) }
+    })
+}

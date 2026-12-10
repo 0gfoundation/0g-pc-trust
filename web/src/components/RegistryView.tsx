@@ -6,7 +6,7 @@ import type { Hex } from 'viem'
 import { blocksOf, blockTime, loadBlockTimes, loadSnapshot, type Activity, type BlockTimes, type ChainRecord, type Snapshot } from '@/lib/chain'
 import { readError, type ChainInfo } from '@/lib/chains'
 import { checkContent, composeImages, osFields, type ContentCheck } from '@/lib/content'
-import { ACTIVITY_LIMIT, foldRecords, kindName, platformName, stateOf, type StateKey } from '@/lib/records'
+import { ACTIVITY_LIMIT, foldRecords, groupRecords, kindLabel, platformName, stateOf, type RecordGroup, type StateKey } from '@/lib/records'
 import type { Environment, ManifestRecord } from '@/lib/site'
 import { NEW_TAB, TRUST_MODEL } from '@/lib/links'
 import { fmtUTC } from '@/lib/verdict'
@@ -140,7 +140,7 @@ export function RegistryView({ env, chain }: { env: Environment; chain: ChainInf
                 <span className="kicker">Timelocks</span>
                 {snap.timelocks.map((t) => (
                   <span key={t.kind} className="chip">
-                    {kindName(t.kind)}: {t.value.toString()} blocks
+                    {kindLabel(t.kind)}: {t.value.toString()} blocks
                     {t.pending ? <> ({t.pending.value.toString()} from {at(t.pending.activateAt)})</> : null}
                   </span>
                 ))}
@@ -173,7 +173,7 @@ export function RegistryView({ env, chain }: { env: Environment; chain: ChainInf
               </button>
             </div>
           ) : null}
-          {snap ? <Registry env={env} snap={snap} checks={checks} tx={tx} at={at} onShowFolded={(rs) => hash(rs, () => true)} /> : !error ? <RegistrySkeleton /> : null}
+          {snap ? <Registry env={env} snap={snap} checks={checks} tx={tx} at={at} addr={addr} onShowFolded={(rs) => hash(rs, () => true)} /> : !error ? <RegistrySkeleton /> : null}
         </>
       )}
 
@@ -221,6 +221,7 @@ function Registry({
   checks,
   tx,
   at,
+  addr,
   onShowFolded,
 }: {
   env: Environment
@@ -228,14 +229,14 @@ function Registry({
   checks: Record<Hex, ContentCheck | 'checking'>
   tx: (h: Hex) => React.ReactNode
   at: (b: bigint) => React.ReactNode
+  addr: (a: Hex) => React.ReactNode
   onShowFolded: (records: ChainRecord[]) => void
 }) {
   const manifest = useMemo(() => new Map((env.manifest ?? []).map((m) => [m.id, m])), [env.manifest])
   const onChain = new Set(snap.records.map((r) => r.id))
   const unpublished = (env.manifest ?? []).filter((m) => !onChain.has(m.id))
-  const records = [...snap.records].sort((a, b) => (a.eff === b.eff ? 0 : a.eff > b.eff ? -1 : 1))
-  const { shown, folded } = foldRecords(records, snap.head)
-  const [showFolded, setShowFolded] = useState(false)
+  const records = snap.records
+  const groups = groupRecords(records, snap.head)
   const [allActivity, setAllActivity] = useState(false)
   const activity = allActivity ? snap.activity : snap.activity.slice(0, ACTIVITY_LIMIT)
   const card = (r: ChainRecord) => <RecordCard key={r.id} r={r} head={snap.head} check={checks[r.id]} listed={manifest.get(r.id)} tx={tx} at={at} />
@@ -271,25 +272,10 @@ function Registry({
       ) : null}
 
       <h2>Records</h2>
-      <div className="record-grid">
-        {shown.map(card)}
-        {showFolded ? folded.map(card) : null}
-        {records.length === 0 ? <div className="panel muted">No records on chain.</div> : null}
-        {records.length > 0 && shown.length === 0 && !showFolded ? <div className="panel muted">No record is in force.</div> : null}
-      </div>
-      {folded.length > 0 ? (
-        <button
-          type="button"
-          className="show-more"
-          onClick={() => {
-            if (!showFolded) onShowFolded(folded)
-            setShowFolded((v) => !v)
-          }}
-          aria-expanded={showFolded}
-        >
-          {showFolded ? `Hide ${folded.length} retired or revoked` : `Show ${folded.length} retired or revoked`}
-        </button>
-      ) : null}
+      {records.length === 0 ? <div className="panel muted">No records on chain.</div> : null}
+      {groups.map((g) => (
+        <Group key={g.key} g={g} card={card} addr={addr} onShowFolded={onShowFolded} />
+      ))}
 
       {unpublished.length > 0 ? <Unpublished rows={unpublished} /> : null}
 
@@ -327,6 +313,55 @@ function Registry({
   )
 }
 
+/** What each kind of record approves, under its heading. */
+const KIND_TEXT: Record<number, string> = {
+  0: 'The gateway machine’s deployment (its app-compose.json): every certificate’s machine must run an approved one.',
+  1: 'The OS the machines boot, by its measurements.',
+  2: 'This provider’s deployment, which the gateway checks before it sends the provider any request.',
+}
+
+/** One kind of record (one provider's, for provider code): what is in force, and earlier versions folded. */
+function Group({
+  g,
+  card,
+  addr,
+  onShowFolded,
+}: {
+  g: RecordGroup<ChainRecord>
+  card: (r: ChainRecord) => React.ReactNode
+  addr: (a: Hex) => React.ReactNode
+  onShowFolded: (records: ChainRecord[]) => void
+}) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="record-group">
+      <h3>
+        {kindLabel(g.kind)}
+        {g.provider ? <span className="muted small"> · {addr(g.provider)}</span> : null}
+      </h3>
+      <p className="muted small">{KIND_TEXT[g.kind] ?? ''}</p>
+      <div className="record-grid">
+        {g.shown.map(card)}
+        {open ? g.folded.map(card) : null}
+        {g.shown.length === 0 && !open ? <div className="panel muted">No version in force.</div> : null}
+      </div>
+      {g.folded.length > 0 ? (
+        <button
+          type="button"
+          className="show-more"
+          onClick={() => {
+            if (!open) onShowFolded(g.folded)
+            setOpen((v) => !v)
+          }}
+          aria-expanded={open}
+        >
+          {open ? `Hide ${g.folded.length} earlier` : `Show ${g.folded.length} earlier (retired or revoked)`}
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
 function RecordCard({
   r,
   head,
@@ -349,10 +384,9 @@ function RecordCard({
   return (
     <div className={`record-card state-${s.tone}`}>
       <div className="record-top">
-        <span className="kicker">{kindName(r.kind)}</span>
+        <strong className="version mono">{r.info?.version ?? short(r.id)}</strong>
         <Badge tone={s.tone}>{s.label}</Badge>
       </div>
-      <strong className="version mono">{r.info?.version ?? short(r.id)}</strong>
       <span className="muted small">
         {when} {at(st.block)}
       </span>
@@ -528,7 +562,7 @@ function Unpublished({ rows }: { rows: ManifestRecord[] }) {
           <tbody>
             {rows.map((m) => (
               <tr key={m.id}>
-                <td>{kindName(m.kind)}</td>
+                <td>{kindLabel(m.kind)}</td>
                 <td>{m.version}</td>
                 <td className="mono">{short(m.digest)}</td>
                 <td>
@@ -562,7 +596,7 @@ function detail(a: Activity, at: (b: bigint) => React.ReactNode): React.ReactNod
     case 'CompromiseMarked':
       return <>from {at(g.compromisedFrom as bigint)}: {s(g.reason)}</>
     case 'TimelockChanged':
-      return <>{kindName(Number(g.kind))}: {s(g.oldValue)} → {s(g.newValue)} blocks, from {at(g.activateAt as bigint)}</>
+      return <>{kindLabel(Number(g.kind))}: {s(g.oldValue)} → {s(g.newValue)} blocks, from {at(g.activateAt as bigint)}</>
     case 'PublisherTransferStarted':
     case 'GuardianTransferStarted':
       return <span className="mono">{who(g.current)} → {who(g.proposed)}</span>
