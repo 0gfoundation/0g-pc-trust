@@ -64,11 +64,12 @@ func LoadKnown(path string) ([]KnownCert, error) {
 	return f.Certs, nil
 }
 
-// Index is what the archive holds: the number of bundles per certificate, and
-// the public keys of those certificates.
+// Index is what the archive holds: the number of bundles per certificate, the
+// public keys of those certificates, and which archived certificates have each key.
 type Index struct {
-	Certs map[string]int
-	SPKIs map[string]bool
+	Certs     map[string]int
+	SPKIs     map[string]bool
+	SPKICerts map[string][]string
 }
 
 // Result is the classification of one issuance.
@@ -129,11 +130,12 @@ func coversExactly(names []string, domain string) bool {
 	return false
 }
 
-// Failing returns the results that should raise an alert.
+// Failing returns the results that should raise an alert: certificates nothing
+// explains, and, once verdicts are applied, bundles that do not verify.
 func Failing(rs []Result) []Result {
 	var f []Result
 	for _, r := range rs {
-		if r.Status == Unexplained {
+		if r.Status == Unexplained || r.Status == BundleFailed {
 			f = append(f, r)
 		}
 	}
@@ -149,7 +151,12 @@ const BaselineLabel = "issued before archiving began"
 // by a date the CA chose.
 func Baseline(rs []Result, today string) []KnownCert {
 	var out []KnownCert
-	for _, r := range Failing(rs) {
+	for _, r := range rs {
+		// Only what nothing explains. A bundle that fails verification is not
+		// "issued before archiving began", and labelling it so would silence it.
+		if r.Status != Unexplained {
+			continue
+		}
 		out = append(out, KnownCert{
 			CertSHA256: r.CertSHA256,
 			Label:      BaselineLabel,

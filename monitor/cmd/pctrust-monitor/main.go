@@ -379,6 +379,7 @@ func runCTCheck(args []string) int {
 	knownPath := fs.String("known", "", "known-certificates JSON file")
 	baselineOut := fs.String("write-baseline", "", "write the known file plus every unexplained certificate to this file, and exit 0; run once when archiving begins, then review and commit it")
 	jsonOut := fs.String("json", "", "also write the full report as JSON to this file")
+	verifiedPath := fs.String("verified", "", "the report of `pcverify cert -all -json` over the same archive: a bundle on file then counts only if its quote verifies")
 	endpoint := fs.String("certspotter", ct.DefaultEndpoint, "Cert Spotter issuances endpoint")
 	fs.Parse(args)
 	if *domain == "" || *root == "" {
@@ -395,10 +396,26 @@ func runCTCheck(args []string) int {
 		fmt.Fprintf(os.Stderr, "FAIL: archive: %v\n", err)
 		return 1
 	}
-	idx := ct.Index{Certs: map[string]int{}, SPKIs: map[string]bool{}}
+	idx := ct.Index{Certs: map[string]int{}, SPKIs: map[string]bool{}, SPKICerts: map[string][]string{}}
 	for _, e := range entries {
+		if idx.Certs[e.Summary.CertSHA256] == 0 {
+			idx.SPKICerts[e.Summary.SPKISHA256] = append(idx.SPKICerts[e.Summary.SPKISHA256], e.Summary.CertSHA256)
+		}
 		idx.Certs[e.Summary.CertSHA256]++
 		idx.SPKIs[e.Summary.SPKISHA256] = true
+	}
+	var verdicts ct.Verdicts
+	if *verifiedPath != "" {
+		if *baselineOut != "" {
+			// A baseline excuses what nothing explains; it must not see verdicts, or
+			// a reader could mistake a failed bundle for one it would excuse.
+			fmt.Fprintln(os.Stderr, "FAIL: -verified and -write-baseline do not go together")
+			return 2
+		}
+		if verdicts, err = ct.LoadVerdicts(*verifiedPath); err != nil {
+			fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
+			return 1
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -410,6 +427,9 @@ func runCTCheck(args []string) int {
 		return 1
 	}
 	results := ct.Classify(*domain, iss, idx, known)
+	if verdicts != nil {
+		results = ct.ApplyVerdicts(results, idx, verdicts)
+	}
 	if *baselineOut != "" {
 		base := ct.Baseline(results, time.Now().UTC().Format("2006-01-02"))
 		b, _ := json.MarshalIndent(ct.KnownFile{Certs: append(known, base...)}, "", "  ")
@@ -423,14 +443,17 @@ func runCTCheck(args []string) int {
 
 	counts := map[ct.Status]int{}
 	var md strings.Builder
-	fmt.Fprintf(&md, "### Certificate Transparency: %s\n\n%d unexpired certificates; %d bundles archived.\n\n"+
-		"Quotes are not verified yet: `bundle_unverified` means a bundle is on file, not that the certificate came from a CVM.\n\n",
-		*domain, len(results), len(entries))
+	fmt.Fprintf(&md, "### Certificate Transparency: %s\n\n%d unexpired certificates; %d bundles archived.\n\n", *domain, len(results), len(entries))
+	if verdicts == nil {
+		md.WriteString("Quotes are not verified here: `bundle_unverified` means a bundle is on file, not that the certificate came from a CVM.\n\n")
+	} else {
+		md.WriteString("Each bundle on file counts as far as pcverify verified it: `attested`, `bundle_failed` (fails the check) or `bundle_incomplete` (a warning).\n\n")
+	}
 	md.WriteString("| not before | issuer | names | status | cert sha256 |\n|---|---|---|---|---|\n")
 	for _, r := range results {
 		counts[r.Status]++
 		status := string(r.Status)
-		if r.Reason != "" && r.Status != ct.WildcardGap && r.Status != ct.Known {
+		if r.Reason != "" && r.Status != ct.WildcardGap && r.Status != ct.Known && r.Reason != "pcverify: attested" {
 			status += " (" + r.Reason + ")"
 		}
 		fmt.Fprintf(&md, "| %s | %s | %s | %s | `%.16s…` |\n", r.NotBefore.Format("2006-01-02"),
@@ -451,10 +474,17 @@ func runCTCheck(args []string) int {
 			return 1
 		}
 	}
+	for _, r := range ct.Warnings(results) {
+		fmt.Fprintf(os.Stderr, "WARN: %s for %s: %s (%s)\n", r.Status, *domain, r.CertSHA256, r.Reason)
+	}
 	if f := ct.Failing(results); len(f) > 0 {
 		for _, r := range f {
-			fmt.Fprintf(os.Stderr, "ALERT: unexplained certificate for %s: %s issued %s by %s (spki %s)\n",
-				*domain, r.CertSHA256, r.NotBefore.Format(time.RFC3339), r.Issuer.Name, r.PubkeySHA256)
+			what := "unexplained certificate"
+			if r.Status == ct.BundleFailed {
+				what = "certificate whose bundles do not verify"
+			}
+			fmt.Fprintf(os.Stderr, "ALERT: %s for %s: %s issued %s by %s (spki %s)\n",
+				what, *domain, r.CertSHA256, r.NotBefore.Format(time.RFC3339), r.Issuer.Name, r.PubkeySHA256)
 		}
 		return 1
 	}
