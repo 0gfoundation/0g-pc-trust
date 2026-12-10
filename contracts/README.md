@@ -41,14 +41,15 @@ Kinds so far:
 | Kind | Name | Digest (`dstack`) |
 | --- | --- | --- |
 | 0 | `GATEWAY` | compose hash of a gateway CVM: SHA-256 of its `app-compose.json`. This is **not** the raw `mr_config_id`: only V1 layouts carry the hash in the clear, while dstack 0.6 (V3) commits to a launch document that verifiers rebuild from the RTMR3 event log |
-| 1 | `OS_IMAGE` | guest-OS measurement: SHA-256(MRTD ‖ RTMR1 ‖ RTMR2), 144 bytes in. RTMR0 records VM shape and is left out. Verifiers must check it alongside the compose hash: the compose hash recovered from `mr_config_id` is only meaningful if an approved guest OS enforced it |
+| 1 | `OS_IMAGE` | guest-OS measurement of a CVM 0G Private Computer runs itself (the gateway): SHA-256(MRTD ‖ RTMR1 ‖ RTMR2), 144 bytes in. RTMR0 records VM shape and is left out. Verifiers must check it alongside the compose hash: the compose hash recovered from `mr_config_id` is only meaningful if an approved guest OS enforced it |
 | 2 | `PROVIDER_COMPOSE` | compose hash of a provider (broker) CVM, defined as for `GATEWAY` |
+| 3 | `PROVIDER_OS_IMAGE` | guest-OS measurement of a provider (broker) CVM, defined as for `OS_IMAGE` |
 
 Scopes:
 
 | Kind | `scope` |
 | --- | --- |
-| `GATEWAY`, `OS_IMAGE` | empty |
+| `GATEWAY`, `OS_IMAGE`, `PROVIDER_OS_IMAGE` | empty |
 | `PROVIDER_COMPOSE` | `abi.encode(address provider)`: exactly one provider. A compose run by several providers is published once per provider |
 
 The environment (mainnet, staging) is not in the scope: each environment
@@ -80,6 +81,27 @@ by pull request, checked against the live provider, and published by merging.
 
 Numbers are never reused. A kind whose rule changes gets a new number, and the
 old number keeps its old meaning for the records already published under it.
+
+### Which kind a new thing gets
+
+A kind is one list of approved versions, for one verifier decision. Two things share
+a kind only if their lists would always be the same; otherwise approving a version
+for one approves it for the other.
+
+- **OS images: one list for the machines deployed with the gateway, one for
+  providers.** `OS_IMAGE` is for the gateway's CVMs, and later for TEE services of
+  ours deployed beside it, which boot the same images and are upgraded with it.
+  `PROVIDER_OS_IMAGE` is for provider CVMs, whoever operates them: their list holds
+  images the gateway does not boot (older versions, kept for providers not yet
+  upgraded) and must not widen what the gateway may boot. The same image approved for
+  both is two records, with one digest and two ids, so each list retires it on its own
+  schedule; a compromised image is revoked in both.
+- **Code gets a kind per role.** A code record says the machine may act as that role,
+  so a separate CVM with another role (a TEE search service, say) gets its own kind,
+  never `GATEWAY`: approving its compose there would let that machine obtain the
+  gateway's certificates. The timelock is per kind, so roles can differ in it too.
+- **Names**: a kind for our side has no prefix (`GATEWAY`, `OS_IMAGE`); a provider's
+  side starts with `PROVIDER_`.
 
 Each record also carries an `Info` (a human-readable version, a URI for the
 original and a URI for the review report). It is emitted in the `Published`
@@ -117,7 +139,8 @@ Edge cases, as implemented:
   is in its approval period yet.
 - A record's key can be published once, ever, and `revoke` is final. A compose
   (`GATEWAY`, `PROVIDER_COMPOSE`) can be approved again by changing its
-  `app-compose.json`, which gives a new digest. An `OS_IMAGE` cannot: its digest is
+  `app-compose.json`, which gives a new digest. An OS image (`OS_IMAGE`,
+  `PROVIDER_OS_IMAGE`) cannot: its digest is
   the upstream image's measurement, so once revoked (or retired), that image can be
   approved again only in a new deployment of this contract. `Info` is not part of
   the key, and verifiers do not read it, so a mistake in it does not call for
@@ -265,7 +288,8 @@ manifest lists the records in service now, and nothing else:
   "records": [
     {"kind": "OS_IMAGE", "version": "dstack-0.6.5", "file": "os-image/dstack-0.6.5.json"},
     {"kind": "GATEWAY", "version": "release-2026.12.03.1", "file": "gateway/release-2026.12.03.1.json"},
-    {"kind": "PROVIDER_COMPOSE", "version": "…", "file": "…", "provider": "0x…"}
+    {"kind": "PROVIDER_COMPOSE", "version": "…", "file": "…", "provider": "0x…"},
+    {"kind": "PROVIDER_OS_IMAGE", "version": "dstack-nvidia-0.5.15", "file": "provider-os-image/dstack-nvidia-0.5.15.json"}
   ]
 }
 ```
@@ -273,7 +297,7 @@ manifest lists the records in service now, and nothing else:
 The digest is never written down: it is computed from the file, so what was reviewed
 is what is published. For `GATEWAY` and `PROVIDER_COMPOSE` the file is the
 `app-compose.json` itself, byte for byte, and the digest its SHA-256. For `OS_IMAGE`
-it is a JSON object with `mrtd`, `rtmr1` and `rtmr2` (96 lowercase hex digits each)
+and `PROVIDER_OS_IMAGE` it is a JSON object with `mrtd`, `rtmr1` and `rtmr2` (96 lowercase hex digits each)
 and anything else worth keeping beside them (where the image comes from), and the
 digest is SHA-256(MRTD ‖ RTMR1 ‖ RTMR2).
 

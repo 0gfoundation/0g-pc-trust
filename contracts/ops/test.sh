@@ -322,7 +322,7 @@ for c in 'unknown kind|.records[0].kind = "OTHER"' \
 	'a field other than|.records[0].retired = true'; do
 	jq "${c#*|}" "$WORK/good.json" >"$SD/records.json"
 	want=${c%%|*}
-	[ "$want" = "unknown kind" ] && want="is not GATEWAY, OS_IMAGE or PROVIDER_COMPOSE"
+	[ "$want" = "unknown kind" ] && want="is not GATEWAY, OS_IMAGE, PROVIDER_COMPOSE or PROVIDER_OS_IMAGE"
 	refuses "$want" sync check
 done
 cp "$WORK/good.json" "$SD/records.json"
@@ -594,5 +594,27 @@ rm "$WORK/att/$(dg a).json"
 out=$(sync check) && grep -q '| v10 |.*| published' <<<"$out" && ok "a published record's images are not checked again" || bad "rechecked: $out"
 REPLACE=1 "$OPS/deploy.sh" staging "$GUARD" >/dev/null 2>&1
 out=$(sync apply 2>/dev/null) && grep -q '| v10 |.*published now' <<<"$out" && ok "nor when a replacement deployment receives it" || bad "replacement: $out"
+
+# A provider's OS image (PROVIDER_OS_IMAGE, kind 3): OS_IMAGE's digest rule, but its
+# own record. The same image approved for providers is not approved for the gateway.
+mkdir -p "$SD/provider-os-image"
+cp "$SD/os-image/dstack-0.6.5.json" "$SD/provider-os-image/dstack-0.6.5.json"
+cp "$SD/records.json" "$WORK/before-pos.json"
+jq '.records += [{"kind":"PROVIDER_OS_IMAGE","version":"dstack-0.6.5","file":"provider-os-image/dstack-0.6.5.json"}]' "$WORK/before-pos.json" >"$SD/records.json"
+D065=0x8c79554388166a9b2484a13ea4ccce08a81854a0993dc27b5c3b6adcfacc9d34
+POS_ID=$(cast keccak "$(cast abi-encode 'f(uint8,bytes32,bytes32,bytes32)' 3 "$(cast format-bytes32-string dstack)" "$D065" "$(cast keccak 0x)")")
+OS_ID=$(cast keccak "$(cast abi-encode 'f(uint8,bytes32,bytes32,bytes32)' 1 "$(cast format-bytes32-string dstack)" "$D065" "$(cast keccak 0x)")")
+out=$(sync check) && grep -qF "| \`${POS_ID:0:10}…\` | 3 | dstack-0.6.5 | \`$D065\` | to publish |" <<<"$out" && [ "$POS_ID" != "$OS_ID" ] &&
+	ok "check: a provider OS image has the OS image's digest and its own id" || bad "provider OS image check: $out"
+jq '.records[-1].provider = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"' "$SD/records.json" >"$WORK/r.json" && cp "$WORK/r.json" "$SD/records.json"
+refuses "only PROVIDER_COMPOSE records have a provider" sync check
+jq '.records += [{"kind":"PROVIDER_OS_IMAGE","version":"dstack-0.6.5","file":"provider-os-image/dstack-0.6.5.json"}]' "$WORK/before-pos.json" >"$SD/records.json"
+jq '.rtmr2 = "3d99"' "$SD/provider-os-image/dstack-0.6.5.json" >"$WORK/os.json" && cp "$WORK/os.json" "$SD/provider-os-image/dstack-0.6.5.json"
+refuses "must each be 96 lowercase hex digits" sync check
+cp "$SD/os-image/dstack-0.6.5.json" "$SD/provider-os-image/dstack-0.6.5.json"
+commit "add a provider OS image" https://github.com/example/trust/pull/14
+out=$(sync apply 2>/dev/null) && grep -qF "| \`${POS_ID:0:10}…\` | 3 | dstack-0.6.5 | \`$D065\` | published now" <<<"$out" &&
+	[ "$(pub_events | jq -r '.[-1].topics[2]')" = "$(cast to-uint256 3)" ] &&
+	ok "apply publishes it as kind 3" || bad "publish provider OS image: $out"
 
 exit $fail

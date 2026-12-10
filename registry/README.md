@@ -19,6 +19,7 @@ registry/
     ├── records.json        the manifest: every record in service now
     ├── os-image/…          OS_IMAGE files
     ├── gateway/…           GATEWAY files
+    ├── provider-os-image/… PROVIDER_OS_IMAGE files
     └── provider/<operator>/<deployment>-<hash>.json   PROVIDER_COMPOSE files
 ```
 
@@ -28,6 +29,7 @@ Each line of `records.json` is one record:
 {"kind": "OS_IMAGE", "version": "dstack-0.6.5", "file": "os-image/dstack-0.6.5.json"}
 {"kind": "GATEWAY", "version": "release-2026.12.03.1", "file": "gateway/release-2026.12.03.1.json"}
 {"kind": "PROVIDER_COMPOSE", "version": "glm-5.3-26314ed0", "file": "provider/0g-foundation/glm-5.3-26314ed0.json", "provider": "0x…"}
+{"kind": "PROVIDER_OS_IMAGE", "version": "dstack-nvidia-0.5.15", "file": "provider-os-image/dstack-nvidia-0.5.15.json"}
 ```
 
 - **What decides trust** is the file's content (its digest is computed from it, never
@@ -38,8 +40,12 @@ Each line of `records.json` is one record:
   is fine); the subdirectories above are a convention. A symlink is refused, and a file
   a merged record points to can never change: a new compose is a new file.
 - **`version`** is a label for people. It is emitted on chain in the record's `Info`
-  and never read by verifiers. The gateway uses its release tag, the OS image its dstack
-  version, a provider whatever it calls the deployment.
+  and never read by verifiers. The gateway uses its release tag, a provider whatever it
+  calls the deployment, an OS image dstack's name for the image (`dstack-0.6.5`,
+  `dstack-nvidia-0.5.15`). An OS image's MRTD depends on how the host adds pages when it
+  builds the CVM, so one image is one record per mode: the plain name is the
+  single-pass mode, which a host on QEMU 9.0 or later uses unless set otherwise, and a
+  record for the other mode appends `-two-pass`.
 
 Settle a directory scheme before the first record of a kind. A published record's
 `contentURI` names its file's path at the commit that published it, so moving the file
@@ -162,6 +168,33 @@ result as `provider_record` (`pass`, `no_match`, `no_baseline`, `unavailable`). 
 observes (counted, logged, alerted on; routing unchanged) unless `-provider-enforce` is
 on, which is to be turned on once every provider routed to has a record.
 `pcverify -provider 0x… -registry <environment>` makes the same lookup.
+
+## Provider OS image (`PROVIDER_OS_IMAGE`)
+
+The guest OS a provider CVM may boot: a list of its own, apart from `OS_IMAGE`, so
+that what providers run never widens what the gateway may boot (contracts/README.md,
+Which kind a new thing gets). Proposed by the provider admin, when a provider is to
+run an image the list lacks, and by us as dstack versions are adopted.
+
+**The file**, `provider-os-image/<image>.json`, has the fields of an `OS_IMAGE` file. An
+image on both lists has two files with the same content, and two records.
+
+**Checked before merging:** the three checks of an OS image (above), with the third
+against a provider: its TDX quote's MRTD, RTMR1 and RTMR2 equal the file's. `pcverify
+-provider 0x…` (0g-pc-e2ee) names the entry of its built-in list
+(`client/evidence/brokerimages.json`) a provider's boot chain matches, and that
+entry's registers are the file's; or it prints the registers when none matches.
+
+**What it approves**: that a provider on this image can be sealed to, as far as the OS
+goes. Nothing about what runs on it: that is the provider's `PROVIDER_COMPOSE` record.
+Retire an image once no provider routed to runs it.
+
+**Where it is read: not yet.** The gateway's hop 3 and `pcverify -provider` still check
+a provider's OS against that built-in list, and the gateway refuses a provider whose
+image it lacks (`ZG_GATEWAY_ATTEST_ENFORCE`). They move to these records as the
+provider compose check did: compared beside the list first, then switched to them,
+then the list deleted. Until the switch, a record here changes nothing the gateway
+does.
 
 ## Changing and ending a record
 

@@ -102,7 +102,7 @@ digest_of() {
 		h=$(content "$2" "${3:-}" | sha256sum) || die "cannot read $2"
 		echo "0x${h:0:64}"
 		;;
-	1)
+	1 | 3)
 		local c m r1 r2
 		c=$(content "$2" "${3:-}") || die "cannot read $2"
 		m=$(jq -r '.mrtd // empty' <<<"$c") r1=$(jq -r '.rtmr1 // empty' <<<"$c") r2=$(jq -r '.rtmr2 // empty' <<<"$c")
@@ -119,7 +119,7 @@ record_id() {
 	echo "$scope $(cast keccak "$(cast abi-encode 'f(uint8,bytes32,bytes32,bytes32)' "$1" "$DSTACK" "$2" "$(cast keccak "$scope")")")"
 }
 kind_of() {
-	case "$1" in GATEWAY) echo 0 ;; OS_IMAGE) echo 1 ;; PROVIDER_COMPOSE) echo 2 ;; *) return 1 ;; esac
+	case "$1" in GATEWAY) echo 0 ;; OS_IMAGE) echo 1 ;; PROVIDER_COMPOSE) echo 2 ;; PROVIDER_OS_IMAGE) echo 3 ;; *) return 1 ;; esac
 }
 
 # The manifest, worked out: one line per record, tab-separated:
@@ -130,7 +130,7 @@ declare -A SEEN
 for ((i = 0; i < N; i++)); do
 	e=$(jq -c ".records[$i]" "$MANIFEST")
 	where="$MANIFEST record $i"
-	kind=$(kind_of "$(jq -r .kind <<<"$e")") || die "$where: kind '$(jq -r .kind <<<"$e")' is not GATEWAY, OS_IMAGE or PROVIDER_COMPOSE"
+	kind=$(kind_of "$(jq -r .kind <<<"$e")") || die "$where: kind '$(jq -r .kind <<<"$e")' is not GATEWAY, OS_IMAGE, PROVIDER_COMPOSE or PROVIDER_OS_IMAGE"
 	version=$(jq -r '.version // empty' <<<"$e")
 	file=$(jq -r '.file // empty' <<<"$e")
 	provider=$(jq -r '.provider // empty' <<<"$e")

@@ -6,7 +6,7 @@ import type { Hex } from 'viem'
 import { blocksOf, blockTime, loadBlockTimes, loadSnapshot, type Activity, type BlockTimes, type ChainRecord, type Snapshot } from '@/lib/chain'
 import { readError, type ChainInfo } from '@/lib/chains'
 import { checkContent, composeImages, osFields, type ContentCheck } from '@/lib/content'
-import { ACTIVITY_LIMIT, foldRecords, groupRecords, kindLabel, platformName, stateOf, type RecordGroup, type StateKey } from '@/lib/records'
+import { ACTIVITY_LIMIT, foldRecords, groupRecords, isOSKind, kindLabel, platformName, stateOf, type RecordGroup, type StateKey } from '@/lib/records'
 import type { Environment, ManifestRecord } from '@/lib/site'
 import { NEW_TAB, TRUST_MODEL } from '@/lib/links'
 import { fmtUTC } from '@/lib/verdict'
@@ -316,8 +316,9 @@ function Registry({
 /** What each kind of record approves, under its heading. */
 const KIND_TEXT: Record<number, string> = {
   0: 'The gateway machine’s deployment (its app-compose.json): every certificate’s machine must run an approved one.',
-  1: 'The OS the machines boot, by its measurements.',
+  1: 'The OS 0G Private Computer’s own machines boot (the gateway’s), by its measurements.',
   2: 'This provider’s deployment, which the gateway checks before it sends the provider any request.',
+  3: 'The OS a provider’s machine may boot, by its measurements, which the gateway checks before it sends the provider any request.',
 }
 
 /** One kind of record (one provider's, for provider code): what is in force, and earlier versions folded. */
@@ -509,7 +510,7 @@ function FileView({ kind, check }: { kind: number; check: Extract<ContentCheck, 
           ))}
         </dl>
       )
-    } else if (kind === 1) {
+    } else if (isOSKind(kind)) {
       summary = (
         <dl className="kv">
           {osFields(text).map(([k, v]) => (
@@ -535,7 +536,7 @@ function FileView({ kind, check }: { kind: number; check: Extract<ContentCheck, 
           <Mark tone="bad">This file does not match what was approved on chain: its hash here is {check.computed}.</Mark>
         </p>
       )}
-      <div className="muted" style={{ fontSize: 13, margin: '4px 0' }}>{kind === 1 ? 'Measurements' : 'Images'}</div>
+      <div className="muted" style={{ fontSize: 13, margin: '4px 0' }}>{isOSKind(kind) ? 'Measurements' : 'Images'}</div>
       {summary}
       <details style={{ marginTop: 8 }}>
         <summary className="muted">original, as hashed</summary>
