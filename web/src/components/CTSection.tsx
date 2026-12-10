@@ -2,7 +2,7 @@ import { ArrowUpRight } from 'lucide-react'
 import Link from 'next/link'
 import { CertRow } from '@/components/CertRow'
 import { StatusIcon } from '@/components/ui'
-import { CT_GROUPS, CT_STATUS, groupOf, lastExpiry, tallyCT, type CTCert } from '@/lib/ct'
+import { certView, CT_GROUPS, CT_STATUS, groupOf, lastExpiry, type CTCert } from '@/lib/ct'
 import { EVIDENCE_REPO, NEW_TAB, REPO_RECORDS_CT } from '@/lib/links'
 import type { BuildInputs, CertSummary } from '@/lib/reports'
 import { fmtUTC, short } from '@/lib/verdict'
@@ -22,11 +22,14 @@ export function CertificateList({
   ct,
   archived,
   build,
+  now,
 }: {
   domain: string
   ct: CTCert[] | null
   archived: CertSummary[]
   build: BuildInputs | null
+  /** When the list was made: what "still valid" is measured against. */
+  now: string
 }) {
   return (
     <section id="ct">
@@ -44,38 +47,53 @@ export function CertificateList({
           <RichList certs={archived} />
         </>
       ) : (
-        <CTBody domain={domain} ct={ct} archived={archived} build={build} />
+        <CTBody domain={domain} ct={ct} archived={archived} build={build} now={now} />
       )}
     </section>
   )
 }
 
-function CTBody({ domain, ct, archived, build }: { domain: string; ct: CTCert[]; archived: CertSummary[]; build: BuildInputs | null }) {
-  const t = tallyCT(ct)
+function CTBody({
+  domain,
+  ct,
+  archived,
+  build,
+  now,
+}: {
+  domain: string
+  ct: CTCert[]
+  archived: CertSummary[]
+  build: BuildInputs | null
+  now: string
+}) {
+  const v = certView(ct, archived, now)
   const bySha = new Map(archived.map((c) => [c.sha, c]))
-  const valid = new Set(ct.map((c) => c.cert_sha256))
-  const earlier = archived.filter((c) => !valid.has(c.sha))
   const inGroup = (k: string) => ct.filter((c) => groupOf(c.status) === k)
   const until = (k: string) => lastExpiry(inGroup(k)).slice(0, 10)
+  // Archived and valid, but not in the CT report yet: grouped by pcverify's verdict.
+  const pendingIn = (k: string) =>
+    v.pending.filter((c) => (k === 'verified' ? c.status === 'attested' : k === 'attention' && c.status !== 'attested'))
+  const pendingNote = 'Not in Certificate Transparency yet: Cert Spotter lists a certificate some time after it is issued.'
   return (
     <>
       <p className="muted">
         Every publicly trusted certificate is logged in Certificate Transparency, whoever obtained it. {domain} has{' '}
-        {t.total} valid now: {t.by.verified} verified in a gateway machine
-        {t.by.listed ? `, ${t.by.listed} listed with a reason (the last expires ${until('listed')})` : ''}
-        {t.by.wildcard ? `, ${t.by.wildcard} wildcard (the last expires ${until('wildcard')})` : ''}
-        {t.by.attention ? `, ${t.by.attention} needing attention` : ''}.
+        {v.total} valid now: {v.verified} verified in a gateway machine
+        {v.ct.by.listed ? `, ${v.ct.by.listed} listed with a reason (the last expires ${until('listed')})` : ''}
+        {v.ct.by.wildcard ? `, ${v.ct.by.wildcard} wildcard (the last expires ${until('wildcard')})` : ''}
+        {v.attention ? `, ${v.attention} needing attention` : ''}.
       </p>
-      {t.alerts.length ? (
-        <div className={`notice ${t.tone}`}>
-          {t.alerts.length} of {t.total} {t.total === 1 ? 'certificate needs' : 'certificates need'} attention.
+      {v.attention ? (
+        <div className={`notice ${v.tone}`}>
+          {v.attention} of {v.total} {v.total === 1 ? 'certificate needs' : 'certificates need'} attention.
         </div>
       ) : (
-        <div className="notice ok">All {t.total} valid certificates are accounted for.</div>
+        <div className="notice ok">All {v.total} valid certificates are accounted for.</div>
       )}
       {CT_GROUPS.map((g) => {
         const rows = inGroup(g.key)
-        if (!rows.length) return null
+        const pending = pendingIn(g.key)
+        if (!rows.length && !pending.length) return null
         // Archived with a report of its own: the evidence, link by link. Anything else
         // (unexplained, listed, wildcard, or judged by another certificate's bundle
         // for the same key): one line and its reason.
@@ -84,7 +102,16 @@ function CTBody({ domain, ct, archived, build }: { domain: string; ct: CTCert[];
         const body = (
           <>
             <p className="muted small">{g.text}</p>
-            {rich.length ? <RichList certs={rich} /> : null}
+            {rich.length || pending.length ? (
+              <div className="cert-list">
+                {pending.map((c) => (
+                  <CertRow key={c.sha} c={c} note={pendingNote} />
+                ))}
+                {rich.map((c) => (
+                  <CertRow key={c.sha} c={c} />
+                ))}
+              </div>
+            ) : null}
             {plain.length ? (
               <div className="ct-list">
                 {plain.map((c) => (
@@ -96,7 +123,7 @@ function CTBody({ domain, ct, archived, build }: { domain: string; ct: CTCert[];
         )
         const head = (
           <>
-            <strong>{g.title}</strong> <span className="muted">· {rows.length}</span>
+            <strong>{g.title}</strong> <span className="muted">· {rows.length + pending.length}</span>
           </>
         )
         // What needs attention and what is verified stay open; the long tail folds.
@@ -112,16 +139,16 @@ function CTBody({ domain, ct, archived, build }: { domain: string; ct: CTCert[];
           </details>
         )
       })}
-      {earlier.length ? (
+      {v.earlier.length ? (
         <details className="fold ct-group">
           <summary>
-            <strong>Earlier archived certificates</strong> <span className="muted">· {earlier.length}</span>
+            <strong>Earlier archived certificates</strong> <span className="muted">· {v.earlier.length}</span>
           </summary>
           <p className="muted small">
-            Archived certificates that are no longer valid. They stay here, and on the timeline, so that a past connection can
-            still be <Link href="/check/">checked</Link>.
+            Archived certificates that had expired by {fmtUTC(now)}. They stay here, and on the timeline, so that a past
+            connection can still be <Link href="/check/">checked</Link>.
           </p>
-          <RichList certs={earlier} />
+          <RichList certs={v.earlier} />
         </details>
       ) : null}
       <p className="muted small">
