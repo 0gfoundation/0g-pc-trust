@@ -1,16 +1,11 @@
 import type { Metadata } from 'next'
-import { ArrowUpRight } from 'lucide-react'
-import { CertRow } from '@/components/CertRow'
 import { CertTimeline } from '@/components/CertTimeline'
-import { CTSection } from '@/components/CTSection'
+import { CertificateList } from '@/components/CTSection'
 import { EnvHeader } from '@/components/EnvTabs'
 import { EnvBlock, ReportInputs } from '@/components/ui'
-import { buildInputs, ctReport, envReport } from '@/lib/reports'
+import { tallyCT, type CTCert } from '@/lib/ct'
+import { buildInputs, ctReport, envReport, type CertSummary } from '@/lib/reports'
 import { environments } from '@/lib/site'
-import { NEW_TAB } from '@/lib/links'
-
-/** The newest certificates listed up front; the rest behind a fold (newest first). */
-const CERT_LIST_LIMIT = 20
 
 export const metadata: Metadata = { title: 'Certificates · PC Trust' }
 
@@ -30,9 +25,7 @@ export default function CertificatesPage() {
 function EnvCertificates({ env }: { env: string }) {
   const r = envReport(env)
   const build = buildInputs()
-  const count = (s: string) => r.certs.filter((c) => c.status === s).length
-  const failed = count('attestation_failed') + count('no_record')
-  const incomplete = count('attestation_incomplete')
+  const ct = ctReport(env)
   return (
     <>
       <EnvHeader env={env} tab="certs" />
@@ -41,12 +34,7 @@ function EnvCertificates({ env }: { env: string }) {
         <div className="notice info">No results yet: this build of the site carries no reports.</div>
       ) : (
         <>
-          <div className="stat-row">
-            <Stat n={r.certs.length} label="Archived" />
-            <Stat n={count('attested')} label="Verified" tone="ok" />
-            <Stat n={incomplete} label="Incomplete" tone={incomplete ? 'warn' : ''} />
-            <Stat n={failed} label="Failed" tone={failed ? 'bad' : ''} />
-          </div>
+          <Stats certs={r.certs} ct={ct} />
 
           <section>
             <div className="panel">
@@ -54,33 +42,7 @@ function EnvCertificates({ env }: { env: string }) {
             </div>
           </section>
 
-          <section>
-            <div className="section-head">
-              <h2>Every archived certificate</h2>
-              <a {...NEW_TAB} href={`https://crt.sh/?q=${r.domain}`} className="more">
-                All certificates in CT <ArrowUpRight size={14} aria-hidden />
-              </a>
-            </div>
-            <div className="cert-list">
-              {r.certs.slice(0, CERT_LIST_LIMIT).map((c) => (
-                <CertRow key={c.sha} c={c} />
-              ))}
-            </div>
-            {r.certs.length > CERT_LIST_LIMIT ? (
-              <details className="fold more-certs">
-                <summary>
-                  Show {r.certs.length - CERT_LIST_LIMIT} earlier {r.certs.length - CERT_LIST_LIMIT === 1 ? 'certificate' : 'certificates'}
-                </summary>
-                <div className="cert-list">
-                  {r.certs.slice(CERT_LIST_LIMIT).map((c) => (
-                    <CertRow key={c.sha} c={c} />
-                  ))}
-                </div>
-              </details>
-            ) : null}
-          </section>
-
-          <CTSection domain={r.domain} certs={ctReport(env)} build={build} />
+          <CertificateList domain={r.domain} ct={ct} archived={r.certs} build={build} />
 
           <div className="panel quiet">
             <ReportInputs doc={r.doc} build={build} />
@@ -88,6 +50,33 @@ function EnvCertificates({ env }: { env: string }) {
         </>
       )}
     </>
+  )
+}
+
+/** Counts over every valid certificate, or over the archive when there is no CT check. */
+function Stats({ certs, ct }: { certs: CertSummary[]; ct: CTCert[] | null }) {
+  if (ct) {
+    const t = tallyCT(ct)
+    const other = t.by.listed + t.by.wildcard
+    return (
+      <div className="stat-row">
+        <Stat n={t.total} label="Valid" />
+        <Stat n={t.by.verified} label="Verified" tone="ok" />
+        <Stat n={other} label="Explained otherwise" />
+        <Stat n={t.alerts.length} label="Need attention" tone={t.alerts.length ? t.tone : ''} />
+      </div>
+    )
+  }
+  const count = (s: string) => certs.filter((c) => c.status === s).length
+  const failed = count('attestation_failed') + count('no_record')
+  const incomplete = count('attestation_incomplete')
+  return (
+    <div className="stat-row">
+      <Stat n={certs.length} label="Archived" />
+      <Stat n={count('attested')} label="Verified" tone="ok" />
+      <Stat n={incomplete} label="Incomplete" tone={incomplete ? 'warn' : ''} />
+      <Stat n={failed} label="Failed" tone={failed ? 'bad' : ''} />
+    </div>
   )
 }
 
