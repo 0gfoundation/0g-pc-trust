@@ -2,6 +2,8 @@
   "records": [
     {"kind": "OS_IMAGE", "version": "dstack-0.6.5", "file": "os-image/dstack-0.6.5.json"},
     {"kind": "GATEWAY", "version": "release-2026.12.03.1", "file": "gateway/release-2026.12.03.1.json"},
-    {"kind": "PROVIDER_COMPOSE", "version": "glm-5.3-26314ed0", "file": "provider/0g-foundation/glm-5.3-26314ed0.json", "provider": "0xD179F4526064846dE9a9E9D93683AF75CB72E503"}
+    {"kind": "PROVIDER_COMPOSE", "version": "glm-5.3-26314ed0", "file": "provider/0g-foundation/glm-5.3-26314ed0.json", "provider": "0xD179F4526064846dE9a9E9D93683AF75CB72E503"},
+    {"kind": "PROVIDER_OS_IMAGE", "version": "dstack-nvidia-0.5.15", "file": "provider-os-image/dstack-nvidia-0.5.15.json"},
+    {"kind": "PROVIDER_OS_IMAGE", "version": "dstack-0.6.5", "file": "provider-os-image/dstack-0.6.5.json"}
   ]
 }

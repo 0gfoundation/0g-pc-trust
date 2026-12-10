@@ -1,0 +1,9 @@
+{
+  "name": "dstack-nvidia-0.5.15",
+  "source": "https://github.com/Dstack-TEE/meta-dstack/releases/download/v0.5.15/dstack-nvidia-0.5.15.tar.gz",
+  "os_image_hash": "3bb7d262416f47db06855d7b7cf7d380538747206014b3c0adcddfef9b7c4ef2",
+  "page_add": "single-pass: dstack-mr with two_pass_add_pages=false, as a host on QEMU >= 9.0 boots it",
+  "mrtd": "e107136c99ae1745ab299e9462927890b7b1c984d5ef53fa5830584ad4246db663fdf96563b913e9e2471906b26f7aae",
+  "rtmr1": "786417fa26b5d90d1289025506055e511ff09fd608f4727bb3cf159279a52af23117b6248024d0b186aceabebf6f86ec",
+  "rtmr2": "41800152afda682372d33b484e357002e2b179f64b7882e0f0529ad2373ad93898a3b4d3ffb9a433f406b986d4f4f291"
+}
