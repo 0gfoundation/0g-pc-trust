@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { DSTACK, digestOf, foldRecords, platformName, rawContentURL, recordId, scopeOf, stateOf } from './records'
+import { DSTACK, digestOf, foldRecords, groupRecords, platformName, providerOf, rawContentURL, recordId, scopeOf, stateOf } from './records'
 
 const file = (p: string) => new Uint8Array(readFileSync(new URL(`../../../registry/staging/${p}`, import.meta.url)))
 
@@ -65,5 +65,47 @@ describe('foldRecords', () => {
     const { shown, folded } = foldRecords(rs, 10n)
     expect(shown.map((r) => r.name)).toEqual(['in force', 'timelock', 'compromised'])
     expect(folded.map((r) => r.name)).toEqual(['retired', 'revoked'])
+  })
+})
+
+describe('groupRecords', () => {
+  const A = '0x1111111111111111111111111111111111111111'
+  const B = '0x2222222222222222222222222222222222222222'
+  const rec = (id: string, kind: number, eff: bigint, extra: { ret?: bigint; provider?: string } = {}) => ({
+    id,
+    kind,
+    eff,
+    ret: extra.ret ?? 0n,
+    rev: 0n,
+    compromisedFrom: 0n,
+    scope: extra.provider ? scopeOf(extra.provider) : ('0x' as const),
+    scopeHash: '0x00' as const,
+  })
+
+  it('reads the provider from its scope', () => {
+    expect(providerOf(scopeOf(A))).toBe(A)
+    expect(providerOf('0x')).toBeUndefined()
+  })
+
+  it('groups by kind, then provider, newest first, folding what is retired', () => {
+    // Published in this order: OS, provider A, gateway, provider B, gateway again (the first retired), OS again.
+    const groups = groupRecords(
+      [
+        rec('os1', 1, 10n),
+        rec('pa', 2, 20n, { provider: A }),
+        rec('gw1', 0, 30n, { ret: 50n }),
+        rec('pb', 2, 40n, { provider: B }),
+        rec('gw2', 0, 50n),
+        rec('os2', 1, 60n),
+      ],
+      100n,
+    )
+    expect(groups.map((g) => [g.key, g.shown.map((r) => r.id), g.folded.map((r) => r.id)])).toEqual([
+      ['0', ['gw2'], ['gw1']],
+      ['1', ['os2', 'os1'], []],
+      [`2:${B}`, ['pb'], []],
+      [`2:${A}`, ['pa'], []],
+    ])
+    expect(groups[2]!.provider).toBe(B)
   })
 })
