@@ -26,7 +26,7 @@ export default function Home() {
           <span className="dim">Proof of what</span> the gateway runs.
         </h1>
         <p className="lead">
-          Every certificate behind 0G Private Computer, checked against Intel&apos;s signature and on-chain approvals.
+          Every archived certificate of 0G Private Computer&apos;s gateway, checked against Intel&apos;s signature and on-chain approvals.
           Rerun it yourself.
         </p>
         <div className="actions">

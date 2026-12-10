@@ -38,7 +38,7 @@ export default function VerifyPage() {
             return (
               <EnvBlock key={e.name} env={e.name}>
                 <Input icon={<Landmark size={20} strokeWidth={1.6} />} title="Registry contract" href="/versions/" link="Browse approved versions" internal>
-                  The approved code versions and OS images, with timelocks and revocations.{' '}
+                  The approved code versions and OS images, and any revocations.{' '}
                   {d ? (
                     <>
                       On {e.name}:{' '}
@@ -129,16 +129,16 @@ export default function VerifyPage() {
         <div className="panel">
           <h2>It proves</h2>
           <ul className="claims">
-            <Claim ok>The key of an archived certificate was generated inside an Intel TDX trusted execution environment.</Claim>
+            <Claim ok>An archived certificate was obtained by a genuine Intel TDX machine, whose approved code generates the key inside it.</Claim>
             <Claim ok>The code and OS image that machine booted were approved when the certificate was issued; any revocation since is on record.</Claim>
             <Claim ok>The approved code can be read line by line against its source and review.</Claim>
-            <Claim ok>A certificate in Certificate Transparency that the archive cannot explain raises an alert.</Claim>
           </ul>
         </div>
         <div className="panel">
           <h2>It does not prove</h2>
           <ul className="claims">
             <Claim>That your connection used one of these certificates. For that, check its fingerprint.</Claim>
+            <Claim>That no other certificate for the domain exists. Certificate Transparency lists some the archive does not cover, such as wildcard *.0g.ai certificates.</Claim>
             <Claim>That the published code has no bugs. Publishing makes it reviewable, not flawless.</Claim>
             <Claim>That Intel TDX itself is unbroken. The hardware is what the scheme still trusts.</Claim>
             <Claim>Anything in real time. Results are recomputed hourly.</Claim>

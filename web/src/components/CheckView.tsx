@@ -143,8 +143,8 @@ export function CheckView({ envs, certs, generatedAt }: { envs: EnvOption[]; cer
           </div>
         </div>
         <p className="muted small">
-          A past request needs the fingerprint from that connection. Without it, a lookup by time lists every certificate
-          valid then.
+          A past request needs the fingerprint from that connection. Without it, a lookup by time lists every archived
+          certificate valid then.
         </p>
       </section>
     </>
