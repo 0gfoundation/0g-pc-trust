@@ -7,6 +7,7 @@ import {
   linkOutcome,
   linkReason,
   normalizeFingerprint,
+  STEPS,
   validityAt,
   worstStatus,
   type Approval,
@@ -33,7 +34,7 @@ const approval = (outcome: Approval['outcome'], record_id: string, backfilled = 
 const rec = (over: Partial<RecordReport>): RecordReport => ({
   quote_sha256: 'q',
   outcome: 'pass',
-  steps: steps(['pass', 'pass', 'pass', 'pass', 'pass', 'pass', 'pass']),
+  steps: steps(['pass', 'pass', 'pass', 'pass', 'pass', 'pass']),
   not_before: '2026-12-03T08:54:25Z',
   not_after: '2027-03-03T08:54:24Z',
   ...over,
@@ -64,11 +65,11 @@ describe('approvalBasis', () => {
 
 describe('headline', () => {
   it('names the first failing step', () => {
-    const r = rec({ outcome: 'fail', steps: steps(['pass', 'pass', 'pass', 'pass', 'pass', 'fail', 'pass']) })
+    const r = rec({ outcome: 'fail', steps: steps(['pass', 'pass', 'pass', 'pass', 'pass', 'fail']) })
     expect(headline(cert('attestation_failed', [r]), labels)).toBe('The check failed: the code version it ran was not approved when the certificate was issued.')
   })
   it('names the first incomplete step', () => {
-    const r = rec({ outcome: 'incomplete', steps: steps(['pass', 'pass', 'incomplete', 'pass', 'pass', 'pass', 'pass']) })
+    const r = rec({ outcome: 'incomplete', steps: steps(['pass', 'incomplete', 'pass', 'pass', 'pass', 'pass']) })
     expect(headline(cert('attestation_incomplete', [r]), labels)).toContain('the hardware report could not be checked')
   })
   it('says what passed', () => {
@@ -115,24 +116,25 @@ describe('the trust chain', () => {
     outcome: 'pass',
     steps: outcomes.map((o, i) => ({ step: `V${i + 1}`, title: '', outcome: o, detail: `d${i + 1}` })),
   })
-  it('covers each of the seven steps exactly once', () => {
-    expect(CHAIN.flatMap((l) => l.steps).sort()).toEqual(['V1', 'V2', 'V3', 'V4', 'V5', 'V6', 'V7'])
+  it('covers each of the six steps exactly once, in order', () => {
+    expect(CHAIN.flatMap((l) => l.steps)).toEqual(STEPS.map((s) => s.step))
+    expect(STEPS.map((s) => s.step)).toEqual(['V1', 'V2', 'V3', 'V4', 'V5', 'V6'])
   })
   it('says in plain words what every link establishes', () => {
     for (const l of CHAIN) expect(l.plain).toMatch(/\.$/)
     for (const l of CHAIN) expect(l.plain).not.toMatch(/\bV\d\b|RTMR|MRTD/)
   })
   it('takes the worst step of a link', () => {
-    const r = rec(['pass', 'pass', 'pass', 'incomplete', 'pass', 'fail', 'skipped'])
-    expect(linkOutcome(r, ['V3', 'V4'])).toBe('incomplete')
+    const r = rec(['pass', 'pass', 'incomplete', 'pass', 'skipped', 'fail'])
+    expect(linkOutcome(r, ['V2', 'V3'])).toBe('incomplete')
     expect(linkOutcome(r, ['V6'])).toBe('fail')
-    expect(linkOutcome(r, ['V7'])).toBe('skipped')
+    expect(linkOutcome(r, ['V5'])).toBe('skipped')
     expect(linkOutcome(null, ['V1'])).toBe('')
     expect(linkOutcome(rec([]), ['V1'])).toBe('')
   })
   it('says why a link did not pass', () => {
-    const r = rec(['pass', 'pass', 'pass', 'pass', 'pass', 'fail', 'pass'])
+    const r = rec(['pass', 'pass', 'pass', 'pass', 'pass', 'fail'])
     expect(linkReason(r, ['V6'])).toBe('the code version it ran was not approved when the certificate was issued')
-    expect(linkReason(r, ['V1', 'V2'])).toBe('')
+    expect(linkReason(r, ['V2', 'V3'])).toBe('')
   })
 })

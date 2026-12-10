@@ -15,9 +15,9 @@ Its pages:
 | `/` | The state of each environment at a glance: counts, one card per environment, the trust chain of the newest certificate link by link, a certificate timeline (one lane per gateway machine), and the command to rerun it. |
 | `/check/` | **Check a connection**: a time, and optionally a certificate's SHA-256 fingerprint, give the certificate(s) valid then on the timeline, the CVM that held each (app and instance id), the version it ran and whether that was approved. It runs over the reports built into the page; nothing typed leaves the browser. |
 | `/certificates/` | Every valid certificate of the environment's domain, as Certificate Transparency lists them (see below), grouped by what accounts for each: needing attention, verified in a gateway machine (each with its five links), listed with a reason, wildcard. Counts, the timeline of archived certificates, and archived certificates no longer valid, folded at the end. |
-| `/cert/<sha256>/` | One certificate (its fingerprint names the environment): the verdict in a sentence, the trust chain with the link that failed and why, fact tiles (issued, expires, machine, code version, OS image and what approved them), the seven steps (GATEWAY-EVIDENCE.md §6) with pcverify's own detail, and the commands that reproduce it. The approvals are also read again from the chain in the browser, so a revocation since the report shows at once. |
+| `/cert/<sha256>/` | One certificate (its fingerprint names the environment): the verdict in a sentence, the trust chain with the link that failed and why, fact tiles (issued, expires, machine, code version, OS image and what approved them), the six steps (GATEWAY-EVIDENCE.md §6), grouped by link, with pcverify's own detail, and the commands that reproduce it. The approvals are also read again from the chain in the browser, so a revocation since the report shows at once. |
 | `/versions/` | The registry, read in the browser: every record on chain with its state, its original fetched and hashed here, compared with `records.json`; every event of the contract. `?rpc=<url>` reads through another endpoint. |
-| `/verify/` | The four inputs, how to rerun `pcverify`, the seven steps grouped into the five links, what this proves and does not, FAQ. |
+| `/verify/` | The four inputs, how to rerun `pcverify`, the six steps grouped into the five links, what this proves and does not, FAQ. |
 
 ### One set of pages, one environment at a time
 
@@ -54,12 +54,14 @@ numerals and dotted surfaces, from PC's design tokens. PC's licensed sans is not
 used here; Geist (SIL Open Font License, the `geist` package) stands in, with Geist
 Mono for numbers and hashes. Icons are `lucide-react`.
 
-The trust chain groups the seven steps into five links (`CHAIN` in
-[`src/lib/verdict.ts`](src/lib/verdict.ts)): certificate (V1, V2), signed by Intel
-(V3, V4), boot log (V5), code version (V6), OS image (V7). A link shows the worst
-outcome of its steps. Each link carries a one-line `plain` description; the step
-ids (V1–V7) are shown only where steps are listed one by one (the certificate page
-and `/verify`), because they match pcverify's output and the specification. A
+The trust chain groups the six steps into five links (`CHAIN` in
+[`src/lib/verdict.ts`](src/lib/verdict.ts)), in the order the steps depend on each
+other: certificate (V1), signed by Intel (V2, V3), OS image (V4), boot log (V5), code
+version (V6). The OS image comes before the boot log and the code version because
+both rest on it. A link shows the worst outcome of its steps. Each link carries a
+one-line `plain` description; the step ids (V1–V6) are shown only where steps are
+listed one by one (the certificate page, grouped by link, and `/verify`), because
+they match pcverify's output and the specification. A
 certificate whose check could not run to the end is labelled **Incomplete**: nothing
 contradicts it, but something the check needs is missing.
 

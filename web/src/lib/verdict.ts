@@ -81,35 +81,35 @@ export const STEP_OUTCOME: Record<StepOutcome, { label: string; tone: Tone }> = 
   '': { label: 'not run', tone: '' },
 }
 
-/** The seven steps of GATEWAY-EVIDENCE.md §6.2, in plain words. */
+/** The six steps of GATEWAY-EVIDENCE.md §6.2, in plain words. */
 export const STEPS: { step: string; title: string; what: string; failed: string; incomplete: string }[] = [
   {
     step: 'V1',
-    title: 'Filed under its own name',
-    what: 'The archive directories are named by the SHA-256 of the certificate and of the hardware report, so nothing was filed under another certificate.',
-    failed: 'the archived evidence does not belong to this certificate',
+    title: 'Evidence on file',
+    what: 'The archive is filed under the SHA-256 of this certificate and of its hardware report, every file matches the manifest (sha256sum.txt), and the certificate names this domain.',
+    failed: 'the archived evidence is not this certificate’s, or was altered',
     incomplete: 'the archived evidence is incomplete',
   },
   {
     step: 'V2',
-    title: 'Evidence intact',
-    what: 'Every file of the evidence matches its manifest (sha256sum.txt), and the certificate names this domain.',
-    failed: 'the evidence was altered, or the certificate is not for this domain',
-    incomplete: 'the evidence is incomplete',
-  },
-  {
-    step: 'V3',
     title: 'Signed by Intel',
     what: "The hardware report (TDX quote) carries Intel's signature, checked against the certificate chain and revocation lists archived with it, at a time fixed by a public Sigstore timestamp.",
     failed: "Intel's signature on the hardware report does not verify",
     incomplete: "the hardware report could not be checked (Intel's collateral or a timestamp is missing)",
   },
   {
-    step: 'V4',
+    step: 'V3',
     title: 'Bound to the certificate',
     what: "The report's report_data is the hash of the evidence manifest, so this certificate came from this machine.",
     failed: 'the hardware report does not bind this certificate',
     incomplete: 'whether the hardware report binds this certificate could not be checked',
+  },
+  {
+    step: 'V4',
+    title: 'OS image approved',
+    what: "The machine's OS image (MRTD, RTMR1, RTMR2) is a published one. The next two steps rest on it: this OS writes the boot log, and refuses to boot an app other than the one the host declared.",
+    failed: 'the OS image is not approved',
+    incomplete: 'whether the OS image was approved could not be determined',
   },
   {
     step: 'V5',
@@ -124,13 +124,6 @@ export const STEPS: { step: string; title: string; what: string; failed: string;
     what: 'The code the machine booted (the hash of its app-compose) was published and in force when the certificate was issued.',
     failed: 'the code version it ran was not approved when the certificate was issued',
     incomplete: 'whether the code version was approved could not be determined',
-  },
-  {
-    step: 'V7',
-    title: 'OS image approved',
-    what: "The machine's OS image (MRTD, RTMR1, RTMR2) is a published one.",
-    failed: 'the OS image is not approved',
-    incomplete: 'whether the OS image was approved could not be determined',
   },
 ]
 
@@ -234,7 +227,7 @@ export function worstStatus(s: CertStatus[]): CertStatus {
   return s.reduce<CertStatus>((w, x) => (rank[x] > rank[w] ? x : w), 'attested')
 }
 
-/** The trust chain as a picture shows it: five links, each one or two of the seven steps. */
+/** The trust chain as a picture shows it: five links, each one or two of the six steps. */
 /**
  * What the five links check, in one sentence. "Check", not "show": it sits above the
  * newest certificate's chain whatever that certificate's result is.
@@ -248,11 +241,11 @@ export const CHAIN_CLAIM =
  * only where steps are listed one by one (they match pcverify's output).
  */
 export const CHAIN: { key: string; kicker: string; title: string; plain: string; steps: string[] }[] = [
-  { key: 'cert', kicker: 'TLS · archived', title: 'Certificate', plain: 'The evidence on file is this certificate’s, unaltered.', steps: ['V1', 'V2'] },
-  { key: 'intel', kicker: 'TDX quote', title: 'Signed by Intel', plain: 'A genuine Intel TDX machine vouches for this certificate.', steps: ['V3', 'V4'] },
+  { key: 'cert', kicker: 'TLS · archived', title: 'Certificate', plain: 'The evidence on file is this certificate’s, unaltered.', steps: ['V1'] },
+  { key: 'intel', kicker: 'TDX quote', title: 'Signed by Intel', plain: 'A genuine Intel TDX machine vouches for this certificate.', steps: ['V2', 'V3'] },
+  { key: 'os', kicker: 'MRTD · RTMR1-2', title: 'OS image', plain: 'Its operating system is an approved image, which the next two links rely on.', steps: ['V4'] },
   { key: 'boot', kicker: 'RTMR3 replay', title: 'Boot log', plain: 'Only code inside the machine can write this log — not the host, not the operator. It names the app it booted.', steps: ['V5'] },
   { key: 'code', kicker: 'App-compose', title: 'Code version', plain: 'The code it ran was approved when the certificate was issued.', steps: ['V6'] },
-  { key: 'os', kicker: 'MRTD · RTMR1-2', title: 'OS image', plain: 'Its operating system is an approved image.', steps: ['V7'] },
 ]
 
 const STEP_RANK: Record<StepOutcome, number> = { pass: 0, skipped: 0, '': 1, incomplete: 2, fail: 3 }

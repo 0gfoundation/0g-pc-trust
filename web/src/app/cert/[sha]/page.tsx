@@ -90,7 +90,7 @@ export default async function CertPage({ params }: { params: Promise<{ sha: stri
             <TrustChain record={main} values={chainValues(main, sha, code, os)} certPath="" />
           </div>
           <Facts env={env} r={main} code={code} os={os} sha={sha} domain={c.domain} />
-          <h2>The seven steps</h2>
+          <h2>The six steps</h2>
           <Steps r={main} />
           <OpenOnHash />
         </>
@@ -189,27 +189,42 @@ function Tile({ k, v, sub, mono, tone }: { k: string; v: string; sub?: string; m
   )
 }
 
+/** The record's steps, grouped under the links of the trust chain above them, in its order. */
 function Steps({ r }: { r: RecordReport }) {
+  const groups = CHAIN.map((l) => ({ key: l.key, title: l.title, steps: r.steps.filter((s) => l.steps.includes(s.step)) }))
+  // A step this site does not place in a link (a newer pcverify than it knows) is still shown.
+  const placed = new Set(CHAIN.flatMap((l) => l.steps))
+  const rest = r.steps.filter((s) => !placed.has(s.step))
+  if (rest.length > 0) groups.push({ key: 'other', title: 'Other steps', steps: rest })
   return (
-    <ol className="steps">
-      {r.steps.map((s, i) => {
-        const o = STEP_OUTCOME[s.outcome]
-        const plain = STEPS[i]
-        return (
-          <li key={s.step} className={`tone-${o.tone}`}>
-            <details data-link={CHAIN.find((l) => l.steps.includes(s.step))?.key}>
-              <summary>
-                <StatusIcon tone={o.tone} />
-                <span className="n mono">{s.step}</span>
-                <strong>{plain?.title ?? s.title}</strong>
-                <Badge tone={o.tone}>{o.label}</Badge>
-              </summary>
-              <p>{plain?.what}</p>
-              <code className="detail">{s.detail}</code>
-            </details>
-          </li>
-        )
-      })}
-    </ol>
+    <div className="step-groups">
+      {groups
+        .filter((g) => g.steps.length > 0)
+        .map((g) => (
+          <section key={g.key} aria-label={g.title}>
+            <Kicker>{g.title}</Kicker>
+            <ol className="steps">
+              {g.steps.map((s) => {
+                const o = STEP_OUTCOME[s.outcome]
+                const plain = STEPS.find((p) => p.step === s.step)
+                return (
+                  <li key={s.step} className={`tone-${o.tone}`}>
+                    <details data-link={g.key}>
+                      <summary>
+                        <StatusIcon tone={o.tone} />
+                        <span className="n mono">{s.step}</span>
+                        <strong>{plain?.title ?? s.title}</strong>
+                        <Badge tone={o.tone}>{o.label}</Badge>
+                      </summary>
+                      {plain ? <p>{plain.what}</p> : null}
+                      <code className="detail">{s.detail}</code>
+                    </details>
+                  </li>
+                )
+              })}
+            </ol>
+          </section>
+        ))}
+    </div>
   )
 }

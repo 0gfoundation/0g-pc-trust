@@ -224,7 +224,11 @@ ol.steps .detail { display: block; padding: 0 18px 16px 80px; font-size: 12px; c
 ol.steps li.tone-bad { background: linear-gradient(var(--bad-bg), var(--bad-bg)), var(--surface); }
 details.fold { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 16px; margin-bottom: 8px; }
 details.fold > summary { cursor: pointer; }
-details.fold ol.steps { margin-top: 12px; }
+.step-groups { margin: 0 0 40px; }
+.step-groups > section { margin: 0; }
+.step-groups > section > .kicker { display: block; margin: 0 0 8px 2px; }
+.step-groups ol.steps { margin: 0 0 18px; }
+details.fold .step-groups { margin-top: 12px; }
 
 /* shared pieces the other pages still use */
 .badge { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; white-space: nowrap; background: var(--neutral-bg); color: var(--muted); border: 1px solid var(--border); }

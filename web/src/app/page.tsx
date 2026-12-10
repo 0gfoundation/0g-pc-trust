@@ -90,7 +90,7 @@ export default function Home() {
         </Link>
         <Link href="/verify/">
           <strong>Verify it yourself</strong>
-          <span>The inputs, the seven steps, the exit codes.</span>
+          <span>The inputs, the six steps, the exit codes.</span>
           <ArrowRight size={16} aria-hidden />
         </Link>
       </section>

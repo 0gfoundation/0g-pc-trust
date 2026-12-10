@@ -49,7 +49,7 @@ permissions:
 env:
   # pcverify from github.com/0gfoundation/0g-pc-e2ee, pinned to a reviewed commit.
   # Change it only in a pull request: it decides every conclusion the site shows.
-  PCVERIFY_REF: 95d7cf8e79d61314e1f7c6bd075dd2e1784525b5
+  PCVERIFY_REF: 618c3477eedf5a47e2a9e9be9078c5d781da2f8e
 
 concurrency:
   group: web-${{ github.ref }}
