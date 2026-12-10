@@ -458,3 +458,20 @@ html[data-internal] .env-switch { display: inline-flex; }
 .internal-banner > span:nth-child(2) { flex: 1 1 280px; }
 button.linkish { background: none; border: 0; padding: 0; color: var(--sand); font: inherit; font-size: 13px; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
 button.linkish:hover { color: var(--sand-warm); }
+
+/* Certificate Transparency */
+.ct-group { margin-top: 18px; }
+.ct-group h3 { font-size: 15px; font-weight: 500; margin: 0 0 4px; }
+details.ct-group > summary { font-size: 15px; }
+.ct-group > p { margin: 4px 0 10px; }
+.ct-list { display: grid; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.ct-row { display: grid; grid-template-columns: 18px minmax(0, 150px) minmax(0, 150px) 190px 1fr; gap: 6px 14px; align-items: center; padding: 10px 14px; background: var(--surface); }
+.ct-row + .ct-row { border-top: 1px solid var(--border); }
+.ct-why { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .ct-row { grid-template-columns: 18px 1fr; }
+  .ct-row > :not(:first-child) { grid-column: 2; }
+}
+.env-ct { display: flex; align-items: center; gap: 8px; margin-top: 14px; font-size: 13.5px; color: var(--muted); }
+.env-card .env-ct.tone-bad, .env-card .env-ct.tone-warn { color: inherit; }
+.env-ct.tone-bad span { color: var(--bad); } .env-ct.tone-warn span { color: var(--warn); }

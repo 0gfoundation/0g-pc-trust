@@ -5,9 +5,10 @@ import { Terminal } from '@/components/Terminal'
 import { chainValues, TrustChain } from '@/components/TrustChain'
 import { EnvBlock, Kicker, StatusIcon } from '@/components/ui'
 import { NEW_TAB, PC, PCVERIFY_REPO } from '@/lib/links'
-import { allReports, buildInputs, type EnvReport } from '@/lib/reports'
+import { tallyCT } from '@/lib/ct'
+import { allReports, buildInputs, ctReport, type EnvReport } from '@/lib/reports'
 import { environments } from '@/lib/site'
-import { CHAIN_CLAIM, primaryRecord, STATUS } from '@/lib/verdict'
+import { CHAIN_CLAIM, primaryRecord, STATUS, type Tone } from '@/lib/verdict'
 
 export default function Home() {
   // One block per environment; the selected one shows (EnvBlock). Mainnet, unless an
@@ -191,9 +192,15 @@ function Stat({ n, label }: { n: string; label: string }) {
   )
 }
 
+const TONE_RANK: Record<Tone, number> = { '': 0, ok: 1, warn: 2, bad: 3 }
+
 function EnvCard({ r, hasRegistry }: { r: EnvReport; hasRegistry: boolean }) {
   const ok = r.certs.filter((c) => c.status === 'attested').length
-  const tone = r.status ? STATUS[r.status].tone : ''
+  const ct = ctReport(r.env)
+  const t = ct ? tallyCT(ct) : null
+  // A certificate nothing explains outweighs every archived one that verifies.
+  const certTone = r.status ? STATUS[r.status].tone : ''
+  const tone = t && TONE_RANK[t.tone] > TONE_RANK[certTone] ? t.tone : certTone
   const latest = r.certs[0]
   return (
     <Link href="/certificates/" className={`env-card tone-${tone}`}>
@@ -226,6 +233,13 @@ function EnvCard({ r, hasRegistry }: { r: EnvReport; hasRegistry: boolean }) {
           <dd>{hasRegistry ? 'On-chain registry' : 'Interim rule'}</dd>
         </div>
       </dl>
+      <div className={`env-ct tone-${t?.tone ?? ''}`}>
+        <StatusIcon tone={t?.tone ?? ''} size={15} />
+        <span>
+          Certificate Transparency:{' '}
+          {!t ? 'not checked in this build' : t.alerts.length ? `${t.alerts.length} of ${t.total} need attention` : `all ${t.total} valid certificates accounted for`}
+        </span>
+      </div>
       <span className="more">
         Certificates <ArrowRight size={14} aria-hidden />
       </span>

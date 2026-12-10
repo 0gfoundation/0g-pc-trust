@@ -2,9 +2,10 @@ import type { Metadata } from 'next'
 import { ArrowUpRight } from 'lucide-react'
 import { CertRow } from '@/components/CertRow'
 import { CertTimeline } from '@/components/CertTimeline'
+import { CTSection } from '@/components/CTSection'
 import { EnvHeader } from '@/components/EnvTabs'
 import { EnvBlock, ReportInputs } from '@/components/ui'
-import { buildInputs, envReport } from '@/lib/reports'
+import { buildInputs, ctReport, envReport } from '@/lib/reports'
 import { environments } from '@/lib/site'
 import { NEW_TAB } from '@/lib/links'
 
@@ -78,6 +79,8 @@ function EnvCertificates({ env }: { env: string }) {
               </details>
             ) : null}
           </section>
+
+          <CTSection domain={r.domain} certs={ctReport(env)} build={build} />
 
           <div className="panel quiet">
             <ReportInputs doc={r.doc} build={build} />
