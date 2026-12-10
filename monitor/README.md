@@ -25,6 +25,9 @@ Open source, so that anyone can run an independent copy.
 > certificate, so that connection authenticates the domain, not the side). Quote verification (DCAP signature, then
 > measurements and compose hash against the registry) comes with `pcverify cert`;
 > DCAP alone would not be enough, since anyone can rent a TDX machine.
+> `ctcheck -verified` takes pcverify's verdicts and fails on a certificate whose
+> bundles do not verify (see [Checking Certificate Transparency](#checking-certificate-transparency));
+> the verification website runs it that way, the records workflow does not yet.
 
 Both run every 15 minutes from a workflow in the records repository, which
 commits bundles to its `evidence` branch
@@ -37,7 +40,8 @@ go install github.com/0gfoundation/0g-pc-trust/monitor/cmd/pctrust-monitor@<comm
 pctrust-monitor archive -domain router-api.0g.ai -out <records checkout> \
     -dstack-zone integratenetwork.work
 pctrust-monitor ctcheck -domain router-api.0g.ai -archive <records checkout> \
-    -known <records checkout>/ct/router-api.0g.ai.json
+    -known <records checkout>/ct/router-api.0g.ai.json \
+    [-verified <pcverify cert -all -json output>]
 ```
 
 ## Archiving evidence bundles
@@ -191,21 +195,26 @@ evidence: a verifier takes paths from it and checks what it fetches.
 `ctcheck` queries [Cert Spotter](https://sslmate.com/certspotter/api/) for every
 unexpired certificate valid for the domain, including wildcard certificates that
 cover it, from every publicly trusted CA. It does not filter by issuer: the
-certificate worth finding is the one another CA issued. Cert Spotter allows
-cross-origin requests, so the verification website runs the same query in the
-browser.
+certificate worth finding is the one another CA issued. The verification website
+runs the same check when it is built (hourly) and shows every certificate with its
+status; it does not query Cert Spotter from the browser.
 
 Each certificate gets one status:
 
 | Status | Meaning | Fails the run |
 | --- | --- | --- |
-| `bundle_unverified` | a bundle for its certificate, or for a certificate with the same public key, is on file; **not** evidence it came from a CVM (see above) | no |
+| `bundle_unverified` | a bundle for its certificate, or for a certificate with the same public key, is on file; **not** evidence it came from a CVM (see above). Only without `-verified` | no |
+| `attested` | as above, and pcverify verified it: its own bundle, or else the best verdict among the bundles of certificates with the same public key | no |
+| `bundle_incomplete` | as above, but pcverify could not finish (or reported nothing for it) | no; printed as `WARN:` |
+| `bundle_failed` | as above, and pcverify's verdict is `attestation_failed` or `no_record` | **yes** |
 | `known` | listed in `ct/<domain>.json`, with a label shown publicly | no |
 | `wildcard_gap` | a wildcard certificate covering the domain, a documented gap ([trust model](../docs/trust-model.md#known-gaps)) | no |
 | `unexplained` | none of the above | **yes** |
 
-`bundle_unverified` will split into an attested status and a failing one once
-quotes are verified.
+`-verified <file>` reads the output of `pcverify cert -all -json` over the same
+archive and replaces `bundle_unverified` with one of the three statuses after it.
+It cannot be combined with `-write-baseline`: a baseline lists only `unexplained`
+certificates, never one whose evidence fails.
 
 `ct/<domain>.json` explains certificates that are legitimately not from a CVM, for
 example a failover target outside a TEE, and the certificates that predate the
