@@ -129,10 +129,11 @@ jobs:
       - name: Check Certificate Transparency
         # Every unexpired certificate for each domain in CT, sorted as archived (and
         # how pcverify judged its bundles, from the reports above), listed in
-        # 0g-pc-records' ct/<domain>.json, wildcard, or unexplained. Exit 1 (something
-        # unexplained or failing) is a result the site shows. Without a report (Cert
-        # Spotter unreachable, say) the site says the check did not run this build,
-        # and the rest of the build goes on.
+        # 0g-pc-records' ct/<domain>.json, wildcard, or unexplained. Something
+        # unexplained or failing is a result the site shows. No report (Cert Spotter
+        # unreachable, say) fails the build, and the last deployment stays up with
+        # its own check time: the site's list of certificates is this check's, and a
+        # page without it would drop exactly the certificates it exists to show.
         working-directory: .
         env:
           CERTSPOTTER_API_TOKEN: ${{ secrets.CERTSPOTTER_API_TOKEN }}
@@ -146,6 +147,9 @@ jobs:
             "$RUNNER_TEMP/pctrust-monitor" ctcheck -domain "$domain" -archive .evidence -known "$known" \
               -verified "web/reports/$env.json" -json "web/reports/$env.ct.json" || rc=$?
             echo "$env ($domain): ctcheck exit $rc"
+            # ctcheck exits 1 both on an alert and when it could not run; only a run
+            # that finished writes the report.
+            [ -s "web/reports/$env.ct.json" ] || { echo "no Certificate Transparency report for $domain"; exit 1; }
           done
           jq --arg kc "$(git -C .records rev-parse HEAD)" '. + {known_commit: $kc}' web/reports/build.json > build.tmp
           mv build.tmp web/reports/build.json

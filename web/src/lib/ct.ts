@@ -47,10 +47,10 @@ export const CT_GROUPS = [
     text: 'Not explained by anything below, or archived with evidence that does not verify.',
   },
   {
-    key: 'archived',
-    title: 'Archived with evidence',
+    key: 'verified',
+    title: 'Verified in a gateway machine',
     statuses: ['attested', 'bundle_unverified'],
-    text: 'Obtained by a gateway machine; each has its own page above.',
+    text: 'Obtained inside a gateway machine running approved code, as its archived evidence shows link by link.',
   },
   {
     key: 'listed',
@@ -74,9 +74,14 @@ export function groupOf(s: CTStatus): CTGroupKey {
 
 /** What a summary line needs: totals, the certificates to flag, and the tone. */
 export function tallyCT(certs: CTCert[]): { total: number; by: Record<CTGroupKey, number>; alerts: CTCert[]; tone: Tone } {
-  const by = { attention: 0, archived: 0, listed: 0, wildcard: 0 } as Record<CTGroupKey, number>
+  const by = { attention: 0, verified: 0, listed: 0, wildcard: 0 } as Record<CTGroupKey, number>
   for (const c of certs) by[groupOf(c.status)]++
   const alerts = certs.filter((c) => groupOf(c.status) === 'attention')
   const tone: Tone = alerts.some((c) => CT_STATUS[c.status].tone === 'bad') ? 'bad' : alerts.length ? 'warn' : 'ok'
   return { total: certs.length, by, alerts, tone }
+}
+
+/** The latest not_after among certs: when the last of them stops being valid. */
+export function lastExpiry(certs: CTCert[]): string {
+  return certs.reduce((m, c) => (c.not_after > m ? c.not_after : m), '')
 }

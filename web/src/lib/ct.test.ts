@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { groupOf, tallyCT, type CTCert, type CTStatus } from './ct'
+import { groupOf, lastExpiry, tallyCT, type CTCert, type CTStatus } from './ct'
 
 const cert = (status: CTStatus, sha = status): CTCert => ({
   cert_sha256: sha,
@@ -17,15 +17,15 @@ describe('Certificate Transparency', () => {
     expect(groupOf('unexplained')).toBe('attention')
     expect(groupOf('bundle_failed')).toBe('attention')
     expect(groupOf('bundle_incomplete')).toBe('attention')
-    expect(groupOf('attested')).toBe('archived')
-    expect(groupOf('bundle_unverified')).toBe('archived')
+    expect(groupOf('attested')).toBe('verified')
+    expect(groupOf('bundle_unverified')).toBe('verified')
     expect(groupOf('known')).toBe('listed')
     expect(groupOf('wildcard_gap')).toBe('wildcard')
   })
 
   it('is ok only when nothing needs attention', () => {
     const t = tallyCT([cert('attested'), cert('known'), cert('wildcard_gap')])
-    expect(t).toMatchObject({ total: 3, tone: 'ok', by: { archived: 1, listed: 1, wildcard: 1, attention: 0 } })
+    expect(t).toMatchObject({ total: 3, tone: 'ok', by: { verified: 1, listed: 1, wildcard: 1, attention: 0 } })
     expect(t.alerts).toEqual([])
   })
 
@@ -33,5 +33,10 @@ describe('Certificate Transparency', () => {
     expect(tallyCT([cert('attested'), cert('bundle_incomplete')]).tone).toBe('warn')
     expect(tallyCT([cert('bundle_incomplete'), cert('unexplained')]).tone).toBe('bad')
     expect(tallyCT([cert('bundle_failed')]).alerts.map((c) => c.status)).toEqual(['bundle_failed'])
+  })
+
+  it('finds when the last of a group expires', () => {
+    expect(lastExpiry([])).toBe('')
+    expect(lastExpiry([{ ...cert('known'), not_after: '2027-02-28T00:00:00Z' }, cert('known')])).toBe('2027-03-01T00:00:00Z')
   })
 })

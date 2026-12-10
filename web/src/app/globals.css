@@ -87,6 +87,7 @@ p.lead { color: var(--muted); margin: 0 0 20px; max-width: 720px; font-size: 16p
 .stats { display: flex; justify-content: center; gap: 24px 72px; flex-wrap: wrap; margin-top: 56px; }
 .stat { display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .stat .n { font: 400 34px/1 var(--mono); letter-spacing: -0.02em; }
+.notice.stale { max-width: 640px; margin: 28px auto 0; text-align: center; }
 
 /* panels and cards */
 .panel, .card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 24px; }

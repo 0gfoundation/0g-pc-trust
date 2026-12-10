@@ -14,7 +14,7 @@ Its pages:
 | --- | --- |
 | `/` | The state of each environment at a glance: counts, one card per environment, the trust chain of the newest certificate link by link, a certificate timeline (one lane per gateway machine), and the command to rerun it. |
 | `/check/` | **Check a connection**: a time, and optionally a certificate's SHA-256 fingerprint, give the certificate(s) valid then on the timeline, the CVM that held each (app and instance id), the version it ran and whether that was approved. It runs over the reports built into the page; nothing typed leaves the browser. |
-| `/certificates/` | Every archived certificate of the environment's domain: counts, the timeline, and each certificate with its five links. Then every valid certificate Certificate Transparency knows for the domain, grouped by what accounts for it (see below). |
+| `/certificates/` | Every valid certificate of the environment's domain, as Certificate Transparency lists them (see below), grouped by what accounts for each: needing attention, verified in a gateway machine (each with its five links), listed with a reason, wildcard. Counts, the timeline of archived certificates, and archived certificates no longer valid, folded at the end. |
 | `/cert/<sha256>/` | One certificate (its fingerprint names the environment): the verdict in a sentence, the trust chain with the link that failed and why, fact tiles (issued, expires, machine, code version, OS image and what approved them), the seven steps (GATEWAY-EVIDENCE.md §6) with pcverify's own detail, and the commands that reproduce it. The approvals are also read again from the chain in the browser, so a revocation since the report shows at once. |
 | `/versions/` | The registry, read in the browser: every record on chain with its state, its original fetched and hashed here, compared with `records.json`; every event of the contract. `?rpc=<url>` reads through another endpoint. |
 | `/verify/` | The four inputs, how to rerun `pcverify`, the seven steps grouped into the five links, what this proves and does not, FAQ. |
@@ -79,8 +79,10 @@ archive, the records repository's `ct/<domain>.json` (main) and `-verified` set 
 that environment's pcverify report, writing `web/reports/<env>.ct.json` and the
 records commit into `build.json`. A certificate that nothing accounts for, or whose
 archived evidence fails, turns the environment's card on `/` red and is listed under
-"Needs attention" on `/certificates/`. The check does not fail the build: the site
-shows the alert instead. It is the same check, with the same statuses, that the
+"Needs attention" on `/certificates/`: the site shows the alert. A check that cannot
+run (Cert Spotter unreachable, say) fails the build instead, and the last deployment
+stays up; the home page says so once its results are more than three hours old. It
+is the same check, with the same statuses, that the
 records repository's workflow runs every 15 minutes
 ([monitor README](../monitor/README.md#checking-certificate-transparency)).
 

@@ -1,6 +1,7 @@
 import { ArrowRight, ArrowUpRight, ShieldCheck } from 'lucide-react'
 import Link from 'next/link'
 import { CertTimeline } from '@/components/CertTimeline'
+import { Stale } from '@/components/Stale'
 import { Terminal } from '@/components/Terminal'
 import { chainValues, TrustChain } from '@/components/TrustChain'
 import { EnvBlock, Kicker, StatusIcon } from '@/components/ui'
@@ -27,8 +28,8 @@ export default function Home() {
           <span className="dim">Proof of what</span> the gateway runs.
         </h1>
         <p className="lead">
-          Every archived certificate of 0G Private Computer&apos;s gateway, checked against Intel&apos;s signature and on-chain approvals.
-          Rerun it yourself.
+          Every valid certificate of 0G Private Computer&apos;s gateway, accounted for, and each one obtained inside a gateway
+          machine checked against Intel&apos;s signature and on-chain approvals. Rerun it yourself.
         </p>
         <div className="actions">
           <Link href="/check/" className="button">
@@ -104,12 +105,19 @@ function checkedAt(r: EnvReport, built: string): string {
 
 function Stats({ r, fallback }: { r: EnvReport; fallback: string }) {
   const checked = r.doc?.generated_at || fallback
+  // Every valid certificate, as Certificate Transparency lists them; the archive alone
+  // only in a build without that check.
+  const ct = ctReport(r.env)
+  const t = ct ? tallyCT(ct) : null
   return (
-    <div className="stats">
-      <Stat n={String(r.certs.length)} label="Certificates" />
-      <Stat n={String(r.certs.filter((c) => c.status === 'attested').length)} label="Verified" />
-      <Stat n={checked ? checked.slice(11, 16) : '—'} label="Last check (UTC)" />
-    </div>
+    <>
+      <div className="stats">
+        <Stat n={String(t ? t.total : r.certs.length)} label={t ? 'Valid certificates' : 'Archived certificates'} />
+        <Stat n={String(t ? t.by.verified : r.certs.filter((c) => c.status === 'attested').length)} label="Verified in a TEE" />
+        <Stat n={checked ? checked.slice(11, 16) : '—'} label={checked ? `Last check · ${checked.slice(0, 10)} UTC` : 'Last check'} />
+      </div>
+      {checked ? <Stale at={checked} /> : null}
+    </>
   )
 }
 

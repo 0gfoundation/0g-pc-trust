@@ -4,6 +4,7 @@
 // visitor types leaves the browser.
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useMemo, useState } from 'react'
+import Link from 'next/link'
 import type { CertSummary } from '@/lib/reports'
 import { fmtUTC, normalizeFingerprint } from '@/lib/verdict'
 import { Lock, Search } from 'lucide-react'
@@ -211,8 +212,9 @@ function Result({ env, domain, t, fp, certs, generatedAt }: { env: string; domai
         ))}
       </div>
       <p className="muted small">
-        Only archived certificates are listed here. For every certificate Certificate Transparency has logged for this
-        domain, see <a {...NEW_TAB} href={`https://crt.sh/?q=${domain}`}>crt.sh</a>.
+        Only archived certificates, obtained inside a gateway machine, are listed here. Every certificate valid now for
+        this domain, and what accounts for each, is on <Link href="/certificates/#ct">Certificates</Link>; every one ever
+        logged is on <a {...NEW_TAB} href={`https://crt.sh/?q=${domain}`}>crt.sh</a>.
       </p>
     </section>
   )
