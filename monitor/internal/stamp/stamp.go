@@ -12,7 +12,7 @@
 // quote.json, with a log entry and a time — an integrated time or a timestamp
 // authority token, since a Rekor v2 entry carries no time of its own. A record keeps
 // the first timestamp filed, so a bundle without a time would block every retry.
-// Verifying it is the verifier's job (§6.2 V3), against a trust root it chooses.
+// Verifying it is the verifier's job (§6.2 V2), against a trust root it chooses.
 package stamp
 
 import (

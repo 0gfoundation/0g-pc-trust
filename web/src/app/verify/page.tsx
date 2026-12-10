@@ -59,7 +59,7 @@ export default function VerifyPage() {
             in your browser.
           </Input>
           <Input icon={<TerminalIcon size={20} strokeWidth={1.6} />} title="Verifier" href={`${PCVERIFY_REPO}/tree/main/client/cmd/pcverify`} link="pcverify, open source">
-            Checks each certificate in seven steps. Every result names the pcverify commit that reached it.
+            Checks each certificate in six steps. Every result names the pcverify commit that reached it.
           </Input>
         </div>
       </section>
@@ -96,7 +96,7 @@ export default function VerifyPage() {
 
       <section id="steps">
         <div className="section-head">
-          <h2>Seven steps, five links</h2>
+          <h2>Six steps, five links</h2>
           <a {...NEW_TAB} href={`${PCVERIFY_REPO}/blob/main/protocol/GATEWAY-EVIDENCE.md`} className="more">
             The specification, §6–8
           </a>
@@ -122,7 +122,7 @@ export default function VerifyPage() {
             </div>
           ))}
         </div>
-        <p className="muted small">A certificate is verified when one hardware report filed for it passes all seven.</p>
+        <p className="muted small">A certificate is verified when one hardware report filed for it passes all six.</p>
       </section>
 
       <section className="split-2">
