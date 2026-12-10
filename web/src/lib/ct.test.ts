@@ -1,0 +1,37 @@
+import { describe, expect, it } from 'vitest'
+import { groupOf, tallyCT, type CTCert, type CTStatus } from './ct'
+
+const cert = (status: CTStatus, sha = status): CTCert => ({
+  cert_sha256: sha,
+  pubkey_sha256: 'k',
+  dns_names: ['router-api.0g.ai'],
+  not_before: '2026-12-01T00:00:00Z',
+  not_after: '2027-03-01T00:00:00Z',
+  revoked: false,
+  issuer: { friendly_name: "Let's Encrypt", name: 'CN=E1' },
+  status,
+})
+
+describe('Certificate Transparency', () => {
+  it('puts every status in exactly one group', () => {
+    expect(groupOf('unexplained')).toBe('attention')
+    expect(groupOf('bundle_failed')).toBe('attention')
+    expect(groupOf('bundle_incomplete')).toBe('attention')
+    expect(groupOf('attested')).toBe('archived')
+    expect(groupOf('bundle_unverified')).toBe('archived')
+    expect(groupOf('known')).toBe('listed')
+    expect(groupOf('wildcard_gap')).toBe('wildcard')
+  })
+
+  it('is ok only when nothing needs attention', () => {
+    const t = tallyCT([cert('attested'), cert('known'), cert('wildcard_gap')])
+    expect(t).toMatchObject({ total: 3, tone: 'ok', by: { archived: 1, listed: 1, wildcard: 1, attention: 0 } })
+    expect(t.alerts).toEqual([])
+  })
+
+  it('warns on an incomplete bundle, and an unexplained or failing certificate outweighs it', () => {
+    expect(tallyCT([cert('attested'), cert('bundle_incomplete')]).tone).toBe('warn')
+    expect(tallyCT([cert('bundle_incomplete'), cert('unexplained')]).tone).toBe('bad')
+    expect(tallyCT([cert('bundle_failed')]).alerts.map((c) => c.status)).toEqual(['bundle_failed'])
+  })
+})

@@ -4,6 +4,7 @@
 // build) the site says there is no result yet.
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
+import type { CTCert } from './ct'
 import domains from './domains.json'
 import { environments } from './site'
 import {
@@ -32,6 +33,8 @@ export interface BuildInputs {
   evidence_commit: string
   evidence_committed_at?: string
   pcverify_commit: string
+  /** 0g-pc-records main, whose ct/<domain>.json the CT check read. */
+  known_commit?: string
   run_url?: string
   built_at: string
 }
@@ -113,6 +116,18 @@ export function envReport(env: string): EnvReport {
   // Newest first: the order a reader looks for.
   const certs = doc.certificates.map((c) => summarize(env, c, labels)).sort((a, b) => (a.issued < b.issued ? 1 : -1))
   return { env, domain, doc, certs, status: doc.certificates.length ? worstStatus(doc.certificates.map((c) => c.status)) : null, labels }
+}
+
+/**
+ * The Certificate Transparency check for env (<env>.ct.json, newest first), or null
+ * when this build has none: a local build, or a run in which Cert Spotter could not
+ * be reached.
+ */
+export function ctReport(env: string): CTCert[] | null {
+  const p = path.join(DIR, `${env}.ct.json`)
+  if (!existsSync(p)) return null
+  const certs = JSON.parse(readFileSync(p, 'utf8')) as CTCert[]
+  return [...certs].sort((a, b) => (a.not_before < b.not_before ? 1 : -1))
 }
 
 export function allReports(): EnvReport[] {

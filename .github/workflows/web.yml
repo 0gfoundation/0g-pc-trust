@@ -9,7 +9,10 @@ name: web
 # registry/<env>/records.json, and the certificate reports: every build runs a pinned
 # pcverify over the evidence archive (0g-pc-records, branch `evidence`) and the site
 # republishes its JSON, with the pcverify commit, the evidence commit and this run
-# beside every conclusion. The hourly run is what keeps those reports current as
+# beside every conclusion. Each build then runs this repository's own monitor
+# (`pctrust-monitor ctcheck`, the check 0g-pc-records runs) against Certificate
+# Transparency, so the site also shows every certificate for the domain that the
+# archive does not cover. The hourly run is what keeps those reports current as
 # the archive grows. It deploys and nothing else: no commit, no push.
 #
 # GitHub disables a scheduled workflow after 60 days without activity in the
@@ -25,6 +28,7 @@ on:
       - "registry/**"
       - "contracts/deployments.json"
       - "contracts/abi/**"
+      - "monitor/**"
       - ".github/workflows/web.yml"
   push:
     branches: [main]
@@ -33,6 +37,7 @@ on:
       - "registry/**"
       - "contracts/deployments.json"
       - "contracts/abi/**"
+      - "monitor/**"
       - ".github/workflows/web.yml"
   schedule:
     - cron: "41 * * * *"
@@ -75,6 +80,16 @@ jobs:
           ref: evidence
           path: .evidence
           persist-credentials: false
+      - name: Check out the known-certificate lists
+        # ct/<domain>.json on 0g-pc-records main: certificates for the domain that
+        # legitimately did not come from a gateway CVM, each with a public label.
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: 0gfoundation/0g-pc-records
+          ref: main
+          path: .records
+          sparse-checkout: ct
+          persist-credentials: false
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
         with:
           go-version-file: .pcverify/client/cmd/pcverify/go.mod
@@ -82,6 +97,9 @@ jobs:
       - name: Build pcverify
         working-directory: .pcverify/client/cmd/pcverify
         run: go build -trimpath -o "$RUNNER_TEMP/pcverify" .
+      - name: Build pctrust-monitor
+        working-directory: monitor
+        run: go build -trimpath -o "$RUNNER_TEMP/pctrust-monitor" ./cmd/pctrust-monitor
       - name: Verify every archived certificate
         # One document per environment in web/src/lib/domains.json. Exit 1 (a
         # certificate failed) and 3 (one is incomplete) are results the site shows;
@@ -108,6 +126,29 @@ jobs:
             --arg at "$(date -u +%FT%TZ)" \
             '{evidence_commit: $ec, evidence_committed_at: $ect, pcverify_commit: $pc, run_url: $run, built_at: $at}' \
             > web/reports/build.json
+      - name: Check Certificate Transparency
+        # Every unexpired certificate for each domain in CT, sorted as archived (and
+        # how pcverify judged its bundles, from the reports above), listed in
+        # 0g-pc-records' ct/<domain>.json, wildcard, or unexplained. Exit 1 (something
+        # unexplained or failing) is a result the site shows. Without a report (Cert
+        # Spotter unreachable, say) the site says the check did not run this build,
+        # and the rest of the build goes on.
+        working-directory: .
+        env:
+          CERTSPOTTER_API_TOKEN: ${{ secrets.CERTSPOTTER_API_TOKEN }}
+        run: |
+          for env in $(jq -r 'keys[]' web/src/lib/domains.json); do
+            domain=$(jq -r --arg e "$env" '.[$e]' web/src/lib/domains.json)
+            [ -f "web/reports/$env.json" ] || continue
+            known=".records/ct/$domain.json"
+            [ -f "$known" ] || known=""
+            rc=0
+            "$RUNNER_TEMP/pctrust-monitor" ctcheck -domain "$domain" -archive .evidence -known "$known" \
+              -verified "web/reports/$env.json" -json "web/reports/$env.ct.json" || rc=$?
+            echo "$env ($domain): ctcheck exit $rc"
+          done
+          jq --arg kc "$(git -C .records rev-parse HEAD)" '. + {known_commit: $kc}' web/reports/build.json > build.tmp
+          mv build.tmp web/reports/build.json
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22

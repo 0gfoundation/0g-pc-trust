@@ -132,6 +132,7 @@ export default function VerifyPage() {
             <Claim ok>An archived certificate was obtained by a genuine Intel TDX machine, whose approved code generates the key inside it.</Claim>
             <Claim ok>The code and OS image that machine booted were approved when the certificate was issued; any revocation since is on record.</Claim>
             <Claim ok>The approved code can be read line by line against its source and review.</Claim>
+            <Claim ok>A valid certificate for the domain in Certificate Transparency that nothing explains is flagged here.</Claim>
           </ul>
         </div>
         <div className="panel">

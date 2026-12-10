@@ -5,3 +5,6 @@ export const PC = 'https://pc.0g.ai'
 
 /** Spread on every link that leaves this site: it opens in a new tab, so the evidence being read stays open. */
 export const NEW_TAB = { target: '_blank', rel: 'noopener noreferrer' } as const
+
+/** A domain's list of certificates that legitimately did not come from a gateway machine, at a commit if known. */
+export const REPO_RECORDS_CT = (domain: string, commit?: string) => `${EVIDENCE_REPO}/blob/${commit || 'main'}/ct/${domain}.json`
