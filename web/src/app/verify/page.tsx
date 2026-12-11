@@ -131,7 +131,7 @@ export default function VerifyPage() {
           <ul className="claims">
             <Claim ok>An archived certificate was obtained by a genuine Intel TDX machine, whose approved code generates the key inside it.</Claim>
             <Claim ok>The code and OS image that machine booted were approved when the certificate was issued; any revocation since is on record.</Claim>
-            <Claim ok>The approved code can be read line by line against its source and review.</Claim>
+            <Claim ok>The approved compose can be read line by line, with its review.</Claim>
             <Claim ok>A valid certificate for the domain in Certificate Transparency that nothing explains is flagged here.</Claim>
           </ul>
         </div>
@@ -139,7 +139,8 @@ export default function VerifyPage() {
           <h2>It does not prove</h2>
           <ul className="claims">
             <Claim>That your connection used one of these certificates. For that, check its fingerprint.</Claim>
-            <Claim>That no other certificate for the domain exists. Certificate Transparency lists some the archive does not cover, such as wildcard *.0g.ai certificates.</Claim>
+            <Claim>That no one outside a gateway machine holds a key for the domain. Certificates obtained elsewhere are still valid, such as wildcard *.0g.ai certificates and those issued before archiving began; the Certificates page lists each with its reason. Whoever holds one could terminate TLS for a direct connection without a new certificate appearing.</Claim>
+            <Claim>That every image an approved version runs was built from its published source. Build provenance is checked only for gateway versions approved after it was required: staging&apos;s current version predates it, and mainnet&apos;s stand-in rule does not check it.</Claim>
             <Claim>That the published code has no bugs. Publishing makes it reviewable, not flawless.</Claim>
             <Claim>That Intel TDX itself is unbroken. The hardware is what the scheme still trusts.</Claim>
             <Claim>Anything in real time. Results are recomputed hourly.</Claim>

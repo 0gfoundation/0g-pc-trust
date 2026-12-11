@@ -114,7 +114,7 @@ export const STEPS: { step: string; title: string; what: string; failed: string;
   {
     step: 'V5',
     title: 'Boot log replays',
-    what: "Each boot event was folded into RTMR3, a register that only code inside the TD can extend — the host and the operator cannot. Replaying the log reproduces the report's RTMR3, so every entry was recorded by the machine's own boot code, unaltered.",
+    what: "Each boot event was folded into RTMR3, a register that only code inside the TD can extend — the host and the operator cannot. Replaying the log reproduces the report's RTMR3, so every entry was recorded from inside the machine (by its boot code or the apps it runs), unaltered.",
     failed: 'the boot log does not match the hardware report',
     incomplete: 'the boot log is missing',
   },
@@ -244,7 +244,7 @@ export const CHAIN: { key: string; kicker: string; title: string; plain: string;
   { key: 'cert', kicker: 'TLS · archived', title: 'Certificate', plain: 'The evidence on file is this certificate’s, unaltered.', steps: ['V1'] },
   { key: 'intel', kicker: 'TDX quote', title: 'Signed by Intel', plain: 'A genuine Intel TDX machine vouches for this certificate.', steps: ['V2', 'V3'] },
   { key: 'os', kicker: 'MRTD · RTMR1-2', title: 'OS image', plain: 'Its operating system is an approved image, which the next two links rely on.', steps: ['V4'] },
-  { key: 'boot', kicker: 'RTMR3 replay', title: 'Boot log', plain: 'Only code inside the machine can write this log — not the host, not the operator. It names the app it booted.', steps: ['V5'] },
+  { key: 'boot', kicker: 'RTMR3 replay', title: 'Boot log', plain: 'Only code inside the machine (its boot code and the apps it runs) can write this log — not the host, not the operator. It names the app it booted.', steps: ['V5'] },
   { key: 'code', kicker: 'App-compose', title: 'Code version', plain: 'The code it ran was approved when the certificate was issued.', steps: ['V6'] },
 ]
 

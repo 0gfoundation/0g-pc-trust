@@ -28,8 +28,8 @@ export default function Home() {
           <span className="dim">Proof of what</span> the gateway runs.
         </h1>
         <p className="lead">
-          Every valid certificate of 0G Private Computer&apos;s gateway, accounted for, and each one obtained inside a gateway
-          machine checked against Intel&apos;s signature and on-chain approvals. Rerun it yourself.
+          Every valid certificate for 0G Private Computer&apos;s gateway domain, listed and explained, and each one obtained
+          inside a gateway machine checked against Intel&apos;s signature and the approved versions. Rerun it yourself.
         </p>
         <div className="actions">
           <Link href="/check/" className="button">
