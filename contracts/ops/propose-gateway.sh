@@ -169,6 +169,35 @@ info "added $ENV_DIR/$NAME and its line in $MANIFEST"
 [ "$NO_PR" = 0 ] || exit 0
 
 ENVS=$(jq -r '.allowed_envs[]' "$FILE")
+# For the reviewer: the platform's pre-launch script (root code the CVM runs before the
+# compose, which the platform fills in), and everything but the compose that differs
+# from the newest GATEWAY record already here.
+script_line() { # FILE → "vX.Y.Z, sha256 …" or "none"
+	if [ "$(jq -r '.pre_launch_script // "" | length' "$1")" = 0 ]; then
+		echo none
+		return
+	fi
+	local v
+	v=$(jq -j .pre_launch_script "$1" | grep -o 'Pre-Launch Script v[0-9][0-9.]*' | head -n1 | sed 's/.* //' || true)
+	echo "${v:-no version line}, sha256 $(jq -j .pre_launch_script "$1" | sha256sum | cut -d' ' -f1)"
+}
+PRE=$(script_line "$FILE")
+PREV=$(jq -r '[.records[] | select(.kind == "GATEWAY") | .file] | last // empty' "$TMP/before.json")
+DIFF=""
+if [ -n "$PREV" ] && [ -f "$ENV_DIR/$PREV" ]; then
+	DIFF=$(jq -r --slurpfile old "$ENV_DIR/$PREV" '
+		. as $new | $old[0] as $old
+		| ([$new, $old] | map(keys) | add | unique) - ["docker_compose_file"]
+		| map(select($new[.] != $old[.]))
+		| .[]
+		| if . == "pre_launch_script" then "- `pre_launch_script`: another script (above)"
+		  elif . == "allowed_envs" then
+		    "- `allowed_envs`: "
+		    + ([($new.allowed_envs // []) - ($old.allowed_envs // []) | .[] | "+`\(.)`"]
+		       + [($old.allowed_envs // []) - ($new.allowed_envs // []) | .[] | "-`\(.)`"]
+		       | if length == 0 then "the same keys in another order" else join(" ") end)
+		  else "- `\(.)`: `\($old[.] | tojson)` → `\($new[.] | tojson)`" end' "$FILE")
+fi
 TITLE="feat(registry): $ENV gateway $VERSION"
 git add -- "$MANIFEST" "$ENV_DIR/$NAME"
 git commit -q -m "$TITLE" -m "The app-compose a CVM of gateway $VERSION boots with on $ENV, compose hash $DIGEST.${RUN_URL:+
@@ -183,6 +212,11 @@ git push -q -u origin "$BRANCH"
 	echo "|---|---|"
 	echo "| compose hash | \`$DIGEST\` |"
 	[ -z "$RUN_URL" ] || echo "| from | $RUN_URL (the platform's provision answer, before any CVM exists) |"
+	if [ -n "$PREV" ]; then
+		echo "| pre-launch script | $PRE (\`$PREV\`: $(script_line "$ENV_DIR/$PREV")) |"
+	else
+		echo "| pre-launch script | $PRE |"
+	fi
 	echo
 	echo "The real deploy of this release is refused until this record is in force: merge, let **registry records** publish it, then deploy."
 	echo
@@ -194,6 +228,24 @@ git push -q -u origin "$BRANCH"
 	echo "4. **\`allowed_envs\` is accounted for.** Say what each one changes:"
 	echo
 	while read -r k; do [ -z "$k" ] || echo "   - \`$k\`: "; done <<<"$ENVS"
+	if [ -n "$PREV" ]; then
+		echo "5. **Nothing else changed unexplained.** Besides \`docker_compose_file\`, what differs from the newest GATEWAY record here, \`$PREV\`:"
+		echo
+		if [ -n "$DIFF" ]; then
+			while IFS= read -r l; do echo "   $l"; done <<<"$DIFF"
+		else
+			echo "   nothing."
+		fi
+		case "$DIFF" in *pre_launch_script*)
+			echo
+			echo "   The pre-launch script runs as root before the compose. Read what changed:"
+			echo
+			echo "   \`\`\`sh"
+			echo "   diff <(jq -j .pre_launch_script $ENV_DIR/$PREV) <(jq -j .pre_launch_script $ENV_DIR/$NAME)"
+			echo "   \`\`\`"
+			;;
+		esac
+	fi
 } >"$TMP/body.md"
 args=(--base main --head "$BRANCH" --title "$TITLE" --body-file "$TMP/body.md")
 [ -z "$ASSIGNEE" ] || args+=(--assignee "$ASSIGNEE")

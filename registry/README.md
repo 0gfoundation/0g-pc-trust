@@ -138,6 +138,14 @@ publishes it; the real deploy then finds it in force and creates the CVM.
    are listed for a person to look at.
 4. **`allowed_envs` is accounted for.** Every variable in it appears in the description
    with what it changes.
+5. **Nothing else changed unexplained.** The rest of the file is the platform's: the KMS,
+   the gateway and port settings, and the **pre-launch script**, which the CVM runs as
+   root before the compose. The deploy already refused an app-compose that does not
+   carry the compose and keys it sent, Phala's KMS, or a pre-launch script it pins by
+   hash (0g-pc-e2ee `deploy/phala/app-compose.cjs`). The pull request names the
+   pre-launch script by version and hash and lists every field other than
+   `docker_compose_file` that differs from the newest GATEWAY record. A new pre-launch
+   script is read before merging, as a diff against that record's.
 
 ## Provider (`PROVIDER_COMPOSE`)
 
