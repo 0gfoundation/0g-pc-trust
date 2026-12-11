@@ -68,9 +68,9 @@ export default function Home() {
             <Terminal
               lines={[
                 'git clone --depth 1 --branch evidence https://github.com/0gfoundation/0g-pc-records',
-                `git clone ${PCVERIFY_REPO} && cd 0g-pc-e2ee/client`,
-                'go build -o pcverify ./cmd/pcverify',
-                `./pcverify cert -all -archive ../../0g-pc-records -domain ${r.domain}`,
+                `git clone ${PCVERIFY_REPO} && cd 0g-pc-e2ee/client/cmd/pcverify`,
+                'go build -o pcverify .',
+                `./pcverify cert -all -archive ../../../../0g-pc-records -domain ${r.domain}`,
               ]}
             />
           </EnvBlock>
