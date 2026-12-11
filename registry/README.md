@@ -95,6 +95,21 @@ it was measured (`page_add`).
    a different MRTD.
 3. **A deployment agrees.** They equal the values in a real TDX quote of a CVM running
    this image (an archived gateway quote in 0g-pc-records `evidence`).
+4. **No way in.** It is a production image (`is_dev: false` in the release's
+   `metadata.json`), and its root filesystem gives no login. List it with
+   `unsquashfs -l` (for a `rootfs.img.parted.verity`, add `-o 1048576`, the partition's
+   offset) and look for:
+   - no `sshd`, `sshd-session` or `dropbear` binary, and no `ssh.service`. sshd
+     configuration and drop-ins without the binary are inert;
+   - no getty unit, or each one masked (a link to `/dev/null`);
+   - in `/etc/shadow`, every password field `*` or begins with `!`. Extract that one
+     file with `unsquashfs [-o 1048576] -d <dir> <image> etc/shadow`.
+
+   Phala's pre-launch script, which an approved gateway compose may carry, appends keys
+   the host supplies (`/dstack/user_config`, not measured) to root's `authorized_keys`.
+   Only the missing sshd keeps those keys from opening a shell
+   ([0g-pc-e2ee#251](https://github.com/0gfoundation/0g-pc-e2ee/issues/251)).
+   `dstack-0.6.5` and `dstack-nvidia-0.5.15` pass this check.
 
 Approving an OS image is what makes a compose hash mean anything: the compose hash is
 recovered from the quote, and only an approved OS enforces it.
@@ -206,8 +221,10 @@ run an image the list lacks, and by us as dstack versions are adopted.
 **The file**, `provider-os-image/<image>.json`, has the fields of an `OS_IMAGE` file. An
 image on both lists has two files with the same content, and two records.
 
-**Checked before merging:** the three checks of an OS image (above), with the third
-against a provider: its TDX quote's MRTD, RTMR1 and RTMR2 equal the file's. `pcverify
+**Checked before merging:** the four checks of an OS image (above), with the third
+against a provider: its TDX quote's MRTD, RTMR1 and RTMR2 equal the file's. The fourth
+matters more here: the provider runs the host, so it chooses what `/dstack/user_config`
+holds. `pcverify
 -provider 0x…` (0g-pc-e2ee) names the entry of its built-in list
 (`client/evidence/brokerimages.json`) a provider's boot chain matches, and that
 entry's registers are the file's; or it prints the registers when none matches.
