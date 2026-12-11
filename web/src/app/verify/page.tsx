@@ -85,9 +85,9 @@ export default function VerifyPage() {
             <Terminal
               lines={[
                 `git clone --depth 1 --branch evidence ${EVIDENCE_REPO}`,
-                `git clone ${PCVERIFY_REPO} && cd 0g-pc-e2ee/client`,
-                'go build -o pcverify ./cmd/pcverify',
-                `./pcverify cert -domain ${domainOf(e.name)} -archive ../../0g-pc-records -all -json`,
+                `git clone ${PCVERIFY_REPO} && cd 0g-pc-e2ee/client/cmd/pcverify`,
+                'go build -o pcverify .',
+                `./pcverify cert -domain ${domainOf(e.name)} -archive ../../../../0g-pc-records -all -json`,
               ]}
             />
           </EnvBlock>

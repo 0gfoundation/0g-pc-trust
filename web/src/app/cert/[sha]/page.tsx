@@ -122,9 +122,9 @@ export default async function CertPage({ params }: { params: Promise<{ sha: stri
         <Terminal
           lines={[
             `git clone --depth 1 --branch evidence ${EVIDENCE_REPO}`,
-            `git clone ${PCVERIFY_REPO} && cd 0g-pc-e2ee/client${r.doc?.pcverify.revision ? ` && git checkout ${short(r.doc.pcverify.revision, 12)}` : ''}`,
-            'go build -o pcverify ./cmd/pcverify',
-            `./pcverify cert -domain ${c.domain} -archive ../../0g-pc-records ${c.cert_sha256}`,
+            `git clone ${PCVERIFY_REPO} && cd 0g-pc-e2ee/client/cmd/pcverify${r.doc?.pcverify.revision ? ` && git checkout ${short(r.doc.pcverify.revision, 12)}` : ''}`,
+            'go build -o pcverify .',
+            `./pcverify cert -domain ${c.domain} -archive ../../../../0g-pc-records ${c.cert_sha256}`,
           ]}
         />
       </section>
