@@ -110,8 +110,8 @@ deploy refuses to create a gateway CVM whose app-compose has no record in force.
 `app-compose.json`, byte for byte. It is filed with each certificate in the evidence
 archive (0g-pc-records `evidence`), and its SHA-256 is the compose hash in the gateway's
 quote. The hash is in the name because one release can have more than one app-compose:
-the env key set is part of it, so the same release deployed with a key added or removed
-is another record. (`gateway/release-2026.12.03.1.json` predates this naming.)
+the CVM's env keys are part of it, as a list, so the same release deployed with a key
+added, removed or moved is another record. (`gateway/release-2026.12.03.1.json` predates this naming.)
 
 **How it is proposed.** A dry run of 0g-pc-e2ee's **Phala deploy** workflow asks Phala
 Cloud for the app-compose the CVM would boot with (the provision step, which creates

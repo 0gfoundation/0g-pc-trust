@@ -4,7 +4,7 @@
 # line in registry/<env>/records.json (registry/README.md, Gateway).
 #
 # The file is gateway/<version>-<first 12 hex of the compose hash>.json: one release
-# can have more than one app-compose (another env key set is another hash), and the
+# can have more than one app-compose (other env keys, or the same in another order, give another hash), and the
 # name says which, so it is known before the pull request exists.
 #
 # The file comes from the 0g-pc-e2ee Phala deploy workflow: a dry run asks the platform
