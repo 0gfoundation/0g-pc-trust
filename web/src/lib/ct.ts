@@ -56,7 +56,7 @@ export const CT_GROUPS = [
     key: 'listed',
     title: 'Listed with a reason',
     statuses: ['known'],
-    text: 'Legitimately not from a gateway machine, each named with a public reason in the records repository: mostly certificates issued before archiving began.',
+    text: 'Legitimately not from a gateway machine, each named with a public reason in the records repository: mostly certificates issued before archiving began. Some may still be usable, such as a rollback target outside a TEE: its reason says so.',
   },
   {
     key: 'wildcard',
