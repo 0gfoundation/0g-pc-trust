@@ -69,10 +69,11 @@ manifest() { cat "$R/registry/staging/records.json"; }
 
 fresh
 compose B >"$WORK/b.json"
+B12=$(sha256sum "$WORK/b.json" | cut -c1-12)
 propose --env staging --version release-2 --file "$WORK/b.json" --no-pr
-check "--no-pr adds the file" cmp -s "$WORK/b.json" "$R/registry/staging/gateway/release-2.json"
+check "--no-pr adds the file, named by the release and the hash" cmp -s "$WORK/b.json" "$R/registry/staging/gateway/release-2-$B12.json"
 check "…and its line, after the last GATEWAY line" \
-	[ "$(manifest | sed -n 5p)" = '    {"kind": "GATEWAY", "version": "release-2", "file": "gateway/release-2.json"},' ]
+	[ "$(manifest | sed -n 5p)" = '    {"kind": "GATEWAY", "version": "release-2", "file": "gateway/release-2-'"$B12"'.json"},' ]
 check "…as a one-line diff" [ "$(git -C "$R" diff --numstat -- registry/staging/records.json | cut -f1,2)" = $'1\t0' ]
 check "…keeping the manifest valid" [ "$(jq '.records | length' "$R/registry/staging/records.json")" = 4 ]
 check "…and says the compose hash" grep -q "compose hash $(sha256sum "$WORK/b.json" | cut -d' ' -f1)" <<<"$OUT"
@@ -87,6 +88,11 @@ propose --env staging --version release-2 --file "$WORK/c.json" --no-pr
 C12=$(sha256sum "$WORK/c.json" | cut -c1-12)
 check "the same release with another compose gets its own file" \
 	cmp -s "$WORK/c.json" "$R/registry/staging/gateway/release-2-$C12.json"
+check "…beside the first" [ "$(jq '[.records[] | select(.version == "release-2")] | length' "$R/registry/staging/records.json")" = 2 ]
+compose D >"$WORK/d.json"
+printf 'other' >"$R/registry/staging/gateway/release-3-$(sha256sum "$WORK/d.json" | cut -c1-12).json"
+propose --env staging --version release-3 --file "$WORK/d.json" --no-pr
+check "refuses a file of that name with other content" grep -q "exists with other content" <<<"$OUT"
 
 fresh
 printf '{\n  "records": [\n    {"kind": "GATEWAY", "version": "release-1", "file": "gateway/release-1.json"}\n  ]\n}\n' \
@@ -95,7 +101,7 @@ git -C "$R" commit -qam last
 propose --env staging --version release-2 --file "$WORK/b.json" --no-pr
 check "after a GATEWAY line that is the last, a comma goes on it" \
 	[ "$(manifest | sed -n 3,4p)" = '    {"kind": "GATEWAY", "version": "release-1", "file": "gateway/release-1.json"},
-    {"kind": "GATEWAY", "version": "release-2", "file": "gateway/release-2.json"}' ]
+    {"kind": "GATEWAY", "version": "release-2", "file": "gateway/release-2-'"$B12"'.json"}' ]
 
 fresh
 echo '{"x": 1}' >"$WORK/x.json"
@@ -114,11 +120,10 @@ fresh
 git -C "$R" switch -q -c elsewhere
 FAKE_ARTIFACT=$WORK/b.json propose --env staging --version release-2 \
 	--from-run https://github.com/0gfoundation/0g-pc-e2ee/actions/runs/42/job/7 --assignee someone
-B12=$(sha256sum "$WORK/b.json" | cut -c1-12)
 BR=gateway-record/staging/release-2-$B12
 check "--from-run opens a pull request" [ "$RC" = 0 ] && [ -f "$WORK/pr.args" ]
 check "…from a branch pushed to origin" [ -n "$(git -C "$WORK/origin" rev-parse -q --verify "refs/heads/$BR")" ]
-check "…holding the file and the line, on main" [ "$(git -C "$WORK/origin" diff --name-only main "$BR" | tr '\n' ' ')" = "registry/staging/gateway/release-2.json registry/staging/records.json " ]
+check "…holding the file and the line, on main" [ "$(git -C "$WORK/origin" diff --name-only main "$BR" | tr '\n' ' ')" = "registry/staging/gateway/release-2-$B12.json registry/staging/records.json " ]
 check "…assigned" grep -qx someone "$WORK/pr.args"
 check "…naming the run" grep -q "actions/runs/42" <<<"$(git -C "$WORK/origin" log -1 --format=%B "$BR")"
 propose --env staging --version release-2 --file "$WORK/b.json"

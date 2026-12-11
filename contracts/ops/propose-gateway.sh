@@ -3,6 +3,10 @@
 # CVM's app-compose.json, byte for byte, as registry/<env>/gateway/<file>.json, and its
 # line in registry/<env>/records.json (registry/README.md, Gateway).
 #
+# The file is gateway/<version>-<first 12 hex of the compose hash>.json: one release
+# can have more than one app-compose (another env key set is another hash), and the
+# name says which, so it is known before the pull request exists.
+#
 # The file comes from the 0g-pc-e2ee Phala deploy workflow: a dry run asks the platform
 # for the app-compose the CVM would boot with (POST /cvms/provision, which creates
 # nothing) and uploads it as an artifact. A real deploy is refused until this record is
@@ -28,8 +32,7 @@
 #
 # It changes nothing when the app-compose is already a record's file (same digest) or a
 # pull request branch for it already exists, and refuses a file that is not an
-# app-compose.json. A release deployed again with other env keys has another digest:
-# its file is then gateway/<version>-<digest prefix>.json.
+# app-compose.json.
 set -euo pipefail
 
 E2EE_REPO=${E2EE_REPO:-0gfoundation/0g-pc-e2ee}
@@ -129,13 +132,9 @@ while IFS=$'\t' read -r version file; do
 	fi
 done < <(jq -r '.records[] | select(.kind == "GATEWAY") | [.version, .file] | @tsv' "$MANIFEST")
 
-# gateway/<version>.json, unless that name holds another compose already.
-NAME=gateway/$VERSION.json
+NAME=gateway/$VERSION-${DIGEST:0:12}.json
 if [ -e "$ENV_DIR/$NAME" ] && ! cmp -s "$ENV_DIR/$NAME" "$FILE"; then
-	NAME=gateway/$VERSION-${DIGEST:0:12}.json
-	if [ -e "$ENV_DIR/$NAME" ] && ! cmp -s "$ENV_DIR/$NAME" "$FILE"; then
-		die "$ENV_DIR/$NAME exists with other content"
-	fi
+	die "$ENV_DIR/$NAME exists with other content"
 fi
 # The line, in the manifest's one-record-per-line layout: after the last GATEWAY line
 # (or the last record), so the diff is that one line (and a comma).

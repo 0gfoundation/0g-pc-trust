@@ -106,10 +106,12 @@ and **before** it is deployed: the CVM's ingress issues its certificate on first
 and a certificate is held to the record in force when it was issued. So the 0g-pc-e2ee
 deploy refuses to create a gateway CVM whose app-compose has no record in force.
 
-**The file**, `gateway/<release tag>.json`: the CVM's `app-compose.json`, byte for byte.
-It is filed with each certificate in the evidence archive (0g-pc-records `evidence`), and
-its SHA-256 is the compose hash in the gateway's quote. A release deployed again with
-other env keys has another app-compose: `gateway/<release tag>-<hash prefix>.json`.
+**The file**, `gateway/<release tag>-<first 12 hex of its hash>.json`: the CVM's
+`app-compose.json`, byte for byte. It is filed with each certificate in the evidence
+archive (0g-pc-records `evidence`), and its SHA-256 is the compose hash in the gateway's
+quote. The hash is in the name because one release can have more than one app-compose:
+the env key set is part of it, so the same release deployed with a key added or removed
+is another record. (`gateway/release-2026.12.03.1.json` predates this naming.)
 
 **How it is proposed.** A dry run of 0g-pc-e2ee's **Phala deploy** workflow asks Phala
 Cloud for the app-compose the CVM would boot with (the provision step, which creates
