@@ -16,7 +16,7 @@ check() {
 }
 
 # The fake gh: `run download` copies $FAKE_ARTIFACT into --dir, `pr create` records
-# its arguments.
+# its arguments and its body.
 mkdir -p "$WORK/bin"
 cat >"$WORK/bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -27,7 +27,9 @@ case "$1 $2" in
 	while [ $# -gt 0 ]; do [ "$1" = --dir ] && dir=$2; shift; done
 	mkdir -p "$dir/app-compose-staging"
 	cp "$FAKE_ARTIFACT" "$dir/app-compose-staging/app-compose.json" ;;
-"pr create") printf '%s\n' "$@" >"$FAKE_DIR/pr.args" ;;
+"pr create")
+	printf '%s\n' "$@" >"$FAKE_DIR/pr.args"
+	while [ $# -gt 0 ]; do [ "$1" = --body-file ] && cp "$2" "$FAKE_DIR/pr.body"; shift; done ;;
 *) echo "fake gh: unexpected: $*" >&2; exit 2 ;;
 esac
 EOF
@@ -126,6 +128,8 @@ check "…from a branch pushed to origin" [ -n "$(git -C "$WORK/origin" rev-pars
 check "…holding the file and the line, on main" [ "$(git -C "$WORK/origin" diff --name-only main "$BR" | tr '\n' ' ')" = "registry/staging/gateway/release-2-$B12.json registry/staging/records.json " ]
 check "…assigned" grep -qx someone "$WORK/pr.args"
 check "…naming the run" grep -q "actions/runs/42" <<<"$(git -C "$WORK/origin" log -1 --format=%B "$BR")"
+check "…its body naming the pre-launch scripts, none here" grep -qF '| pre-launch script | none (`gateway/release-1.json`: none) |' "$WORK/pr.body"
+check "…and what differs from the newest GATEWAY record" grep -qF '   - `allowed_envs`: +`B` -`A`' "$WORK/pr.body"
 propose --env staging --version release-2 --file "$WORK/b.json"
 check "a branch that exists already is nothing to do" grep -q "already exists on origin" <<<"$OUT"
 
@@ -136,6 +140,29 @@ propose --env staging --version release-1 --file "$WORK/a.json"
 check "a compose main already lists opens nothing" [ ! -f "$WORK/pr.args" ] && grep -q "already a record" <<<"$OUT"
 check "…and returns to the branch it was on" [ "$(git -C "$R" branch --show-current)" = elsewhere ]
 check "…deleting the one it made" [ -z "$(git -C "$R" branch --list 'gateway-record/*')" ]
+
+# What the reviewer is shown besides the compose: the pre-launch script, and every
+# other field that differs from the newest GATEWAY record.
+fresh
+jq -c '. + {pre_launch_script: "#!/bin/bash\necho Running Phala Cloud Pre-Launch Script v0.0.21\n", secure_time: false}' \
+	"$R/registry/staging/gateway/release-1.json" >"$WORK/a1.json"
+cp "$WORK/a1.json" "$R/registry/staging/gateway/release-1.json"
+git -C "$R" commit -qam pre && git -C "$R" push -q origin main
+jq -c '.pre_launch_script |= sub("v0.0.21"; "v0.0.22") | .secure_time = true | .allowed_envs = ["X", "DOMAIN"]' "$WORK/a1.json" >"$WORK/e.json"
+propose --env staging --version release-2 --file "$WORK/e.json"
+OLDSH=$(jq -j .pre_launch_script "$WORK/a1.json" | sha256sum | cut -d' ' -f1)
+NEWSH=$(jq -j .pre_launch_script "$WORK/e.json" | sha256sum | cut -d' ' -f1)
+check "the body names both pre-launch scripts by version and hash" \
+	grep -qF "| pre-launch script | v0.0.22, sha256 $NEWSH (\`gateway/release-1.json\`: v0.0.21, sha256 $OLDSH) |" "$WORK/pr.body"
+check "…lists the other script" grep -qF '   - `pre_launch_script`: another script (above)' "$WORK/pr.body"
+check "…with the diff to read it" grep -qF 'diff <(jq -j .pre_launch_script registry/staging/gateway/release-1.json)' "$WORK/pr.body"
+check "…any other field that changed" grep -qF '   - `secure_time`: `false` → `true`' "$WORK/pr.body"
+check "…and the keys, moved in order" grep -qF '   - `allowed_envs`: +`X` -`A`' "$WORK/pr.body"
+fresh
+cp "$WORK/b.json" "$WORK/same.json"
+jq -c '.allowed_envs = ["A", "DOMAIN"]' "$R/registry/staging/gateway/release-1.json" >"$WORK/moved.json"
+propose --env staging --version release-2 --file "$WORK/moved.json"
+check "keys only reordered are said to be" grep -qF '   - `allowed_envs`: the same keys in another order' "$WORK/pr.body"
 
 fresh
 echo dirty >"$R/stray"
