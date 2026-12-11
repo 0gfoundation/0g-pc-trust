@@ -101,16 +101,33 @@ recovered from the quote, and only an approved OS enforces it.
 
 ## Gateway (`GATEWAY`)
 
-The gateway CVM's compose. Proposed by us, with each gateway release that is deployed.
+The gateway CVM's compose. Proposed by us, with each gateway release that is deployed,
+and **before** it is deployed: the CVM's ingress issues its certificate on first boot,
+and a certificate is held to the record in force when it was issued. So the 0g-pc-e2ee
+deploy refuses to create a gateway CVM whose app-compose has no record in force.
 
 **The file**, `gateway/<release tag>.json`: the CVM's `app-compose.json`, byte for byte.
 It is filed with each certificate in the evidence archive (0g-pc-records `evidence`), and
-its SHA-256 is the compose hash in the gateway's quote.
+its SHA-256 is the compose hash in the gateway's quote. A release deployed again with
+other env keys has another app-compose: `gateway/<release tag>-<hash prefix>.json`.
+
+**How it is proposed.** A dry run of 0g-pc-e2ee's **Phala deploy** workflow asks Phala
+Cloud for the app-compose the CVM would boot with (the provision step, which creates
+nothing; it depends on the compose, the env keys and the platform, not on the CVM) and
+uploads it as the run's `app-compose-<environment>` artifact. Then, from a clone of this
+repository:
+
+    contracts/ops/propose-gateway.sh --env staging --version <release tag> --from-run <run URL>
+
+opens the pull request (or `--file app-compose.json`). Once merged, **registry records**
+publishes it; the real deploy then finds it in force and creates the CVM.
 
 **Checked before merging:**
 
-1. **The file is what runs.** Its SHA-256 equals the compose hash in a quote of the
-   deployed gateway (an archived certificate's, or `pcverify` against the live domain).
+1. **The file is what will run.** Its SHA-256 is the `compose_hash` Phala Cloud returned
+   for this compose and these env keys (the pull request names the run). The deploy
+   creates the CVM only if the hash it is given again then is a record in force, and
+   after the deploy `pcverify` against the live domain confirms the quote carries it.
 2. **It is a release.** Its `docker_compose_file` is byte-equal to the
    `docker-compose.release.yml` of a 0g-pc-e2ee release; `pcverify` names which.
 3. **Its images are ours or reviewed.** `registry-check` checks each image against
