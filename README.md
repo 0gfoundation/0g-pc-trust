@@ -21,9 +21,11 @@ the pieces that let anyone verify it:
 
 > **Status:** early. The layout and the design are settled. Implemented so far:
 > evidence-bundle archiving and the Certificate Transparency check in
-> [`monitor/`](monitor/), and the registry contract in
-> [`contracts/`](contracts/) (tested, not deployed). Everything else is not
-> implemented yet.
+> [`monitor/`](monitor/); the registry contract in [`contracts/`](contracts/),
+> deployed on staging (mainnet has no registry yet, and its certificates are judged
+> by a stand-in rule); and the verification website in [`web/`](web/), which runs
+> `pcverify` over the evidence archive every hour. The local verification SDKs are
+> not implemented yet.
 
 ## How verification works
 

@@ -4,11 +4,14 @@ This document states what the 0G Private Computer's public verification proves,
 what it does not, and what you still have to trust. It is the public counterpart
 of the internal design; where the two disagree, this document is the commitment.
 
-> **Status:** this describes the target design. None of it is in production yet.
-> The evidence archive and the Certificate Transparency check exist but do not
-> verify quotes, so they show that every certificate is accounted for, not that
-> any came from a CVM; the registry contract, quote verification and the SDKs are
-> still to be built. Each guarantee applies from the date its component ships; in
+> **Status:** this describes the target design, and parts of it are in service.
+> In service: the evidence archive, quote verification (`pcverify`, run hourly by
+> the verification website over the archive), the Certificate Transparency check,
+> and the registry contract on staging. Not yet: a registry on mainnet (until then
+> mainnet's certificates are judged by a stand-in rule: the compose must be a
+> published release of `0g-pc-e2ee`, the OS image on `pcverify`'s list), the local
+> verification SDKs, and reading the chain through several nodes. Each guarantee
+> applies from the date its component ships; in
 > particular, certificate checks cover only certificates issued after evidence
 > archiving begins.
 
@@ -128,14 +131,17 @@ given connection-time guarantees without running verification code.
   anything; a multisig needs several. Every approval is public, permanent and
   linked to its original and review report, so a bad approval can be found and
   attributed, but it is not prevented.
-- **The verification code you run**: the SDKs and `pcverify` are open source, and
-  their releases are signed.
+- **The verification code you run**: `pcverify` is open source and is built from
+  source at a pinned commit (the website names the commit behind every result);
+  it has no signed releases yet. The SDKs are not implemented yet.
 - **The chain views, on both sides.** Everything that reads the registry does so
   through JSON-RPC, and a node can return a fresh-looking but false state; a
   staleness check does not catch that.
   - *Your side*: the SDKs and the website. Trusting one node means trusting its
-    answer. Verifiers cross-check several independent nodes by default, and you
-    can point them at your own node.
+    answer. Today the website and `pcverify` each read through one node, the
+    chain's public endpoint by default; you can point them at your own node
+    (`?rpc=` on the website, `-rpc-url` for `pcverify`). Cross-checking several
+    independent nodes is planned, not implemented.
   - *The gateway's side*: the gateway reads the registry from inside its TEE to
     decide which providers to use (point 3 above). Its host or its RPC nodes could
     feed it a forged state that admits an unapproved provider. The first
@@ -163,10 +169,20 @@ given connection-time guarantees without running verification code.
   close it, either by serving the gateway under a name no wildcard covers or by
   retiring the wildcards.
 - **Failover.** If the TEE deployment is unavailable, traffic may be failed over
-  to infrastructure outside a TEE. Such periods are announced and marked on the
-  verification website, and requests during them are not end-to-end encrypted.
-  No certificate for the failover target is issued in advance, so a failover
-  always shows up in Certificate Transparency.
+  to infrastructure outside a TEE; this has not happened so far. The failover
+  target holds no certificate prepared in advance: it obtains one when traffic
+  moves to it, so a failover appears in Certificate Transparency as a certificate
+  without an evidence bundle, which the verification website shows under "Needs
+  attention". (A Google-managed certificate obtained on GCP before the migration
+  to CVMs is listed on the website's Certificates page until it expires on
+  2026-12-21.) During a failover nothing is end-to-end encrypted: a request that
+  requires encryption (`X-0G-Encrypted-Transit: required`, or an account or key
+  rule) is refused rather than served in the clear, and every response states
+  `X-0G-Encrypted-Transit-Status`. That refusal is the router's, outside a TEE,
+  and comes after the request has reached the failover target, so it does not
+  keep that request confidential; only a client that verifies the endpoint
+  before sending (the local verification SDK) does. Wildcard certificates (above)
+  are a separate gap.
 - **Unlogged mis-issuance.** A compromised certificate authority could issue a
   certificate without logging it. Browsers reject such certificates; most
   programmatic HTTP clients do not. The local verification SDK rejects them.
