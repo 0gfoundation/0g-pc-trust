@@ -4,53 +4,103 @@
 export const MAX_STEP = 50_000n
 
 /**
+ * After a refusal, how many requests in a row must succeed before the window may again
+ * grow past half the size that was refused. A stretch that stays as dense costs one
+ * refused probe per this many requests; one that thins out is found.
+ */
+export const PROBE_AFTER = 8
+
+/**
  * Every result of get over [from, to], in block order: first in one request, and if
- * that is refused, by walking the range in windows that shrink where the RPC refuses
- * and grow again after.
+ * the RPC refuses that range as too large, by walking it in windows that shrink where
+ * the RPC refuses and grow again after.
  *
  * What an RPC refuses is not always a number of blocks. 0G's nodes cap what one query
- * scans, counting every contract's logs in the range, so a stretch where someone else
- * logged heavily is refused at 2,000 blocks while the rest of the chain answers for
- * 100,000 at a time. A fixed step either fails there or is needlessly small everywhere
- * else. Any refusal halves the window for that range only, since RPCs word the limit
- * differently; a single block that still fails is a real error and is thrown with its
- * block, with nothing already read being asked for again.
+ * scans, counting every contract's logs in the range, so a stretch where others logged
+ * heavily is refused at 2,000 blocks while the rest of the chain answers for 100,000.
+ * A refused size is not tried again straight away: the window then grows only up to
+ * half of it, the size that was asked next, until PROBE_AFTER requests in a row have
+ * succeeded; then it grows by doubling again. So a long dense stretch is read in
+ * windows that succeed, with one refused probe in about PROBE_AFTER + 1 requests,
+ * instead of alternating between a size that works and one twice as wide that does
+ * not; and once the stretch ends, the window is back to the full step within a few
+ * requests.
+ *
+ * Only a refusal of the range shrinks the window (see isRangeRefusal). Anything else,
+ * rate limiting, a timeout, an RPC that is down, is thrown at once with the range it
+ * happened in: narrowing would not help, and would only add requests to an RPC that
+ * is already struggling. The transport has already retried what it retries.
  */
 export async function readInRanges<T>(get: (from: bigint, to: bigint) => Promise<T[]>, from: bigint, to: bigint, maxStep: bigint = MAX_STEP): Promise<T[]> {
   if (to < from) return []
   try {
     return await get(from, to)
-  } catch {
-    // too wide for this RPC, or the RPC is down: the walk below tells which
+  } catch (e) {
+    if (!isRangeRefusal(e)) throw new RangeReadError(from, to, e)
   }
   const out: T[] = []
   let step = maxStep
+  let ceiling = maxStep
+  let streak = 0
   for (let a = from; a <= to; ) {
     const b = a + step - 1n < to ? a + step - 1n : to
     try {
       out.push(...(await get(a, b)))
-      a = b + 1n
-      step = step * 2n < maxStep ? step * 2n : maxStep
     } catch (e) {
-      if (b === a) throw new RangeReadError(a, e)
-      step = (b - a + 1n) / 2n
+      const size = b - a + 1n
+      if (size === 1n || !isRangeRefusal(e)) throw new RangeReadError(a, b, e)
+      ceiling = size / 2n
+      step = ceiling
+      streak = 0
+      continue
     }
+    a = b + 1n
+    // From the PROBE_AFTER-th success in a row on, each success lets the window double
+    // past the size that was refused, until a refusal starts the count again.
+    if (++streak >= PROBE_AFTER && ceiling < maxStep) ceiling = ceiling * 2n < maxStep ? ceiling * 2n : maxStep
+    step = step * 2n < ceiling ? step * 2n : ceiling
   }
   return out
 }
 
-/** A read that failed even for one block: the RPC's own error, with the block it failed at. */
+// How RPCs word a refusal of the range or the size of a log query: Galileo's "the query
+// set is too large, please narrow down your filter condition", geth's "query returned
+// more than 10000 results", others' "block range is too wide", "exceed maximum block
+// range", "response size exceeded" and the like. "rate limit" is excluded first.
+const RANGE_WORDS = /too large|too wide|too many|too big|more than|block range|range (is )?(too|exceed)|max(imum)? (block )?range|narrow|response size|exceed(s|ed)? (the )?(max|limit|range|size)/i
+const RATE_WORDS = /rate.?limit|too many requests|throttl/i
+
+/**
+ * Whether e is the RPC refusing a query for its range or size, the one failure a
+ * narrower range can cure. A failure of the request itself (an HTTP status such as
+ * 429 or 503, a timeout, a connection that failed) is not, whatever its body says, and
+ * neither is an RPC error that does not speak of size.
+ */
+export function isRangeRefusal(e: unknown): boolean {
+  // One message a line, so that no pattern matches across two of them.
+  let text = ''
+  for (let c = e as Record<string, unknown> | undefined, i = 0; c && i < 8; c = c.cause as Record<string, unknown> | undefined, i++) {
+    if (c.name === 'HttpRequestError' || c.name === 'TimeoutError' || typeof c.status === 'number') return false
+    for (const k of ['details', 'shortMessage', 'message']) if (typeof c[k] === 'string') text += '\n' + (c[k] as string)
+  }
+  return !RATE_WORDS.test(text) && RANGE_WORDS.test(text)
+}
+
+/** A read that failed: the RPC's own error, with the blocks it was reading. */
 export class RangeReadError extends Error {
-  readonly block: bigint
-  /** viem shows shortMessage on its errors; keep the RPC's, with the block. */
+  readonly from: bigint
+  readonly to: bigint
+  /** viem shows shortMessage on its errors; keep the RPC's, with the blocks. */
   readonly shortMessage: string
 
-  constructor(block: bigint, cause: unknown) {
+  constructor(from: bigint, to: bigint, cause: unknown) {
+    const where = from === to ? `block ${from}` : `blocks ${from}–${to}`
     const inner = (cause as { shortMessage?: unknown })?.shortMessage
     const msg = typeof inner === 'string' && inner ? inner : cause instanceof Error ? cause.message : String(cause)
-    super(`reading events at block ${block}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause })
+    super(`reading events in ${where}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause })
     this.name = 'RangeReadError'
-    this.block = block
-    this.shortMessage = `reading events at block ${block}: ${msg}`
+    this.from = from
+    this.to = to
+    this.shortMessage = `reading events in ${where}: ${msg}`
   }
 }
