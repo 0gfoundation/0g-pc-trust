@@ -2,6 +2,7 @@
 import { createPublicClient, type Hex, type PublicClient } from 'viem'
 import { registryAbi } from './abi'
 import { rpcTransport, viemChain, type ChainInfo } from './chains'
+import { readInRanges } from './logranges'
 import type { Lifecycle } from './records'
 
 export interface Info {
@@ -56,27 +57,9 @@ export interface Snapshot {
 
 const EVENTS = registryAbi.filter((i) => i.type === 'event')
 
-/** Every event of address in [from, to]: in one request, or in smaller ranges if the RPC refuses. */
-async function allLogs(client: PublicClient, address: Hex, from: bigint, to: bigint) {
-  const get = (a: bigint, b: bigint) =>
-    client.getLogs({ address, events: EVENTS, fromBlock: a, toBlock: b, strict: true })
-  try {
-    return await get(from, to)
-  } catch (first) {
-    for (const step of [50_000n, 5_000n]) {
-      try {
-        const out: Awaited<ReturnType<typeof get>> = []
-        for (let a = from; a <= to; a += step) {
-          const b = a + step - 1n < to ? a + step - 1n : to
-          out.push(...(await get(a, b)))
-        }
-        return out
-      } catch {
-        // try a smaller range
-      }
-    }
-    throw first
-  }
+/** Every event of address in [from, to], in as many requests as the RPC needs. */
+function allLogs(client: PublicClient, address: Hex, from: bigint, to: bigint) {
+  return readInRanges((a, b) => client.getLogs({ address, events: EVENTS, fromBlock: a, toBlock: b, strict: true }), from, to)
 }
 
 export async function loadSnapshot(info: ChainInfo, rpc: string, address: Hex, fromBlock: number, toBlock: number | null): Promise<Snapshot> {
