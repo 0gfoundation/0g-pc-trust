@@ -177,13 +177,19 @@ sequences of every call, from every role and from strangers.
 - **Where the events are is on chain too.** Every block in which the contract
   emitted an event is in `changeBlocks`, once, in increasing order, and nothing
   else is; the list is only appended to. `publishedBlock(id)` is the block a
-  record was published in. A reader finds every event by reading those blocks
-  alone (`eth_getLogs` over one block each) and never scans a block range: public
-  RPCs refuse ranges in which other contracts logged heavily, which on Galileo is
-  any 2,000 blocks since about block 70,450,000. The list has no cap, because a
-  full list would stop `revoke` from working; reads are paged, at most
-  `MAX_PAGE` (1,000) blocks a call, and the newest page starts at
-  `changeBlockCount() - limit`.
+  record was published in. With them a reader can find every event by reading
+  those blocks alone (`eth_getLogs` over one block each), never scanning a block
+  range: public RPCs refuse ranges in which other contracts logged heavily, which
+  on Galileo is any 2,000 blocks since about block 70,450,000. The list has no
+  cap, because a full list would stop `revoke` from working; reads are paged, at
+  most `MAX_PAGE` (1,000) blocks a call, and the newest page of `limit` starts at
+  `count > limit ? count - limit : 0`, where `count` is `changeBlockCount()`.
+
+  **Not used yet.** The deployment on staging (`0xB6aE…C389`) predates these
+  functions, and the contract is not upgradeable, so they arrive with its next
+  deployment. Until then, and for any deployment without them, the website scans
+  the deployment's block range (`web/src/lib/logranges.ts`). Reading
+  `changeBlocks` where a deployment has it is follow-up work.
 - **Approved and trusted are different.** At block `B`, a record is *approved* if
   `eff <= B` and it was not yet retired or revoked at `B`. It is *trusted* for a
   given certificate if the certificate was issued while it was approved, `B` is
@@ -217,7 +223,7 @@ publishes. That protection holds only if the two are different parties.
 - Events: `Published`, `Retired`, `Revoked`, `CompromiseMarked`,
   `TimelockChanged`, and for the roles `PublisherTransferStarted`,
   `PublisherChanged`, `GuardianTransferStarted`, `GuardianChanged`. The website
-  and monitors index only these, reading the blocks `changeBlocks` lists.
+  and monitors index only these (see above for where they are read from).
 
 ## Not upgradeable, on purpose
 
