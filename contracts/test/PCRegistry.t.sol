@@ -451,6 +451,159 @@ contract PCRegistryTest is Test {
         vm.stopPrank();
     }
 
+    // ------------------------------------------------------------ where the events are
+
+    function _all() internal view returns (uint64[] memory) {
+        return reg.changeBlocks(0, reg.MAX_PAGE());
+    }
+
+    function _eq(uint64[] memory got, uint64[] memory want) internal pure {
+        assertEq(got.length, want.length, "length");
+        for (uint256 i; i < want.length; ++i) {
+            assertEq(got[i], want[i]);
+        }
+    }
+
+    function test_changeBlocksStartAtDeployment() public view {
+        assertEq(reg.changeBlockCount(), 1);
+        _eq(_all(), _u(100));
+    }
+
+    function test_eventsInOneBlockAreNotedOnce() public {
+        // The constructor's events, and two publications, all in block 100.
+        _publish(DIGEST);
+        _publish(keccak256("compose-2"));
+        _eq(_all(), _u(100));
+    }
+
+    function test_everyCallThatEmitsNotesItsBlock() public {
+        address next = makeAddr("next");
+        vm.roll(110);
+        bytes32 id = _publish(DIGEST);
+        vm.roll(120);
+        vm.prank(publisher);
+        reg.retire(id);
+        vm.roll(130);
+        vm.prank(guardian);
+        reg.revoke(id, "r");
+        vm.roll(140);
+        vm.prank(guardian);
+        reg.markCompromised(id, 110, "c");
+        vm.roll(150);
+        vm.prank(publisher);
+        reg.setTimelock(GATEWAY, 5);
+        vm.roll(160);
+        vm.prank(publisher);
+        reg.transferPublisher(next);
+        vm.roll(170);
+        vm.prank(next);
+        reg.acceptPublisher();
+        vm.roll(180);
+        vm.prank(guardian);
+        reg.transferGuardian(next);
+        vm.roll(190);
+        vm.prank(next);
+        reg.acceptGuardian();
+
+        uint64[] memory want = new uint64[](10);
+        for (uint256 i; i < 10; ++i) {
+            want[i] = uint64(100 + 10 * i);
+        }
+        _eq(_all(), want);
+    }
+
+    function test_aRevertedCallNotesNothing() public {
+        vm.roll(110);
+        vm.prank(stranger);
+        vm.expectRevert(PCRegistry.NotPublisher.selector);
+        reg.publish(GATEWAY, DSTACK, DIGEST, _scope(), PCRegistry.Info("", "", ""));
+        vm.prank(publisher);
+        vm.expectRevert(abi.encodeWithSelector(PCRegistry.UnknownRecord.selector, bytes32(0)));
+        reg.retire(bytes32(0));
+        _eq(_all(), _u(100));
+    }
+
+    function test_publishedBlockIsThePublishingBlockNotEff() public {
+        vm.prank(publisher);
+        reg.setTimelock(GATEWAY, 10);
+        vm.roll(150);
+        bytes32 id = _publish(DIGEST);
+        assertEq(reg.getRecord(id).eff, 160);
+        assertEq(reg.publishedBlock(id), 150);
+        // Later calls on the record leave it alone.
+        vm.roll(170);
+        vm.prank(guardian);
+        reg.revoke(id, "");
+        assertEq(reg.publishedBlock(id), 150);
+    }
+
+    function test_publishedBlockOfUnknownRecord() public {
+        vm.expectRevert(abi.encodeWithSelector(PCRegistry.UnknownRecord.selector, bytes32(uint256(1))));
+        reg.publishedBlock(bytes32(uint256(1)));
+    }
+
+    /// One block per call, from block 101: n + 1 blocks in all, with deployment's.
+    function _noteBlocks(uint256 n) internal {
+        for (uint256 i; i < n; ++i) {
+            vm.roll(101 + i);
+            vm.prank(publisher);
+            reg.transferPublisher(stranger);
+        }
+    }
+
+    function test_changeBlocksPages() public {
+        _noteBlocks(9); // blocks 100..109
+        assertEq(reg.changeBlockCount(), 10);
+        _eq(reg.changeBlocks(0, 3), _u3(100, 101, 102));
+        _eq(reg.changeBlocks(7, 3), _u3(107, 108, 109));
+        // The newest page, and a short last page.
+        _eq(reg.changeBlocks(8, 3), _u2(108, 109));
+        assertEq(reg.changeBlocks(10, 3).length, 0);
+        assertEq(reg.changeBlocks(type(uint256).max, type(uint256).max).length, 0);
+        assertEq(reg.changeBlocks(0, 0).length, 0);
+        // A limit past the end, even the largest, is the rest.
+        _eq(reg.changeBlocks(9, type(uint256).max), _u(109));
+    }
+
+    function test_changeBlocksPageIsCapped() public {
+        uint256 max = reg.MAX_PAGE();
+        _noteBlocks(max + 5);
+        assertEq(reg.changeBlockCount(), max + 6);
+        uint64[] memory page = reg.changeBlocks(0, max + 6);
+        assertEq(page.length, max);
+        assertEq(page[max - 1], 100 + max - 1);
+        page = reg.changeBlocks(max, max);
+        assertEq(page.length, 6);
+        assertEq(page[5], 100 + max + 5);
+    }
+
+    function testFuzz_changeBlocksPage(uint8 n, uint16 offset, uint16 limit) public {
+        _noteBlocks(n);
+        uint256 total = uint256(n) + 1;
+        uint64[] memory page = reg.changeBlocks(offset, limit);
+        uint256 want = offset >= total ? 0 : total - offset < limit ? total - offset : limit;
+        if (want > reg.MAX_PAGE()) want = reg.MAX_PAGE();
+        assertEq(page.length, want);
+        for (uint256 i; i < page.length; ++i) {
+            assertEq(page[i], 100 + offset + i);
+        }
+    }
+
+    function _u(uint64 a) internal pure returns (uint64[] memory r) {
+        r = new uint64[](1);
+        r[0] = a;
+    }
+
+    function _u2(uint64 a, uint64 b) internal pure returns (uint64[] memory r) {
+        r = new uint64[](2);
+        (r[0], r[1]) = (a, b);
+    }
+
+    function _u3(uint64 a, uint64 b, uint64 c) internal pure returns (uint64[] memory r) {
+        r = new uint64[](3);
+        (r[0], r[1], r[2]) = (a, b, c);
+    }
+
     // ------------------------------------------------------------ fuzz
 
     function testFuzz_effIsBlockPlusTimelock(uint64 lock, uint32 start) public {

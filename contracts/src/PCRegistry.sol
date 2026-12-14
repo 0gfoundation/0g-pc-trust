@@ -27,6 +27,8 @@ pragma solidity 0.8.30;
 /// - `compromisedFrom` is the one caller-supplied block. It is written at most once,
 ///   within the record's trust period (from `eff` to revocation, or to now), and
 ///   never changes a block already written. A compromised record is always revoked.
+/// - Every block in which the contract emitted an event is in `changeBlocks`, once,
+///   in increasing order, and nothing else is. It is only appended to.
 contract PCRegistry {
     // ---------------------------------------------------------------- types
 
@@ -67,6 +69,10 @@ contract PCRegistry {
     /// and lowering it would wait just as long.
     uint64 public constant MAX_TIMELOCK = 2_592_000;
 
+    /// @notice The most blocks one call to `changeBlocks` returns, so that a page
+    /// stays well within what an RPC answers for an `eth_call`.
+    uint256 public constant MAX_PAGE = 1000;
+
     // ---------------------------------------------------------------- state
 
     address public publisher;
@@ -83,6 +89,13 @@ contract PCRegistry {
 
     mapping(uint8 kind => uint64) private _timelock;
     mapping(uint8 kind => PendingTimelock) private _pendingTimelock;
+
+    /// @dev Where to read the events: the block each record was published in, and
+    /// every block in which this contract emitted an event. Events are found by
+    /// reading those blocks alone, so a reader never scans the chain for them (an
+    /// RPC refuses a range in which other contracts logged heavily).
+    mapping(bytes32 id => uint64) private _publishedBlock;
+    uint64[] private _changeBlocks;
 
     // ---------------------------------------------------------------- events
 
@@ -131,6 +144,7 @@ contract PCRegistry {
         deployedAt = uint64(block.number);
         emit PublisherChanged(address(0), publisher_);
         emit GuardianChanged(address(0), guardian_);
+        _logged();
     }
 
     modifier onlyPublisher() {
@@ -175,7 +189,9 @@ contract PCRegistry {
             kind: kind, platform: platform, digest: digest, scopeHash: sh, eff: eff, ret: 0, rev: 0, compromisedFrom: 0
         });
         _ids.push(id);
+        _publishedBlock[id] = uint64(block.number);
         emit Published(id, kind, digest, platform, scope, eff, info);
+        _logged();
     }
 
     /// @notice End an effective record's approval for operational reasons: it was
@@ -186,6 +202,7 @@ contract PCRegistry {
         if (r.ret != 0 || r.rev != 0) revert AlreadyEnded(id);
         r.ret = uint64(block.number);
         emit Retired(id, r.ret);
+        _logged();
     }
 
     /// @notice Stop trusting a record from this block on, for every certificate.
@@ -197,6 +214,7 @@ contract PCRegistry {
         if (r.rev != 0) revert AlreadyRevoked(id);
         r.rev = uint64(block.number);
         emit Revoked(id, r.rev, reason);
+        _logged();
     }
 
     /// @notice Record that this deployment was compromised from `fromBlock` on.
@@ -224,6 +242,7 @@ contract PCRegistry {
             r.rev = uint64(block.number);
             emit Revoked(id, r.rev, reason);
         }
+        _logged();
     }
 
     // ---------------------------------------------------------------- timelock
@@ -246,6 +265,7 @@ contract PCRegistry {
         uint64 activateAt = uint64(block.number) + wait;
         _pendingTimelock[kind] = PendingTimelock({value: value, activateAt: activateAt});
         emit TimelockChanged(kind, current, value, activateAt);
+        _logged();
     }
 
     /// @notice A timelock change not yet in force, if any.
@@ -263,6 +283,7 @@ contract PCRegistry {
         if (proposed == address(0)) revert ZeroAddress();
         pendingPublisher = proposed;
         emit PublisherTransferStarted(publisher, proposed);
+        _logged();
     }
 
     function acceptPublisher() external {
@@ -270,6 +291,7 @@ contract PCRegistry {
         emit PublisherChanged(publisher, msg.sender);
         publisher = msg.sender;
         pendingPublisher = address(0);
+        _logged();
     }
 
     /// @notice Propose a new guardian. Only the guardian can move its own role: a
@@ -280,6 +302,7 @@ contract PCRegistry {
         if (proposed == address(0)) revert ZeroAddress();
         pendingGuardian = proposed;
         emit GuardianTransferStarted(guardian, proposed);
+        _logged();
     }
 
     function acceptGuardian() external {
@@ -287,6 +310,7 @@ contract PCRegistry {
         emit GuardianChanged(guardian, msg.sender);
         guardian = msg.sender;
         pendingGuardian = address(0);
+        _logged();
     }
 
     // ---------------------------------------------------------------- views
@@ -304,6 +328,31 @@ contract PCRegistry {
         return _ids[index];
     }
 
+    /// @notice The block `id` was published in: where its `Published` event is.
+    function publishedBlock(bytes32 id) external view returns (uint64) {
+        _existing(id);
+        return _publishedBlock[id];
+    }
+
+    /// @notice How many blocks hold an event of this contract.
+    function changeBlockCount() external view returns (uint256) {
+        return _changeBlocks.length;
+    }
+
+    /// @notice The blocks holding an event of this contract, in increasing order:
+    /// up to `limit` of them (at most `MAX_PAGE`) from position `offset`. Fewer at
+    /// the end, none past it. The newest page starts at `changeBlockCount() - limit`.
+    function changeBlocks(uint256 offset, uint256 limit) external view returns (uint64[] memory page) {
+        uint256 n = _changeBlocks.length;
+        if (offset >= n) return page;
+        if (limit > MAX_PAGE) limit = MAX_PAGE;
+        uint256 end = n - offset < limit ? n : offset + limit;
+        page = new uint64[](end - offset);
+        for (uint256 i; i < page.length; ++i) {
+            page[i] = _changeBlocks[offset + i];
+        }
+    }
+
     /// @notice A record's id: `keccak256(abi.encode(kind, platform, digest,
     /// keccak256(scope)))`.
     function recordId(uint8 kind, bytes32 platform, bytes32 digest, bytes calldata scope)
@@ -316,6 +365,12 @@ contract PCRegistry {
 
     function _recordId(uint8 kind, bytes32 platform, bytes32 digest, bytes32 scopeHash) private pure returns (bytes32) {
         return keccak256(abi.encode(kind, platform, digest, scopeHash));
+    }
+
+    /// @dev Note this block in `_changeBlocks`, once: called after every emit.
+    function _logged() private {
+        uint256 n = _changeBlocks.length;
+        if (n == 0 || _changeBlocks[n - 1] != block.number) _changeBlocks.push(uint64(block.number));
     }
 
     function _existing(bytes32 id) private view returns (Record storage r) {

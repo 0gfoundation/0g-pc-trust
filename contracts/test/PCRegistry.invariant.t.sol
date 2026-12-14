@@ -19,12 +19,24 @@ contract Handler is Test {
     mapping(bytes32 => PCRegistry.Record) public firstSeen;
     mapping(bytes32 => uint64) public publishedAt;
     mapping(bytes32 => uint64) public revokedByMarkAt;
+    /// Every block in which a call succeeded, once, starting with deployment's.
+    uint64[] public eventBlocks;
 
     constructor(PCRegistry reg_, address publisher_, address guardian_) {
         reg = reg_;
         publisher = publisher_;
         guardian = guardian_;
         actors = [publisher_, guardian_, makeAddr("stranger")];
+        eventBlocks.push(reg_.deployedAt());
+    }
+
+    function eventBlockCount() external view returns (uint256) {
+        return eventBlocks.length;
+    }
+
+    /// Every successful call here emits, so it should be noted in changeBlocks.
+    function _emitted() internal {
+        if (eventBlocks[eventBlocks.length - 1] != block.number) eventBlocks.push(uint64(block.number));
     }
 
     function idsLength() external view returns (uint256) {
@@ -54,6 +66,7 @@ contract Handler is Test {
         try reg.publish(kind % 5, bytes32("dstack"), digest, s, PCRegistry.Info("", "", "")) returns (bytes32 id) {
             ids.push(id);
             ok["pub"]++;
+            _emitted();
             publishedAt[id] = uint64(block.number);
             _observe(id);
         } catch {}
@@ -64,6 +77,7 @@ contract Handler is Test {
         vm.prank(_actor(actorSeed));
         try reg.retire(id) {
             ok["ret"]++;
+            _emitted();
             _observe(id);
         } catch {}
     }
@@ -73,6 +87,7 @@ contract Handler is Test {
         vm.prank(_actor(actorSeed));
         try reg.revoke(id, "") {
             ok["rev"]++;
+            _emitted();
             _observe(id);
         } catch {}
     }
@@ -90,6 +105,7 @@ contract Handler is Test {
         vm.prank(_actor(actorSeed));
         try reg.markCompromised(id, fromBlock, "") {
             ok["cmp"]++;
+            _emitted();
             if (wasOpen) revokedByMarkAt[id] = uint64(block.number);
             _observe(id);
         } catch {}
@@ -100,6 +116,7 @@ contract Handler is Test {
         vm.prank(_actor(actorSeed));
         try reg.setTimelock(kind % 5, value) {
             ok["tl"]++;
+            _emitted();
         } catch {}
     }
 
@@ -203,6 +220,24 @@ contract PCRegistryInvariantTest is Test {
         a[3] = handler.ok("cmp");
         a[4] = handler.ok("tl");
         emit log_named_array("successful calls: publish retire revoke markCompromised setTimelock", a);
+    }
+
+    /// changeBlocks holds exactly the blocks in which something was emitted, in
+    /// order, each once; publishedBlock is the block the record was published in.
+    function invariant_changeBlocksAreTheEventBlocks() public view {
+        uint256 n = handler.eventBlockCount();
+        assertEq(reg.changeBlockCount(), n);
+        for (uint256 offset; offset < n; offset += reg.MAX_PAGE()) {
+            uint64[] memory page = reg.changeBlocks(offset, reg.MAX_PAGE());
+            for (uint256 i; i < page.length; ++i) {
+                assertEq(page[i], handler.eventBlocks(offset + i));
+                if (offset + i > 0) assertGt(page[i], handler.eventBlocks(offset + i - 1));
+            }
+        }
+        for (uint256 i; i < handler.idsLength(); ++i) {
+            bytes32 id = handler.ids(i);
+            assertEq(reg.publishedBlock(id), handler.publishedAt(id));
+        }
     }
 
     function invariant_rolesFixed() public view {

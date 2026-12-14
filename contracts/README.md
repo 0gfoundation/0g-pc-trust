@@ -174,6 +174,16 @@ sequences of every call, from every role and from strangers.
   so a compromised record is always revoked. It never alters a block already
   written, so the approval history stays intact while verifiers can reject the
   compromised period after the fact.
+- **Where the events are is on chain too.** Every block in which the contract
+  emitted an event is in `changeBlocks`, once, in increasing order, and nothing
+  else is; the list is only appended to. `publishedBlock(id)` is the block a
+  record was published in. A reader finds every event by reading those blocks
+  alone (`eth_getLogs` over one block each) and never scans a block range: public
+  RPCs refuse ranges in which other contracts logged heavily, which on Galileo is
+  any 2,000 blocks since about block 70,450,000. The list has no cap, because a
+  full list would stop `revoke` from working; reads are paged, at most
+  `MAX_PAGE` (1,000) blocks a call, and the newest page starts at
+  `changeBlockCount() - limit`.
 - **Approved and trusted are different.** At block `B`, a record is *approved* if
   `eff <= B` and it was not yet retired or revoked at `B`. It is *trusted* for a
   given certificate if the certificate was issued while it was approved, `B` is
@@ -207,7 +217,7 @@ publishes. That protection holds only if the two are different parties.
 - Events: `Published`, `Retired`, `Revoked`, `CompromiseMarked`,
   `TimelockChanged`, and for the roles `PublisherTransferStarted`,
   `PublisherChanged`, `GuardianTransferStarted`, `GuardianChanged`. The website
-  and monitors index only these.
+  and monitors index only these, reading the blocks `changeBlocks` lists.
 
 ## Not upgradeable, on purpose
 
