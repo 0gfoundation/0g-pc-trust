@@ -341,7 +341,8 @@ contract PCRegistry {
 
     /// @notice The blocks holding an event of this contract, in increasing order:
     /// up to `limit` of them (at most `MAX_PAGE`) from position `offset`. Fewer at
-    /// the end, none past it. The newest page starts at `changeBlockCount() - limit`.
+    /// the end, none past it. The newest page of `limit` starts at
+    /// `count > limit ? count - limit : 0`, where `count` is `changeBlockCount()`.
     function changeBlocks(uint256 offset, uint256 limit) external view returns (uint64[] memory page) {
         uint256 n = _changeBlocks.length;
         if (offset >= n) return page;
