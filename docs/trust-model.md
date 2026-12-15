@@ -133,7 +133,8 @@ given connection-time guarantees without running verification code.
   attributed, but it is not prevented.
 - **The verification code you run**: `pcverify` is open source and is built from
   source at a pinned commit (the website names the commit behind every result);
-  it has no signed releases yet. The SDKs are not implemented yet.
+  it has no signed releases yet. The Node SDK is a prototype, also built from
+  source, and Python's is not started.
 - **The chain views, on both sides.** Everything that reads the registry does so
   through JSON-RPC, and a node can return a fresh-looking but false state; a
   staleness check does not catch that.

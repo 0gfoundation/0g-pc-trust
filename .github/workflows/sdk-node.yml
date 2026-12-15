@@ -1,0 +1,96 @@
+name: sdk-node
+
+# The Node local verification SDK (sdk/node): its offline tests, and a live check of
+# the gateways as a client makes it before sending a request.
+#
+# The tests need 0g-pc-e2ee: the gateway-evidence vectors every verifier must pass,
+# and the OS-image allowlist pcverify embeds (mainnet's stand-in for the registry).
+# They are checked out at web.yml's PCVERIFY_REF, so one reviewed commit decides both
+# what the site concludes and what the SDK is held to; bumping it re-runs this.
+
+on:
+  pull_request:
+    paths:
+      - "sdk/node/**"
+      - "contracts/deployments.json"
+      - "web/src/lib/domains.json"
+      - ".github/workflows/web.yml"
+      - ".github/workflows/sdk-node.yml"
+  push:
+    branches: [main]
+    paths:
+      - "sdk/node/**"
+      - "contracts/deployments.json"
+      - "web/src/lib/domains.json"
+      - ".github/workflows/web.yml"
+      - ".github/workflows/sdk-node.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-node-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: sdk/node
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Read web.yml's PCVERIFY_REF
+        id: e2ee
+        working-directory: .
+        run: |
+          ref=$(sed -n 's/^  PCVERIFY_REF: *\([0-9a-f]\{40\}\) *$/\1/p' .github/workflows/web.yml)
+          [ -n "$ref" ] || { echo "no 40-hex PCVERIFY_REF in web.yml"; exit 1; }
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+      - name: Check out 0g-pc-e2ee at that commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: 0gfoundation/0g-pc-e2ee
+          ref: ${{ steps.e2ee.outputs.ref }}
+          path: .e2ee
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - run: npm ci
+      # The vectors, the registry verdicts against a fake chain, the pinned copies, and
+      # the dispatcher against local TLS servers. Offline. CI=true makes a missing
+      # 0g-pc-e2ee checkout a failure rather than a skip (test/e2ee.js).
+      - run: npm test
+      - run: npm audit --omit=dev --audit-level=high
+
+  # Not a gate: it reads the live gateways, Intel PCS and the 0G chains, any of which
+  # can be down. What it shows is the check a client makes, from a network that does
+  # not intercept TLS.
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        domain: [router-api-staging.0g.ai, router-api.0g.ai]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: pc-gateway-verify ${{ matrix.domain }}
+        env:
+          # The mainnet stand-in reads the published releases; anonymous API calls are
+          # rate-limited per IP.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node bin/pc-gateway-verify.js "${{ matrix.domain }}"
