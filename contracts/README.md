@@ -422,8 +422,17 @@ they were. All of it holds only while `main` takes changes through pull requests
 which the organization's ruleset `main-protection` requires today.
 
 Gas on Galileo costs about 500 times mainnet's (a priority fee near 2,000 gwei
-against 4 gwei, measured on both endpoints): a deployment, about 1.66M gas, costs
-about 3.3 testnet 0G, and a publication (about 180k gas) about 0.35.
+against 4 gwei, measured on both endpoints). Staging's second deployment, in December
+2026: the contract 1.58M gas, 3.17 testnet 0G; each of its five records 196k-235k
+gas, 0.39-0.47 0G; 5.36 0G in all. A retirement is about 65k gas.
+
+Every record is a transaction of its own, so a publisher that runs out of gas
+part-way through apply leaves the registry with some of the manifest's records and
+not the rest until a rerun (which picks up where it stopped). So apply, before its
+first transaction, counts what it may send (every listed record not in the registry,
+every unlisted one in force), prices it at 300k gas a publication and 100k a
+retirement at the gas price of the moment, and sends nothing if the publisher holds
+less. The job summary shows the balance and that estimate on every run that sends.
 
 The scripts run anywhere with Foundry, `jq` and git, and
 [`ops/test.sh`](ops/test.sh) runs them against a local anvil (CI does too).

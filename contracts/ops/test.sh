@@ -229,7 +229,15 @@ refuses "came through no pull request" sync apply
 git -C "$REPO" reset -q HEAD~1
 commit "via PR 1" https://github.com/example/trust/pull/1
 ADDED=$(git -C "$REPO" rev-parse HEAD)
+# A publisher that cannot pay for both: nothing is sent, rather than one of the two.
+balance() { cast rpc --rpc-url "$RPC_URL" anvil_setBalance "$PUB" "$1" >/dev/null; }
+balance 0x5af3107a4000 # 0.0001
+n=$(nonce)
+refuses "holds 0.0001 0G; publishing 2 and retiring 0 record(s) at most" sync apply
+[ "$(nonce)" = "$n" ] && ok "a publisher short of gas sends nothing" || bad "sent with too little to finish"
+balance 0x21e19e0c9bab2400000 # 10000
 out=$(sync apply 2>/dev/null)
+grep -q "Publisher \`$PUB\`: 10000 0G; this run needs at most about" <<<"$out" && ok "apply states the balance and what it may need" || bad "no balance line: $out"
 [ "$(grep -c "published now (review: https://github.com/example/trust/pull/1)" <<<"$out")" = 2 ] && ok "apply publishes both" || bad "apply: $out"
 INFO=$(cast abi-decode 'f()(bytes32,bytes,uint64,(string,string,string))' "$(pub_events | jq -r '.[-1].data')" | tail -1)
 [ "$INFO" = "(\"v1\", \"https://github.com/example/trust/blob/$ADDED/registry/staging/gateway/v1.json\", \"https://github.com/example/trust/pull/1\")" ] &&
