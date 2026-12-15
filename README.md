@@ -23,9 +23,9 @@ the pieces that let anyone verify it:
 > evidence-bundle archiving and the Certificate Transparency check in
 > [`monitor/`](monitor/); the registry contract in [`contracts/`](contracts/),
 > deployed on staging (mainnet has no registry yet, and its certificates are judged
-> by a stand-in rule); and the verification website in [`web/`](web/), which runs
-> `pcverify` over the evidence archive every hour. The local verification SDKs are
-> not implemented yet.
+> by a stand-in rule); the verification website in [`web/`](web/), which runs
+> `pcverify` over the evidence archive every hour; and a prototype of the Node
+> local verification SDK in [`sdk/node/`](sdk/node/). Python is not started.
 
 ## How verification works
 
@@ -83,31 +83,24 @@ The full model, including what remains trusted and the known gaps, is in
 
 ## Relationship to `0g-pc-e2ee`
 
-The gateway and the reference verifier live in `0g-pc-e2ee`. Today:
+The gateway and the reference verifier live in `0g-pc-e2ee`, and so does the
+definition of what a verifier checks:
 
-- The certificate-binding format the SDKs must verify is dstack-ingress's evidence
-  bundle (`report_data = SHA-256(sha256sum.txt)`). It is **not** in `SPEC.md`,
-  which defines a different `report_data` layout (§4.2) for provider quotes.
-- The code that verifies evidence bundles and compares certificates is
-  `client/evidence` (behind `pcverify -gateway`), not the `protocol` module.
-- Recovering the compose hash from a dstack 0.6 (V3) `mr_config_id` needs the RTMR3
-  event log; `client/evidence/mrconfig.go` replays it and rebuilds the launch
-  document. `protocol/attest` extracts the hash only from V1.
-- Parts of the chain already have fixtures: known-answer tests in
-  `protocol/attest` (`reportdata_test.go`, `tdxquote_test.go`) and real quotes as
-  JSON in `protocol/attest/testdata/` and `client/evidence/testdata/{rtmr3,mrconfig}/`
-  (including a dstack 0.6.1 quote). What is missing is an end-to-end
-  certificate-binding vector.
+- `protocol/GATEWAY-EVIDENCE.md` specifies the gateway's evidence bundle and the
+  full chain: certificate binding (`report_data = SHA-256(sha256sum.txt)`), the
+  quote, the OS measurement, and the compose hash from `mr_config_id` for V1 and V3
+  (replaying the RTMR3 event log). It is separate from `SPEC.md`, whose
+  `report_data` layout (§4.2) is for provider quotes.
+- `protocol/testdata/gateway-evidence` holds end-to-end vectors for it, with the
+  verdict each must get. `pcverify` (`client/evidence`) and the SDKs here all run
+  them.
+- `client/evidence/osimages.json` is the OS-image allowlist that stands in for the
+  registry where there is none yet (mainnet).
 
-So the SDKs here have prerequisites in `0g-pc-e2ee`:
-
-1. specify in `SPEC.md` the evidence bundle format and the full chain: quote →
-   certificate binding → OS measurement, and compose hash from `mr_config_id`
-   for V1 and V3, with the RTMR3 event log as part of the bundle;
-2. extend the shared known-answer tests that SPEC §10 already requires for Go, TS
-   and Rust to cover this chain: end-to-end JSON vectors (evidence bundle with
-   event log, expected OS measurement and compose hash, expected verdict), for
-   both V1 and V3 quotes, so every SDK runs the same vectors in CI.
+This repository uses `0g-pc-e2ee` at one pinned commit, `PCVERIFY_REF` in
+[`web.yml`](.github/workflows/web.yml): the website builds `pcverify` from it, and
+[`sdk-node.yml`](.github/workflows/sdk-node.yml) runs the vectors and checks the
+SDK's copy of the allowlist against it.
 
 Dependency direction:
 
