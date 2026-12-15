@@ -33,3 +33,42 @@ export async function fetchReleases({ repo = DEFAULT_REPO, asset = DEFAULT_ASSET
   if (out.length === 0) throw new Error(`no release of ${repo} carries ${asset}`);
   return out;
 }
+
+/**
+ * The release list a long-running verifier keeps. It is read when first needed and
+ * read again when a compose matches none of it, since a release may have been
+ * published since. That happens at most once per refreshMs, so a gateway that runs
+ * no release cannot make every connection read GitHub again.
+ */
+export class ReleaseList {
+  #list = null; // Promise of the current list
+  #at = -Infinity; // when it was requested
+
+  constructor({ fetch = fetchReleases, refreshMs = 60_000, timeoutMs } = {}) {
+    Object.assign(this, { fetch, refreshMs, timeoutMs });
+  }
+
+  /** The current list, read the first time it is asked for. */
+  get() {
+    return this.#list ?? this.#read();
+  }
+
+  /** A list read now, or the current one when that was read less than refreshMs ago. */
+  refresh() {
+    if (this.#list && Date.now() - this.#at < this.refreshMs) return this.#list;
+    return this.#read();
+  }
+
+  #read() {
+    const prev = this.#list;
+    const next = this.fetch({ timeoutMs: this.timeoutMs });
+    this.#list = next;
+    this.#at = Date.now();
+    // A failed read keeps the list there was; #at still counts it, so a refresh that
+    // failed is not retried on every connection.
+    next.catch(() => {
+      if (this.#list === next) this.#list = prev;
+    });
+    return next;
+  }
+}

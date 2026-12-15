@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { keccak_256 } from '@noble/hashes/sha3.js';
-import { Registry, RpcError, recordId } from '../src/attest/registry.js';
+import { Registry, RpcError, recordId, DEPLOYMENTS as PINNED } from '../src/attest/registry.js';
 
 const DIGEST = Buffer.alloc(32, 0xab);
 const ADDR = '0x0000000000000000000000000000000000000001';
@@ -106,4 +106,21 @@ test('issued before the first deployment: the backfilled record decides', async 
 
 test('a record that does not hold its key: unknown', async () => {
   assert.equal((await check(fakeRpc({ record: { digest: Buffer.alloc(32, 1) } }), time(500))).outcome, 'unknown');
+});
+
+test('deployments.json is checked as 0g-pc-e2ee client/registry checks it', () => {
+  for (const env of Object.keys(PINNED)) assert.doesNotThrow(() => new Registry(env, { rpc: {} }), env);
+  const A = '0x0000000000000000000000000000000000000001';
+  const B = '0x0000000000000000000000000000000000000002';
+  const bad = {
+    'out of order': [{ address: B, fromBlock: 200, toBlock: 300 }, { address: A, fromBlock: 100, toBlock: null }],
+    'a gap': [{ address: A, fromBlock: 100, toBlock: 150 }, { address: B, fromBlock: 200, toBlock: null }],
+    'the last one ended': [{ address: A, fromBlock: 100, toBlock: 200 }],
+    'toBlock before fromBlock': [{ address: A, fromBlock: 100, toBlock: 100 }, { address: B, fromBlock: 100, toBlock: null }],
+    'not an address': [{ address: '0x1', fromBlock: 100, toBlock: null }],
+  };
+  for (const [what, deployments] of Object.entries(bad)) {
+    assert.throws(() => new Registry('x', { rpc: {}, deployments: { x: { chainId: 7, deployments } } }), Error, what);
+  }
+  assert.throws(() => new Registry('x', { rpc: {}, deployments: { x: { deployments: [] } } }), /chainId/);
 });

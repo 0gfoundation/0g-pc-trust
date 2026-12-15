@@ -19,7 +19,7 @@ import { sha256hex, pemCertificates } from '../attest/x509.js';
 import { fetchCollateral, verifyQuote, CannotVerify, iso } from '../attest/dcap.js';
 import { Registry } from '../attest/registry.js';
 import { DOMAIN_ENVIRONMENTS } from './domains.js';
-import { fetchReleases } from './releases.js';
+import { ReleaseList } from './releases.js';
 import { parseManifest } from '../dstack/evidence.js';
 import { OS_IMAGES } from '../dstack/osimages.js';
 
@@ -102,16 +102,22 @@ async function get(dispatcher, url, signal) {
  *   pccsUrl      PCCS for collateral (default: Intel PCS)
  *   osImages     the stand-in's OS images (default: src/pins/osimages.json)
  *   releases     the stand-in's approved composes [{label, content}] (default: fetched
- *                from GitHub when first needed; only where the registry does not decide)
+ *                from GitHub when first needed, and again when a compose matches none
+ *                of them; only where the registry does not decide)
+ *   releasesRefreshMs  the least time between two reads of that list (default 1 min)
  *   ttlMs        how long an attested verdict is reused (default 10 min; never past
  *                the certificate's notAfter). A failed verdict is not cached.
  *   ca           extra trust roots for the WebPKI check (default: Node's)
+ *
+ * An option given as undefined keeps its default.
  */
 export class GatewayVerifier {
   constructor(options = {}) {
-    this.o = { ttlMs: 10 * 60_000, timeoutMs: 30_000, ...options };
+    this.o = { ttlMs: 10 * 60_000, timeoutMs: 30_000, releasesRefreshMs: 60_000 };
+    for (const [k, v] of Object.entries(options)) if (v !== undefined) this.o[k] = v;
     this.cache = new Map(); // `${domain} ${certSha256}` -> { result, until }
     this.inflight = new Map();
+    this.releaseList = new ReleaseList({ refreshMs: this.o.releasesRefreshMs, timeoutMs: this.o.timeoutMs });
   }
 
   #env(domain) {
@@ -125,8 +131,11 @@ export class GatewayVerifier {
 
   /** The cached verdict for this certificate, if still fresh. */
   cached(domain, certSha256) {
-    const c = this.cache.get(`${domain} ${certSha256}`);
-    return c && Date.now() < c.until ? c.result : null;
+    const key = `${domain.toLowerCase()} ${certSha256}`;
+    const c = this.cache.get(key);
+    if (c && Date.now() < c.until) return c.result;
+    if (c) this.cache.delete(key);
+    return null;
   }
 
   /**
@@ -134,6 +143,7 @@ export class GatewayVerifier {
    * one, whichever it serves now). Throws GatewayNotAttested unless it is attested.
    */
   async ensure(domain, certSha256) {
+    domain = domain.toLowerCase();
     if (!certSha256) certSha256 = sha256hex(await handshake(domain, this.o));
     const hit = this.cached(domain, certSha256);
     if (hit) return hit;
@@ -148,6 +158,7 @@ export class GatewayVerifier {
 
   /** One full check of the certificate certSha256 that domain serves. Never throws for a finding. */
   async verify(domain, certSha256) {
+    domain = domain.toLowerCase();
     const signal = AbortSignal.timeout(this.o.timeoutMs);
     const agent = pinnedAgent(certSha256, this.o);
     const base = `https://${domain}`;
@@ -171,11 +182,9 @@ export class GatewayVerifier {
         registry: new Registry(env, { rpcUrl: this.o.rpcUrl }),
         osImages: this.o.osImages ?? OS_IMAGES,
         releases: this.o.releases,
-        // Fetched once per verifier, and only when the stand-in decides V6.
-        loadReleases: () => (this.releases ??= fetchReleases({ timeoutMs: this.o.timeoutMs }).catch((e) => {
-          this.releases = undefined;
-          throw e;
-        })),
+        // Read only when the stand-in decides V6, and kept by the verifier.
+        loadReleases: () => this.releaseList.get(),
+        reloadReleases: this.o.releases ? undefined : () => this.releaseList.refresh(),
       };
       const r = await verifyRecord({
         domain,
@@ -185,7 +194,9 @@ export class GatewayVerifier {
         read: (name) => files.get(name) ?? null,
         checkQuote: (raw) => this.#checkQuoteNow(raw),
         // Only the stand-in reads the app-compose; the registry decides by the hash alone.
-        readAppCompose: () => get(agent, `${base}${APP_COMPOSE}`, signal).catch(() => null),
+        // Its own deadline: the evidence's may be spent by now, after collateral, the
+        // chain and the release list.
+        readAppCompose: () => get(agent, `${base}${APP_COMPOSE}`, AbortSignal.timeout(this.o.timeoutMs)).catch(() => null),
         cfg,
       });
 
@@ -227,7 +238,8 @@ export class GatewayVerifier {
  * GatewayNotAttested error otherwise. Hosts not in `domains` are refused.
  */
 export function createGatewayDispatcher({ domains, verifier = new GatewayVerifier(), ca, ...agentOptions } = {}) {
-  const allowed = new Set(domains);
+  // URL hostnames arrive lowercased.
+  const allowed = new Set((domains || []).map((d) => d.toLowerCase()));
   if (allowed.size === 0) throw new Error('createGatewayDispatcher: name the gateway domains');
   const base = buildConnector({ ca, rejectUnauthorized: true, maxCachedSessions: 0 });
   return new Agent({

@@ -17,7 +17,8 @@ export const E2EE_DIR = resolve(process.env.PC_E2EE_DIR || resolve(REPO_ROOT, '.
 export const VECTORS = resolve(E2EE_DIR, 'protocol/testdata/gateway-evidence');
 
 const missing = existsSync(VECTORS) ? '' : `no 0g-pc-e2ee checkout at ${E2EE_DIR}: set PC_E2EE_DIR (see sdk/node/README.md)`;
-if (missing && process.env.CI) throw new Error(missing);
+const ci = !['', '0', 'false'].includes(String(process.env.CI ?? '').toLowerCase());
+if (missing && ci) throw new Error(missing);
 
 // node:test's skip option for a test that reads 0g-pc-e2ee.
 export const skipWithoutE2ee = missing || false;

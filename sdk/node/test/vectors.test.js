@@ -100,3 +100,33 @@ for (const [vector, appId, instanceId] of [
     assert.equal(r.instanceId, instanceId);
   });
 }
+
+// A long-running verifier keeps its release list (live.js). A compose released after
+// the list was read must not be called unreleased: the list is read again first.
+test('stand-in V6: a release newer than the kept list is found by reading the list again', { skip: skipWithoutE2ee }, async () => {
+  const v = JSON.parse(readFileSync(join(VECTORS, 'positive-mainnet-side-b.json'), 'utf8'));
+  const want = v.expect.records[0].release;
+  const run = async (reloadReleases) => {
+    const { store, cfg } = vectorInput(v);
+    const full = cfg.releases;
+    const stale = [...full.filter((r) => r.label !== want), { label: 'release-older', content: 'services: {}\n' }];
+    Object.assign(cfg, { releases: undefined, loadReleases: async () => stale, reloadReleases: reloadReleases && (() => reloadReleases(full, stale)) });
+    return (await verifyArchivedCert(store, v.domain, v.cert_sha256, cfg)).records[0];
+  };
+
+  const found = await run(async (full) => full);
+  assert.equal(found.steps[5].outcome, 'pass', found.steps[5].detail);
+  assert.equal(found.release, want);
+
+  const unreadable = await run(async () => {
+    throw new Error('GitHub is down');
+  });
+  assert.equal(unreadable.steps[5].outcome, 'incomplete', unreadable.steps[5].detail);
+  assert.match(unreadable.steps[5].detail, /GitHub is down/);
+
+  const sameList = await run(async (full, stale) => stale);
+  assert.equal(sameList.steps[5].outcome, 'fail', sameList.steps[5].detail);
+
+  const noReload = await run(undefined);
+  assert.equal(noReload.steps[5].outcome, 'fail', 'without reloadReleases (archive mode) the list read is final');
+});

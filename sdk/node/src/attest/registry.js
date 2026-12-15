@@ -88,6 +88,30 @@ export class Rpc {
 }
 
 /**
+ * An environment's entry of deployments.json, checked as 0g-pc-e2ee client/registry
+ * checks it: a chain id, and deployments oldest first, each ending where the next
+ * begins, the last one in use. check() relies on that order.
+ */
+export function checkDeployments(env, e) {
+  const where = `deployments.json: ${env}`;
+  if (!Number.isSafeInteger(e?.chainId) || e.chainId <= 0) throw new Error(`${where} has no chainId`);
+  if (!Array.isArray(e.deployments)) throw new Error(`${where} has no deployments list`);
+  const block = (x) => Number.isSafeInteger(x) && x >= 0;
+  e.deployments.forEach((d, i) => {
+    if (!/^0x[0-9a-fA-F]{40}$/.test(d?.address ?? '')) throw new Error(`${where}: entry ${i}: address ${JSON.stringify(d?.address)} is not an address`);
+    if (!block(d.fromBlock)) throw new Error(`${where}: entry ${i}: fromBlock is not a block number`);
+    if (d.toBlock !== null && d.toBlock !== undefined && !(block(d.toBlock) && d.toBlock > d.fromBlock)) {
+      throw new Error(`${where}: entry ${i}: toBlock ${d.toBlock} is not after fromBlock ${d.fromBlock}`);
+    }
+    if (i > 0 && e.deployments[i - 1].toBlock !== d.fromBlock) {
+      throw new Error(`${where}: entry ${i}: the previous deployment must end at its fromBlock ${d.fromBlock}`);
+    }
+  });
+  const last = e.deployments.at(-1);
+  if (last && last.toBlock !== null && last.toBlock !== undefined) throw new Error(`${where}: the last deployment has a toBlock; it must be the one in use`);
+}
+
+/**
  * One environment's registry. check() answers for one record; finalized block and
  * block times are read once per instance, so every record of one run agrees.
  */
@@ -96,6 +120,7 @@ export class Registry {
     this.platform = platformId(platform);
     const e = deployments[env];
     if (!e) throw new Error(`no registry environment ${JSON.stringify(env)}`);
+    checkDeployments(env, e);
     this.env = env;
     this.chainId = e.chainId;
     this.deployments = e.deployments;
