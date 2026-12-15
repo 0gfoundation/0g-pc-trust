@@ -1,9 +1,9 @@
-// node examples/openai.mjs  (ZG_API_KEY, optionally GATEWAY=router-api-staging.0g.ai)
+// node examples/openai.mjs  (ZG_API_KEY; optionally MODEL)
 import OpenAI from 'openai';
 import { fetch } from 'undici';
 import { createGatewayDispatcher } from '../src/index.js';
 
-const gateway = process.env.GATEWAY ?? 'router-api.0g.ai';
+const gateway = 'router-api.0g.ai';
 const dispatcher = createGatewayDispatcher({ domains: [gateway] });
 const client = new OpenAI({ baseURL: `https://${gateway}/v1`, apiKey: process.env.ZG_API_KEY, fetch, fetchOptions: { dispatcher } });
 

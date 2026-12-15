@@ -30,12 +30,12 @@ Runnable: [`examples/openai.mjs`](examples/openai.mjs), and behind a proxy
 [`examples/proxy.mjs`](examples/proxy.mjs).
 
 ```sh
-npx pc-gateway-verify router-api-staging.0g.ai     # the same check, from a shell
+npx pc-gateway-verify router-api.0g.ai    # the same check, from a shell
 ```
 
 `domains` sets the hosts the dispatcher accepts (default: every domain in
 `DOMAIN_ENVIRONMENTS`, each judged by its own registry; another domain needs a
-verifier with `env: 'staging'`). Any other host, and plain `http`, is refused before
+verifier given its `env`). Any other host, and plain `http`, is refused before
 connecting.
 
 ### Proxies, and your own dispatcher
@@ -94,7 +94,7 @@ present the same certificate:
 | V1 | The bundle's leaf **is** the certificate this connection presented; the manifest's files match; the leaf names the domain. |
 | V2 | DCAP: Intel signature chain, QE identity, TDX module, TCB `UpToDate` — with collateral fetched from Intel PCS now. A PCK revoked since fails here. |
 | V3 | `report_data = SHA-256(sha256sum.txt) ‖ 0×32`. |
-| V4 | The OS image (MRTD, RTMR1, RTMR2) is approved: by the registry where it is deployed (staging), else by the pinned `osimages.json`. |
+| V4 | The OS image (MRTD, RTMR1, RTMR2) is approved: by the registry where one is deployed, else by the pinned `osimages.json`. |
 | V5 | The event log replays to RTMR3. |
 | V6 | The compose hash (from `mr_config_id`, rebuilt for v3) is approved: by the registry for a certificate issued when it was (SCT time), else it equals a published release's `docker-compose.release.yml`. |
 
