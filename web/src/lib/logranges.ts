@@ -104,3 +104,31 @@ export class RangeReadError extends Error {
     this.shortMessage = `reading events in ${where}: ${msg}`
   }
 }
+
+/** How many single-block reads readBlocks keeps in flight. */
+export const BLOCK_READS = 8
+
+/**
+ * Every result of get over each of blocks, one block per request, in block order:
+ * how a contract that lists where its events are (PCRegistry's changeBlocks) is read,
+ * without asking any RPC for a range. A block listed twice is read once. A failure is
+ * thrown as a RangeReadError naming its block; nothing is narrowed or retried here.
+ */
+export async function readBlocks<T>(get: (from: bigint, to: bigint) => Promise<T[]>, blocks: readonly bigint[], inFlight: number = BLOCK_READS): Promise<T[]> {
+  const todo = [...new Set(blocks)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  const got: T[][] = new Array(todo.length)
+  let next = 0
+  const worker = async () => {
+    while (next < todo.length) {
+      const i = next++
+      const b = todo[i]!
+      try {
+        got[i] = await get(b, b)
+      } catch (e) {
+        throw new RangeReadError(b, b, e)
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(inFlight, todo.length) }, worker))
+  return got.flat()
+}

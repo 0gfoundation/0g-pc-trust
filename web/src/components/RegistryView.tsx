@@ -280,6 +280,11 @@ function Registry({
       {unpublished.length > 0 ? <Unpublished rows={unpublished} /> : null}
 
       <h2>Activity</h2>
+      <p className="muted small">
+        {snap.events.kind === 'listed'
+          ? `Read from the ${snap.events.blocks} block${snap.events.blocks === 1 ? '' : 's'} the contract lists as holding its events (changeBlocks), one block per request.`
+          : `This contract predates its list of where its events are (changeBlocks), so they were found by scanning blocks ${snap.events.from}–${snap.events.to}.`}
+      </p>
       <div className="table-scroll">
         <table>
           <thead>

@@ -2,7 +2,7 @@
 import { createPublicClient, type Hex, type PublicClient } from 'viem'
 import { registryAbi } from './abi'
 import { rpcTransport, viemChain, type ChainInfo } from './chains'
-import { readInRanges } from './logranges'
+import { readBlocks, readInRanges } from './logranges'
 import type { Lifecycle } from './records'
 
 export interface Info {
@@ -53,13 +53,50 @@ export interface Snapshot {
   timelocks: Timelock[]
   records: ChainRecord[]
   activity: Activity[]
+  /** How the events were found. */
+  events: EventSource
 }
+
+/**
+ * Where the events came from: the blocks the contract lists as holding them
+ * (changeBlocks), or, for a deployment from before it had that list, a scan of its
+ * whole block range, which a busy chain makes slow.
+ */
+export type EventSource = { kind: 'listed'; blocks: number } | { kind: 'scanned'; from: bigint; to: bigint }
 
 const EVENTS = registryAbi.filter((i) => i.type === 'event')
 
-/** Every event of address in [from, to], in as many requests as the RPC needs. */
-function allLogs(client: PublicClient, address: Hex, from: bigint, to: bigint) {
-  return readInRanges((a, b) => client.getLogs({ address, events: EVENTS, fromBlock: a, toBlock: b, strict: true }), from, to)
+/** As many blocks as the contract returns per changeBlocks call (its MAX_PAGE). */
+const PAGE = 1000n
+
+/**
+ * The blocks the contract lists as holding its events, or null if it keeps no such
+ * list (a deployment from before it had one: the call reverts). Any other failure,
+ * the RPC's, is thrown.
+ */
+async function listedBlocks(client: PublicClient, address: Hex): Promise<bigint[] | null> {
+  const reg = { address, abi: registryAbi } as const
+  const [count] = await client.multicall({ allowFailure: true, contracts: [{ ...reg, functionName: 'changeBlockCount' }] })
+  if (count.status === 'failure') return null
+  const out: bigint[] = []
+  while (BigInt(out.length) < count.result) {
+    const page = await client.readContract({ ...reg, functionName: 'changeBlocks', args: [BigInt(out.length), PAGE] })
+    if (page.length === 0) break
+    out.push(...page)
+  }
+  if (BigInt(out.length) !== count.result) throw new Error(`changeBlocks returned ${out.length} blocks, changeBlockCount ${count.result}`)
+  return out
+}
+
+/**
+ * Every event of address: from the blocks it lists, one block per request, or, if it
+ * lists none, from a scan of [from, to] in as many requests as the RPC needs.
+ */
+async function allLogs(client: PublicClient, address: Hex, from: bigint, to: bigint) {
+  const get = (a: bigint, b: bigint) => client.getLogs({ address, events: EVENTS, fromBlock: a, toBlock: b, strict: true })
+  const listed = await listedBlocks(client, address)
+  if (listed) return { logs: await readBlocks(get, listed), events: { kind: 'listed', blocks: listed.length } as EventSource }
+  return { logs: await readInRanges(get, from, to), events: { kind: 'scanned', from, to } as EventSource }
 }
 
 export async function loadSnapshot(info: ChainInfo, rpc: string, address: Hex, fromBlock: number, toBlock: number | null): Promise<Snapshot> {
@@ -97,7 +134,7 @@ export async function loadSnapshot(info: ChainInfo, rpc: string, address: Hex, f
   })
   const hasCode = async (a: Hex) => /^0x[0-9a-f]+$/i.test(a) && ((await client.getCode({ address: a })) ?? '0x') !== '0x'
   const [publisherIsContract, guardianIsContract] = await Promise.all([hasCode(publisher), hasCode(guardian)])
-  const logs = await logsP
+  const { logs, events } = await logsP
 
   const activity: Activity[] = logs.map((l) => {
     const args = l.args as Record<string, unknown>
@@ -150,6 +187,7 @@ export async function loadSnapshot(info: ChainInfo, rpc: string, address: Hex, f
     ],
     records,
     activity,
+    events,
   }
 }
 

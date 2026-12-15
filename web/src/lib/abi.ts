@@ -12,6 +12,9 @@ export const registryAbi = parseAbi([
   'function pendingTimelock(uint8 kind) view returns (uint64 value, uint64 activateAt)',
   'function recordCount() view returns (uint256)',
   'function recordIdAt(uint256 index) view returns (bytes32)',
+  // Where the events are; deployments before 2026-12-14 have neither (chain.ts falls back).
+  'function changeBlockCount() view returns (uint256)',
+  'function changeBlocks(uint256 offset, uint256 limit) view returns (uint64[] page)',
   'struct Record { uint8 kind; bytes32 platform; bytes32 digest; bytes32 scopeHash; uint64 eff; uint64 ret; uint64 rev; uint64 compromisedFrom; }',
   'function getRecord(bytes32 id) view returns (Record)',
   'struct Info { string version; string contentURI; string reviewURI; }',

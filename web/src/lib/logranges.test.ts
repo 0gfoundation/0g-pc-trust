@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isRangeRefusal, PROBE_AFTER, RangeReadError, readInRanges } from './logranges'
+import { BLOCK_READS, isRangeRefusal, PROBE_AFTER, RangeReadError, readBlocks, readInRanges } from './logranges'
 
 // The errors as viem raises them (checked against Galileo and a local server): an RPC
 // error wraps the RPC's message in `details` with a cause chain; a failed request is an
@@ -167,5 +167,52 @@ describe('isRangeRefusal', () => {
     ['not an error at all', 'nope'],
   ])('does not on %s', (_, e) => {
     expect(isRangeRefusal(e)).toBe(false)
+  })
+})
+
+describe('readBlocks', () => {
+  /** An RPC that answers any single block, slowly enough for requests to overlap. */
+  function blocks(fail?: bigint) {
+    const asked: bigint[] = []
+    let inFlight = 0
+    let most = 0
+    const get = async (a: bigint, b: bigint) => {
+      expect(a).toBe(b)
+      asked.push(a)
+      most = Math.max(most, ++inFlight)
+      await new Promise((r) => setTimeout(r, Number(a % 3n)))
+      inFlight--
+      if (a === fail) throw httpError(503)
+      return [`event at ${a}`]
+    }
+    return { get, asked, most: () => most }
+  }
+
+  it('reads each listed block once, alone, and returns them in block order', async () => {
+    const r = blocks()
+    expect(await readBlocks(r.get, [30n, 10n, 20n, 10n])).toEqual(['event at 10', 'event at 20', 'event at 30'])
+    expect([...r.asked].sort()).toEqual([10n, 20n, 30n])
+  })
+
+  it(`keeps at most ${BLOCK_READS} requests in flight`, async () => {
+    const r = blocks()
+    const list = Array.from({ length: 40 }, (_, i) => BigInt(1000 + i))
+    expect(await readBlocks(r.get, list)).toHaveLength(40)
+    expect(r.most()).toBe(BLOCK_READS)
+    expect(r.asked).toHaveLength(40)
+  })
+
+  it('throws the block that failed, with the RPC’s error, and narrows nothing', async () => {
+    const r = blocks(20n)
+    const err = (await readBlocks(r.get, [10n, 20n, 30n]).catch((e: unknown) => e)) as RangeReadError
+    expect(err).toBeInstanceOf(RangeReadError)
+    expect([err.from, err.to]).toEqual([20n, 20n])
+    expect(r.asked.filter((b) => b === 20n)).toHaveLength(1)
+  })
+
+  it('reads nothing for no blocks', async () => {
+    const r = blocks()
+    expect(await readBlocks(r.get, [])).toEqual([])
+    expect(r.asked).toEqual([])
   })
 })
