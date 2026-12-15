@@ -11,9 +11,8 @@
 // Runtime: dstack (on Phala Cloud today; on GCP the same code applies, with that
 // image's OS_IMAGE record). Other runtimes (tapp) need their own evidence adapter.
 
-import tls from 'node:tls';
 import { X509Certificate } from 'node:crypto';
-import { Agent, buildConnector, request } from 'undici';
+import { Agent, Client, EnvHttpProxyAgent, Pool, ProxyAgent, buildConnector, request } from 'undici';
 import { verifyRecord } from './record.js';
 import { sha256hex, pemCertificates } from '../attest/x509.js';
 import { fetchCollateral, verifyQuote, CannotVerify, iso } from '../attest/dcap.js';
@@ -36,18 +35,108 @@ export class GatewayNotAttested extends Error {
   }
 }
 
-/** The leaf a TLS handshake presents, after Node's own WebPKI and hostname checks. */
-function handshake(domain, { port = 443, timeoutMs, ca }) {
-  return new Promise((resolve, reject) => {
-    const s = tls.connect({ host: domain, port, servername: domain, ca, rejectUnauthorized: true, ALPNProtocols: ['http/1.1'] });
-    s.setTimeout(timeoutMs, () => s.destroy(new Error(`TLS handshake with ${domain} timed out`)));
-    s.once('secureConnect', () => {
-      const leaf = s.getPeerCertificate(false)?.raw;
-      s.end();
-      leaf ? resolve(Buffer.from(leaf)) : reject(new Error(`${domain} presented no certificate`));
-    });
-    s.once('error', reject);
+// TLS for every connection to a gateway: WebPKI on, and no session resumption, so each
+// connection presents its certificate in a full handshake.
+function gatewayTls(ca) {
+  return { ...(ca ? { ca } : {}), rejectUnauthorized: true, maxCachedSessions: 0 };
+}
+
+// A connect function as given, or one built from connector options the way undici's
+// Pool builds it (its tls, timeout and socket options, then `connect`), with the
+// gateway's TLS policy over them.
+function toConnector(connect, pool = {}) {
+  if (typeof connect === 'function') return connect;
+  const { tls, allowH2, socketPath, connectTimeout, autoSelectFamily, autoSelectFamilyAttemptTimeout } = pool;
+  return buildConnector({
+    ...(tls && typeof tls === 'object' ? tls : {}),
+    allowH2,
+    socketPath,
+    timeout: connectTimeout,
+    ...(typeof autoSelectFamily === 'boolean' ? { autoSelectFamily, autoSelectFamilyAttemptTimeout } : {}),
+    ...connect,
+    ...gatewayTls(),
   });
+}
+
+/** An undici `factory` whose pools connect through wrap(their connect). */
+function factoryWith(wrap) {
+  return (origin, opts = {}) => {
+    const o = { ...opts, connect: wrap(toConnector(opts.connect, opts)) };
+    return o.connections === 1 ? new Client(origin, o) : new Pool(origin, o);
+  };
+}
+
+// ProxyAgent options from a `proxy` option, refusing what would bypass the check:
+// undici sends a SOCKS proxy's connections past `factory`. For 'env', the proxies are
+// resolved as EnvHttpProxyAgent resolves them (its options, then the environment).
+function proxyOptions(proxy, { httpProxy, httpsProxy } = {}) {
+  const p = typeof proxy === 'string' || proxy instanceof URL ? { uri: String(proxy) } : { ...proxy };
+  const env = process.env;
+  const uris = proxy === 'env' ? [httpProxy ?? env.http_proxy ?? env.HTTP_PROXY, httpsProxy ?? env.https_proxy ?? env.HTTPS_PROXY] : [p.uri];
+  for (const uri of uris.filter(Boolean)) {
+    const { protocol } = new URL(String(uri));
+    if (protocol !== 'http:' && protocol !== 'https:') {
+      throw new Error(`proxy ${protocol}// is not supported: only an HTTP CONNECT proxy is (a SOCKS proxy would bypass the check)`);
+    }
+  }
+  return p;
+}
+
+/**
+ * A dispatcher whose connections are all made through wrap(connect): directly, or
+ * through an HTTP CONNECT proxy ('env': HTTPS_PROXY / HTTP_PROXY / NO_PROXY). A tunnel
+ * carries the TLS handshake unopened, so the certificate wrap sees is the gateway's
+ * own; a proxy that opens TLS presents its own certificate instead, and that is what
+ * wrap then sees.
+ */
+function gatewayAgent(wrap, { ca, proxy, ...agentOptions } = {}) {
+  const tlsOpts = gatewayTls(ca);
+  if (!proxy) return new Agent({ ...agentOptions, connect: wrap(buildConnector(tlsOpts)) });
+  const p = proxyOptions(proxy, agentOptions);
+  // The target's TLS options, wherever they were given, under the gateway's policy, so
+  // that nothing given alongside turns session resumption back on.
+  const { connect, tls, requestTls, ...rest } = agentOptions;
+  const targetTls = {
+    ...(tls && typeof tls === 'object' ? tls : {}),
+    ...requestTls,
+    ...(typeof connect === 'function' ? {} : connect),
+    ...p.requestTls,
+    ...tlsOpts,
+  };
+  // proxyTunnel: plain http through the tunnel too, so that it reaches wrap and is
+  // refused there instead of being forwarded by the proxy. Ours last: no option given
+  // alongside replaces the proxy, the tunnel or the factory.
+  const ours = { proxyTunnel: true, factory: factoryWith(wrap), requestTls: targetTls };
+  const direct = typeof connect === 'function' ? { connect } : {};
+  if (proxy === 'env') return new EnvHttpProxyAgent({ ...rest, ...direct, ...ours });
+  return new ProxyAgent({ ...rest, ...p, ...ours });
+}
+
+const peerCertificate = (socket) => (typeof socket?.getPeerCertificate === 'function' ? socket.getPeerCertificate(false)?.raw : undefined);
+
+/** The leaf a TLS handshake with domain presents now. No request is sent. */
+async function handshake(domain, { port = 443, timeoutMs, ca, proxy }) {
+  let leaf;
+  const read = new Error('certificate read');
+  const agent = gatewayAgent(
+    (connect) => (opts, cb) =>
+      connect(opts, (err, socket) => {
+        if (err) return cb(err);
+        leaf = peerCertificate(socket);
+        socket.destroy();
+        cb(read);
+      }),
+    { ca, proxy },
+  );
+  try {
+    await request(`https://${domain}:${port}/`, { dispatcher: agent, signal: AbortSignal.timeout(timeoutMs) }).catch((e) => {
+      if (e !== read) throw e;
+    });
+    if (!leaf) throw new Error(`${domain} presented no certificate`);
+    return Buffer.from(leaf);
+  } finally {
+    agent.close().catch(() => {});
+  }
 }
 
 /**
@@ -55,24 +144,23 @@ function handshake(domain, { port = 443, timeoutMs, ca }) {
  * SHA-256 is certSha256. A deployment can be several CVMs behind one name, each with
  * its own certificate, so a connection that lands on another is closed and retried.
  */
-function pinnedAgent(certSha256, { ca, tries = 6 }) {
-  const base = buildConnector({ ca, rejectUnauthorized: true, maxCachedSessions: 0 });
-  return new Agent({
-    connect(opts, cb) {
-      if (opts.protocol !== 'https:') return cb(new Error('only https'));
-      let left = tries;
-      const attempt = () =>
-        base(opts, (err, socket) => {
-          if (err) return cb(err);
-          const got = sha256hex(socket.getPeerCertificate(false).raw);
-          if (got === certSha256) return cb(null, socket);
-          socket.destroy();
-          if (--left > 0) return attempt();
-          cb(new Error(`could not reach the replica serving certificate ${certSha256} (last: ${got})`));
-        });
-      attempt();
-    },
-  });
+function pinnedAgent(certSha256, { ca, proxy, tries = 6 }) {
+  const pin = (connect) => (opts, cb) => {
+    if (opts.protocol !== 'https:') return cb(new Error('only https'));
+    let left = tries;
+    const attempt = () =>
+      connect(opts, (err, socket) => {
+        if (err) return cb(err);
+        const raw = peerCertificate(socket);
+        const got = raw ? sha256hex(raw) : 'none';
+        if (got === certSha256) return cb(null, socket);
+        socket.destroy();
+        if (--left > 0) return attempt();
+        cb(new Error(`could not reach the replica serving certificate ${certSha256} (last: ${got})`));
+      });
+    attempt();
+  };
+  return gatewayAgent(pin, { ca, proxy });
 }
 
 async function get(dispatcher, url, signal) {
@@ -108,6 +196,13 @@ async function get(dispatcher, url, signal) {
  *   ttlMs        how long an attested verdict is reused (default 10 min; never past
  *                the certificate's notAfter). A failed verdict is not cached.
  *   ca           extra trust roots for the WebPKI check (default: Node's)
+ *   proxy        an HTTP CONNECT proxy for the connections to the gateway itself (its
+ *                certificate and evidence): a URL, 'env' (HTTPS_PROXY, HTTP_PROXY and
+ *                NO_PROXY, as undici's EnvHttpProxyAgent reads them), or undici
+ *                ProxyAgent options. SOCKS proxies are refused. The
+ *                chain, Intel PCS and GitHub are read with the global fetch, which
+ *                follows undici's global dispatcher: in a network that only has a
+ *                proxy, point that at the proxy too (setGlobalDispatcher).
  *
  * An option given as undefined keeps its default.
  */
@@ -115,6 +210,7 @@ export class GatewayVerifier {
   constructor(options = {}) {
     this.o = { ttlMs: 10 * 60_000, timeoutMs: 30_000, releasesRefreshMs: 60_000 };
     for (const [k, v] of Object.entries(options)) if (v !== undefined) this.o[k] = v;
+    if (this.o.proxy) proxyOptions(this.o.proxy);
     this.cache = new Map(); // `${domain} ${certSha256}` -> { result, until }
     this.inflight = new Map();
     this.releaseList = new ReleaseList({ refreshMs: this.o.releasesRefreshMs, timeoutMs: this.o.timeoutMs });
@@ -232,33 +328,89 @@ export class GatewayVerifier {
   }
 }
 
+// The gateway domains a dispatcher accepts. By default every domain the SDK knows a
+// registry environment for, each judged by its own (mainnet by mainnet's).
+function gatewayDomains(domains) {
+  domains ??= Object.keys(DOMAIN_ENVIRONMENTS);
+  // URL hostnames arrive lowercased.
+  const allowed = new Set((typeof domains === 'string' ? [domains] : [...domains]).map((d) => String(d).toLowerCase()));
+  if (allowed.size === 0) throw new Error('no gateway domains: leave `domains` out for the known ones');
+  return allowed;
+}
+
+// connect -> a connect that hands a connection over only once its certificate is attested.
+function verifying(allowed, verifier) {
+  return (connect) => (opts, cb) => {
+    if (opts.protocol !== 'https:') return cb(new Error('gateway connections must be https'));
+    const host = String(opts.hostname).toLowerCase();
+    if (!allowed.has(host)) return cb(new Error(`${opts.hostname} is not a configured gateway`));
+    connect(opts, (err, socket) => {
+      if (err) return cb(err);
+      const raw = peerCertificate(socket);
+      if (!raw) {
+        // Node gives a resumed TLS session no peer certificate, and resuming a session
+        // whose certificate was refused must not pass: so no resumption, ever.
+        const why = socket?.isSessionReused?.() ? 'a resumed TLS session presents none (build the connector with maxCachedSessions: 0)' : 'none was presented';
+        socket?.destroy();
+        return cb(new Error(`${host}: no certificate to check: ${why}`));
+      }
+      verifier.ensure(host, sha256hex(raw)).then(
+        () => cb(null, socket),
+        (e) => {
+          socket.destroy();
+          cb(e);
+        },
+      );
+    });
+  };
+}
+
+/**
+ * Puts the verify-before-send check into a dispatcher of your own. Wraps an undici
+ * connect function (or connector options, or nothing for the defaults) so that a
+ * connection is handed to undici only once the certificate it presents is attested
+ * (GatewayVerifier.ensure); otherwise it is closed and the request fails with
+ * GatewayNotAttested. Plain http and hosts not in `domains` are refused.
+ *
+ *   new Pool(origin, { connect: verifiedConnect() })
+ *
+ * The check is on the certificate the TLS layer of `connect` presents, so it holds for
+ * any connect that does the TLS handshake itself, through a tunnel or not. A connect
+ * function of your own must not resume TLS sessions (maxCachedSessions: 0): a resumed
+ * session presents no certificate, so its connections are refused. Options given as
+ * an object get that by default.
+ *
+ * options: domains (default: every known gateway domain), verifier (default: a new one;
+ * share one across dispatchers so that they share its verdicts).
+ */
+export function verifiedConnect(connect, { domains, verifier = new GatewayVerifier() } = {}) {
+  return verifying(gatewayDomains(domains), verifier)(toConnector(connect));
+}
+
+/**
+ * The same, as an undici `factory`: it reaches every connection an Agent makes, and
+ * every tunnelled connection of a ProxyAgent or EnvHttpProxyAgent. For those two, set
+ * `proxyTunnel: true` (otherwise plain http is forwarded by the proxy without reaching
+ * the check) and `requestTls: { maxCachedSessions: 0 }`, and use an HTTP proxy, not a
+ * SOCKS one (undici does not use `factory` for SOCKS). createGatewayDispatcher({ proxy })
+ * does all of that.
+ *
+ *   new Agent({ factory: verifiedFactory() })
+ */
+export function verifiedFactory({ domains, verifier = new GatewayVerifier() } = {}) {
+  return factoryWith(verifying(gatewayDomains(domains), verifier));
+}
+
 /**
  * An undici dispatcher for talking to gateways: every new connection is held until
  * the certificate it presents is attested (GatewayVerifier.ensure), and closed with a
  * GatewayNotAttested error otherwise. Hosts not in `domains` are refused.
+ *
+ * options: domains (default: every known gateway domain); verifier (default: a new
+ * one, given ca and proxy); ca; proxy (see GatewayVerifier); the rest are Agent (or,
+ * with proxy, ProxyAgent) options.
  */
-export function createGatewayDispatcher({ domains, verifier = new GatewayVerifier(), ca, ...agentOptions } = {}) {
-  // URL hostnames arrive lowercased.
-  const allowed = new Set((domains || []).map((d) => d.toLowerCase()));
-  if (allowed.size === 0) throw new Error('createGatewayDispatcher: name the gateway domains');
-  const base = buildConnector({ ca, rejectUnauthorized: true, maxCachedSessions: 0 });
-  return new Agent({
-    ...agentOptions,
-    connect(opts, cb) {
-      if (opts.protocol !== 'https:') return cb(new Error('gateway connections must be https'));
-      if (!allowed.has(opts.hostname)) return cb(new Error(`${opts.hostname} is not a configured gateway`));
-      base(opts, (err, socket) => {
-        if (err) return cb(err);
-        const certSha256 = sha256hex(socket.getPeerCertificate(false).raw);
-        verifier.ensure(opts.hostname, certSha256).then(
-          () => cb(null, socket),
-          (e) => {
-            socket.destroy();
-            cb(e);
-          },
-        );
-      });
-    },
-  });
+export function createGatewayDispatcher({ domains, verifier, ca, proxy, ...agentOptions } = {}) {
+  const wrap = verifying(gatewayDomains(domains), verifier ?? new GatewayVerifier({ ca, proxy }));
+  return gatewayAgent(wrap, { ...agentOptions, ca, proxy });
 }
-
