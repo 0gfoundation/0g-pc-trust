@@ -1,5 +1,5 @@
 // node examples/proxy.mjs  (ZG_API_KEY; HTTPS_PROXY and NO_PROXY, or PROXY=http://host:port;
-// optionally GATEWAY=router-api-staging.0g.ai, MODEL)
+// optionally MODEL)
 //
 // The same call as openai.mjs, from a network that reaches the internet only through
 // an HTTP CONNECT proxy. Two kinds of traffic have to go through it:
@@ -23,7 +23,7 @@ import { createGatewayDispatcher } from '../src/index.js';
 
 // 'env': HTTPS_PROXY / HTTP_PROXY / NO_PROXY, read as undici reads them.
 const proxy = process.env.PROXY || 'env';
-const gateway = process.env.GATEWAY ?? 'router-api.0g.ai';
+const gateway = 'router-api.0g.ai';
 let dispatcher;
 try {
   // 1. The gateway: the request, and the verifier's reads of it. Made first: it
