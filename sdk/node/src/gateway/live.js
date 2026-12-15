@@ -12,7 +12,7 @@
 // image's OS_IMAGE record). Other runtimes (tapp) need their own evidence adapter.
 
 import { X509Certificate } from 'node:crypto';
-import { Agent, Client, EnvHttpProxyAgent, Pool, ProxyAgent, buildConnector, request } from 'undici';
+import { Agent, Client, Dispatcher1Wrapper, EnvHttpProxyAgent, Pool, ProxyAgent, Request, buildConnector, fetch as undiciFetch, request } from 'undici';
 import { verifyRecord } from './record.js';
 import { sha256hex, pemCertificates } from '../attest/x509.js';
 import { fetchCollateral, verifyQuote, CannotVerify, iso } from '../attest/dcap.js';
@@ -429,8 +429,57 @@ export function verifiedFactory({ domains, verifier = new GatewayVerifier() } = 
  * dispatcher's own is what runs the check (verifiedFactory() is for an Agent of your
  * own). connect and tls options are kept, under the gateway's TLS policy; a connect
  * function is wrapped and used as it is (its own TLS settings; ca is not added to it).
+ *
+ * It works with undici's fetch and request, and with Node's own fetch. Only a client
+ * that uses one of them is checked: one whose fetch ignores the dispatcher (node-fetch,
+ * which the OpenAI client v4 defaults to) sends unchecked. A dispatcher you build with
+ * verifiedFactory or verifiedConnect, or compose from this one, is plain undici 8: for
+ * Node's own fetch, wrap it in undici's Dispatcher1Wrapper.
  */
 export function createGatewayDispatcher({ domains, verifier, ca, proxy, ...agentOptions } = {}) {
   const wrap = verifying(gatewayDomains(domains), verifier ?? new GatewayVerifier({ ca, proxy }));
-  return gatewayAgent(wrap, { ...agentOptions, ca, proxy });
+  return eitherHandlers(gatewayAgent(wrap, { ...agentOptions, ca, proxy }));
+}
+
+/**
+ * A fetch whose every request goes through a gateway dispatcher
+ * (createGatewayDispatcher with these options). Give it to any client that takes a
+ * `fetch` (the OpenAI client of any version, Anthropic's, the AI SDK's providers), or
+ * call it as fetch. This is the form to use with a client: one given only a
+ * dispatcher may not pass it on (the OpenAI client v4 has no fetchOptions, and its
+ * default fetch, node-fetch, ignores a dispatcher), and then nothing is checked.
+ *
+ * It is undici's fetch, not the global one, which other code can replace. A
+ * `dispatcher` in a call's options is overridden: a request cannot step around the
+ * check. gatewayFetch.dispatcher is the dispatcher; gatewayFetch.close() closes it.
+ */
+export function createGatewayFetch(options = {}) {
+  const dispatcher = createGatewayDispatcher(options);
+  const gatewayFetch = (input, init) => {
+    const [url, opts] = asUndiciInput(input, init);
+    return undiciFetch(url, { ...opts, dispatcher });
+  };
+  return Object.assign(gatewayFetch, { dispatcher, close: () => dispatcher.close() });
+}
+
+// undici's fetch takes its own Request, not one made by Node's own fetch (another
+// undici), so such a Request is passed on as its parts.
+function asUndiciInput(input, init) {
+  if (typeof input === 'string' || input instanceof URL || input instanceof Request || typeof input?.url !== 'string') return [input, init];
+  const { url, method, headers, body, signal, redirect, keepalive, integrity } = input;
+  return [url, { method, headers, body, signal, redirect, keepalive, integrity, ...(body ? { duplex: 'half' } : {}), ...init }];
+}
+
+// Node's own fetch runs on the undici Node bundles (6 in Node 22), which hands a
+// dispatcher handlers of the older interface; an undici 8 dispatcher refuses them
+// ("invalid onRequestStart method"). This one takes both: older ones go through
+// undici's Dispatcher1Wrapper (which also keeps them on HTTP/1.1, as it does for the
+// global dispatcher), so globalThis.fetch, and clients whose default fetch it is, can
+// be given it as it is. Either way a request reaches the same agent, and its
+// connections the same check.
+function eitherHandlers(agent) {
+  const dispatch = agent.dispatch.bind(agent);
+  const older = new Dispatcher1Wrapper({ dispatch });
+  agent.dispatch = (opts, handler) => (typeof handler?.onRequestStart === 'function' ? dispatch(opts, handler) : older.dispatch(opts, handler));
+  return agent;
 }

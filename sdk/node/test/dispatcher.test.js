@@ -7,15 +7,16 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import tls from 'node:tls';
 import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, X509Certificate } from 'node:crypto';
-import { fetch, Agent, Pool, EnvHttpProxyAgent, buildConnector } from 'undici';
+import { fetch, Agent, Pool, EnvHttpProxyAgent, Request, buildConnector } from 'undici';
 import OpenAI from 'openai';
-import { createGatewayDispatcher, verifiedConnect, verifiedFactory, GatewayVerifier, GatewayNotAttested } from '../src/gateway/live.js';
+import { createGatewayDispatcher, createGatewayFetch, verifiedConnect, verifiedFactory, GatewayVerifier, GatewayNotAttested } from '../src/gateway/live.js';
 import { DOMAIN_ENVIRONMENTS } from '../src/gateway/domains.js';
 
 // Two self-signed certificates for localhost, made per run (no key is checked in).
@@ -510,4 +511,129 @@ test('without a proxy, connect and tls given alongside are kept, under the gatew
   await twice(good.url, d);
   assert.equal(used, 2);
   await d.close();
+});
+
+// Node's own fetch runs on the undici Node bundles, which hands a dispatcher handlers of
+// the older interface; an undici 8 dispatcher refuses those outright.
+test("Node's own fetch: the check applies, directly and through a proxy", async () => {
+  assert.notEqual(globalThis.fetch, fetch, "globalThis.fetch is Node's, not undici 8's");
+  const good = await server(GOOD);
+  const bad = await server(BAD);
+  const { p, url: proxy } = await tunnelProxy();
+  const verifier = stubVerifier(certSha(GOOD.cert));
+  for (const opts of [{}, { proxy }]) {
+    const d = createGatewayDispatcher({ domains: ['localhost'], verifier, ca, ...opts });
+    const res = await globalThis.fetch(`${good.url}/v1/models`, { dispatcher: d });
+    assert.equal(res.status, 200, JSON.stringify(opts));
+    await res.text();
+    await assert.rejects(globalThis.fetch(`${bad.url}/v1/chat/completions`, { dispatcher: d, method: 'POST', body: 'secret prompt' }), (e) => {
+      assert.ok(e.cause instanceof GatewayNotAttested, String(e.cause));
+      return true;
+    });
+    await d.close();
+  }
+  assert.equal(Buffer.concat(bad.s.received).length, 0);
+  assert.equal(p.connects.length, 2);
+});
+
+test("the OpenAI client (v5 on) with its default fetch, which is Node's own", async () => {
+  const good = await server(GOOD);
+  const bad = await server(BAD);
+  const verifier = stubVerifier(certSha(GOOD.cert));
+  const dispatcher = createGatewayDispatcher({ domains: ['localhost'], verifier, ca });
+  const client = (url) => new OpenAI({ baseURL: `${url}/v1`, apiKey: 'sk-test', fetchOptions: { dispatcher }, maxRetries: 0 });
+  const ok = await client(good.url).chat.completions.create({ model: 'm', messages: [{ role: 'user', content: 'hello' }] });
+  assert.equal(ok.choices[0].message.content, 'hi');
+  await assert.rejects(client(bad.url).chat.completions.create({ model: 'm', messages: [{ role: 'user', content: 'secret' }] }), (e) => {
+    assert.equal(e.constructor.name, 'APIConnectionError');
+    assert.ok(e.cause?.cause instanceof GatewayNotAttested || e.cause instanceof GatewayNotAttested, String(e.cause));
+    return true;
+  });
+  assert.equal(Buffer.concat(bad.s.received).length, 0);
+  await dispatcher.close();
+});
+
+// ---- createGatewayFetch ----
+
+// An HTTPS server that reads the whole request and answers with what it got.
+async function echoServer(creds) {
+  const srv = https.createServer(creds, async (req, res) => {
+    let body = '';
+    for await (const c of req) body += c;
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ method: req.method, url: req.url, header: req.headers['x-test'] ?? null, body }));
+  });
+  srv.received = 0;
+  srv.on('secureConnection', (sock) => sock.on('data', (d) => (srv.received += d.length)));
+  await new Promise((r) => srv.listen(0, 'localhost', r));
+  after(() => srv.close());
+  return { s: srv, url: `https://localhost:${srv.address().port}` };
+}
+
+// The OpenAI client v4 has no fetchOptions: it calls its fetch with (url, { method,
+// headers, body, signal }) and nothing else, so a dispatcher never reaches it.
+const v4Call = (f, url) => f(url, { method: 'POST', headers: { 'content-type': 'application/json', 'x-test': 'v4' }, body: '{"secret":1}', signal: new AbortController().signal });
+
+test('createGatewayFetch: checked for a client that only calls fetch(url, init), as the OpenAI client v4 does', async () => {
+  const good = await echoServer(GOOD);
+  const bad = await echoServer(BAD);
+  const verifier = stubVerifier(certSha(GOOD.cert));
+  const gf = createGatewayFetch({ domains: ['localhost'], verifier, ca });
+  const res = await v4Call(gf, `${good.url}/v1/chat/completions`);
+  assert.deepEqual(await res.json(), { method: 'POST', url: '/v1/chat/completions', header: 'v4', body: '{"secret":1}' });
+  assert.ok(good.s.received > 0, 'the byte count counts'); // so that 0 below means something
+  await assert.rejects(v4Call(gf, `${bad.url}/v1/chat/completions`), (e) => (assert.ok(e.cause instanceof GatewayNotAttested, String(e.cause)), true));
+  assert.equal(bad.s.received, 0);
+  assert.equal(typeof gf.dispatcher.dispatch, 'function');
+  await gf.close();
+});
+
+test('createGatewayFetch: a dispatcher given with a request cannot route around the check', async () => {
+  const bad = await echoServer(BAD);
+  const verifier = stubVerifier(certSha(GOOD.cert));
+  const gf = createGatewayFetch({ domains: ['localhost'], verifier, ca });
+  const other = new Agent({ connect: { ca } });
+  const direct = await fetch(`${bad.url}/`, { dispatcher: other }); // that dispatcher alone reaches it
+  await direct.text();
+  assert.ok(bad.s.received > 0);
+  bad.s.received = 0;
+  await assert.rejects(gf(`${bad.url}/v1/chat/completions`, { dispatcher: other, method: 'POST', body: 'secret prompt' }), (e) => (assert.ok(e.cause instanceof GatewayNotAttested, String(e.cause)), true));
+  assert.equal(bad.s.received, 0);
+  await Promise.all([gf.close(), other.close()]);
+});
+
+test("createGatewayFetch: a Request, undici's or Node's own, is sent whole and checked", async () => {
+  const good = await echoServer(GOOD);
+  const bad = await echoServer(BAD);
+  const verifier = stubVerifier(certSha(GOOD.cert));
+  const gf = createGatewayFetch({ domains: ['localhost'], verifier, ca });
+  for (const R of [globalThis.Request, Request]) {
+    const req = new R(`${good.url}/v1/chat/completions`, { method: 'POST', headers: { 'x-test': R.name }, body: 'prompt' });
+    const res = await gf(req);
+    assert.deepEqual(await res.json(), { method: 'POST', url: '/v1/chat/completions', header: R.name, body: 'prompt' });
+    // init still overrides what the Request says, as in fetch
+    const res2 = await gf(new R(`${good.url}/a`, { headers: { 'x-test': 'from request' } }), { headers: { 'x-test': 'from init' } });
+    assert.equal((await res2.json()).header, 'from init');
+    await assert.rejects(gf(new R(`${bad.url}/v1/chat/completions`, { method: 'POST', body: 'secret prompt' })), (e) => (assert.ok(e.cause instanceof GatewayNotAttested, String(e.cause)), true));
+  }
+  assert.ok(good.s.received > 0);
+  assert.equal(bad.s.received, 0);
+  await gf.close();
+});
+
+test('the OpenAI client given createGatewayFetch: works, and reports a refusal as a connection error', async () => {
+  const good = await server(GOOD);
+  const bad = await server(BAD);
+  const verifier = stubVerifier(certSha(GOOD.cert));
+  const gf = createGatewayFetch({ domains: ['localhost'], verifier, ca });
+  const client = (url) => new OpenAI({ baseURL: `${url}/v1`, apiKey: 'sk-test', fetch: gf, maxRetries: 0 });
+  const ok = await client(good.url).chat.completions.create({ model: 'm', messages: [{ role: 'user', content: 'hello' }] });
+  assert.equal(ok.choices[0].message.content, 'hi');
+  await assert.rejects(client(bad.url).chat.completions.create({ model: 'm', messages: [{ role: 'user', content: 'secret' }] }), (e) => {
+    assert.equal(e.constructor.name, 'APIConnectionError');
+    assert.ok(e.cause?.cause instanceof GatewayNotAttested || e.cause instanceof GatewayNotAttested, String(e.cause));
+    return true;
+  });
+  assert.equal(Buffer.concat(bad.s.received).length, 0);
+  await gf.close();
 });
