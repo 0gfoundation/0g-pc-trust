@@ -146,9 +146,10 @@ evidence format and needs its own adapter.
   gateways fail V2 until their hosts are updated — clients then refuse them.
 - **First connection per certificate** waits for evidence, Intel PCS and the chain:
   about 1–3 s.
-- **Mainnet stand-in** reads GitHub releases when first needed, and again (at most
-  once a minute, `releasesRefreshMs`) when a compose matches none of them, so a
-  release published after the client started is found. GitHub allows 60 anonymous
+- **Mainnet stand-in** reads GitHub releases when first needed (every release's
+  compose file, 8 at a time: a few seconds more on the first connection), and again
+  (at most once a minute, `releasesRefreshMs`) when a compose matches none of them,
+  so a release published after the client started is found. GitHub allows 60 anonymous
   API calls an hour per IP; set `GITHUB_TOKEN`. Goes away once mainnet has a registry.
 - **Not a global dispatcher**: `setGlobalDispatcher` with it would refuse every
   other host the process talks to (the verifier's own Intel PCS reads among them).

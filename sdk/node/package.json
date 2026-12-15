@@ -9,7 +9,7 @@
     "pc-gateway-verify": "bin/pc-gateway-verify.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.19.0"
   },
   "scripts": {
     "test": "node --test test/*.test.js",
