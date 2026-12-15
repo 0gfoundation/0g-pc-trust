@@ -142,3 +142,33 @@ test('GatewayVerifier: one check per certificate, shared by concurrent callers, 
   await v.ensure('d', 'bb').catch(() => {});
   assert.equal(runs, 4, 'another certificate is checked on its own');
 });
+
+test('GatewayVerifier: an option given as undefined keeps its default', () => {
+  const v = new GatewayVerifier({ ttlMs: undefined, timeoutMs: undefined, releasesRefreshMs: undefined, env: undefined });
+  assert.equal(v.o.ttlMs, 10 * 60_000);
+  assert.equal(v.o.timeoutMs, 30_000);
+  assert.equal(v.o.releasesRefreshMs, 60_000);
+});
+
+test('GatewayVerifier: an expired verdict is dropped, not kept', () => {
+  const v = new GatewayVerifier({ env: 'staging' });
+  v.cache.set('d aa', { result: { status: 'attested' }, until: Date.now() - 1 });
+  assert.equal(v.cached('d', 'aa'), null);
+  assert.equal(v.cache.has('d aa'), false);
+});
+
+test('domains are compared case-insensitively', async () => {
+  const { url } = await server(GOOD);
+  const verifier = stubVerifier(certSha(GOOD.cert));
+  const dispatcher = createGatewayDispatcher({ domains: ['LocalHost'], verifier, ca });
+  const res = await fetch(`${url}/v1/models`, { dispatcher });
+  assert.equal(res.status, 200);
+  await res.text();
+  await dispatcher.close();
+
+  const v = new GatewayVerifier({ env: 'staging' });
+  const seen = [];
+  v.verify = async (domain, sha) => (seen.push(domain), { domain, certSha256: sha, status: 'attested', steps: [] });
+  await v.ensure('Router-API-Staging.0g.ai', 'aa');
+  assert.deepEqual(seen, ['router-api-staging.0g.ai']);
+});
