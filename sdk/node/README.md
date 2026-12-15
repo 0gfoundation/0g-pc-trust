@@ -8,17 +8,30 @@ otherwise.
 
 ```js
 import OpenAI from 'openai';
-import { fetch } from 'undici';
-import { createGatewayDispatcher } from '@0gfoundation/pc-gateway-verify';
+import { createGatewayFetch } from '@0gfoundation/pc-gateway-verify';
 
-const dispatcher = createGatewayDispatcher();   // accepts the known gateway domains
+const fetch = createGatewayFetch();   // accepts the known gateway domains
 const client = new OpenAI({
   baseURL: 'https://router-api.0g.ai/v1',
   apiKey: process.env.ZG_API_KEY,
-  fetch,                       // undici's fetch, so the dispatcher applies
-  fetchOptions: { dispatcher },
+  fetch,
 });
+
+// Or call it yourself:
+await fetch('https://router-api.0g.ai/v1/models', { headers: { authorization: `Bearer ${process.env.ZG_API_KEY}` } });
 ```
+
+`createGatewayFetch` is undici's `fetch` bound to a gateway dispatcher
+(`createGatewayDispatcher`, the same options; `fetch.dispatcher` is it, and
+`fetch.close()` closes it). Any client that takes a `fetch` takes it: the OpenAI
+client of any version, Anthropic's, the AI SDK's providers.
+
+**Give a client the fetch, not the dispatcher.** The check runs only where the
+dispatcher is used, and a client that does not pass it on sends its requests
+unchecked, without an error. The OpenAI client v4 is one: it has no `fetchOptions`,
+and its default fetch on Node is node-fetch, which ignores a dispatcher. So are
+axios, got and `https.request`. The dispatcher itself works with undici's `fetch`
+and `request` and with Node's own `fetch` (`fetch(url, { dispatcher })`).
 
 Each new connection is held after the TLS handshake until the certificate it
 presents is attested. If it is not, the connection is closed before any byte of the
@@ -41,7 +54,7 @@ connecting.
 ### Proxies, and your own dispatcher
 
 ```js
-createGatewayDispatcher({ proxy: 'http://proxy.corp:3128' });  // or 'env': HTTPS_PROXY / NO_PROXY
+createGatewayFetch({ proxy: 'http://proxy.corp:3128' });  // or 'env': HTTPS_PROXY / NO_PROXY; createGatewayDispatcher takes it too
 ```
 
 Through an HTTP CONNECT proxy the TLS handshake still runs between this client and
@@ -75,12 +88,18 @@ A connect function of your own must not resume TLS sessions (`maxCachedSessions:
 Node gives a resumed session no certificate, so such connections are refused. With
 undici's `ProxyAgent` / `EnvHttpProxyAgent` and `verifiedFactory`, also set
 `proxyTunnel: true` (else plain `http` is forwarded by the proxy without reaching the
-check); `createGatewayDispatcher({ proxy })` does all of this. A verifier you pass
-to it fetches evidence its own way: give it the same `proxy` (and `ca`). It refuses a
-`factory` (its own is the one that runs the check: use `verifiedFactory` in an Agent
-of yours instead) and keeps `connect` and `tls` options under the gateway's TLS
-policy. A `connect` function is wrapped and used as it is, with its own TLS settings.
-Interceptors compose on top as usual (`dispatcher.compose(…)`).
+check); `createGatewayFetch({ proxy })` and `createGatewayDispatcher({ proxy })` do
+all of this. A verifier you pass to them fetches evidence its own way: give it the
+same `proxy` (and `ca`). They refuse a `factory` (their own is the one that runs the
+check: use `verifiedFactory` in an Agent of yours instead) and keep `connect` and
+`tls` options under the gateway's TLS policy. A `connect` function is wrapped and
+used as it is, with its own TLS settings. Interceptors compose on top as usual
+(`dispatcher.compose(…)`).
+
+`createGatewayDispatcher` takes requests from Node's own `fetch` too, which runs on
+the older undici Node bundles. A dispatcher you build yourself, or compose from it,
+is plain undici 8: use it with undici's `fetch`, or for Node's own wrap it in
+undici's `Dispatcher1Wrapper`.
 
 ## What it checks
 
@@ -163,7 +182,7 @@ evidence format and needs its own adapter.
   API calls an hour per IP; set `GITHUB_TOKEN`. Goes away once mainnet has a registry.
 - **Not a global dispatcher**: `setGlobalDispatcher` with it would refuse every
   other host the process talks to (the verifier's own Intel PCS reads among them).
-  Pass it to the client that talks to the gateway.
+  Give `createGatewayFetch` to the client that talks to the gateway.
 - **Evidence is fetched over separate connections** pinned to the same certificate,
   not over the connection being verified; with several replicas behind one name it
   retries until one presents that certificate.
