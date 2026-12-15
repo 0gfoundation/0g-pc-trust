@@ -382,6 +382,51 @@ call_json() { cast call --json --rpc-url "$RPC" "$@" | jq -er '.[0]'; }
 
 summary "registry records for **$ENV** ($MODE${REG:+, contract \`$REG\` on chain $CHAIN})"
 summary ""
+
+# apply: before the first transaction, the publisher must hold enough for every one this
+# run could send. Each record is a transaction of its own, so a publisher that runs dry
+# part-way leaves the registry holding some of the manifest's records and not the
+# rest, and whatever depends on the missing ones fails until a rerun.
+#
+# Counted generously: every listed record the registry does not have yet (some may then
+# be refused) and every record in force that is not listed (some may then be held), at
+# PUBLISH_GAS and RETIRE_GAS each, at the gas price now. Measured on Galileo
+# (2026-12): publish 196k-235k gas, retire about 65k. A price that rises during the run
+# can still leave it short: this catches running short, it does not rule it out.
+PUBLISH_GAS=300000 RETIRE_GAS=100000
+# gwei WEI: the whole gwei in a wei amount, rounded down (bash arithmetic stops at 2^63
+# wei, about 9.2 0G; balances and costs pass that).
+gwei() { local w=${1##*[!0-9]*}; [ ${#w} -gt 9 ] && echo "${w:0:${#w}-9}" || echo 0; }
+og() { cast from-wei "${1}000000000" | sed -E 's/\.?0+$//'; }
+if [ "$MODE" = apply ] && [ -n "$REG" ]; then
+	publishes=0 retires=0
+	for row in "${ROWS[@]}"; do
+		IFS=$'\t' read -r _ _ _ _ id _ _ <<<"$row"
+		lookup "$REG" "$id" || publishes=$((publishes + 1))
+	done
+	n=$(call_json "$REG" 'recordCount()(uint256)') || die "cannot read recordCount() of $REG"
+	for ((k = 0; k < n; k++)); do
+		id=$(call_json "$REG" 'recordIdAt(uint256)(bytes32)' "$k") || die "cannot read recordIdAt($k) of $REG"
+		[ -z "${SEEN[$id]:-}" ] || continue
+		lookup "$REG" "$id" || die "$REG lists $id, but has no such record"
+		[ "$(jq -r '.[5]' <<<"$R")" != 0 ] || [ "$(jq -r '.[6]' <<<"$R")" != 0 ] || retires=$((retires + 1))
+	done
+	gas=$((publishes * PUBLISH_GAS + retires * RETIRE_GAS))
+	if [ "$gas" -gt 0 ]; then
+		price=$(cast gas-price --rpc-url "$RPC") || die "cannot read the gas price"
+		balance=$(cast balance --rpc-url "$RPC" "$SIGNER") || die "cannot read the balance of $SIGNER"
+		price=$(($(gwei "$price") + 1)) # rounded up
+		need=$((gas * price)) have=$(gwei "$balance")
+		plan="publishing $publishes and retiring $retires record(s) at most, about $gas gas at $price gwei: $(og "$need") 0G"
+		if [ "$have" -lt "$need" ]; then
+			summary "**Nothing sent: the publisher \`$SIGNER\` holds $(og "$have") 0G, and this run may need $(og "$need") 0G ($plan).** Top it up and rerun: running dry part-way would leave the registry with only some of the records."
+			die "the publisher $SIGNER holds $(og "$have") 0G; $plan"
+		fi
+		summary "Publisher \`$SIGNER\`: $(og "$have") 0G; this run needs at most about $(og "$need") 0G ($plan)."
+		summary ""
+	fi
+fi
+
 summary "| record | kind | version | digest | state |"
 summary "| --- | --- | --- | --- | --- |"
 fail=0
