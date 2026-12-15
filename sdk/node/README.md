@@ -26,6 +26,8 @@ request is written, and the call fails with an `APIConnectionError` whose cause 
 `GatewayNotAttested` naming the step that did not pass. The verdict is kept per
 certificate (10 minutes by default, never past `notAfter`), so the check costs one
 round of fetches per certificate, not per request. A failed verdict is not kept.
+Runnable: [`examples/openai.mjs`](examples/openai.mjs), and behind a proxy
+[`examples/proxy.mjs`](examples/proxy.mjs).
 
 ```sh
 npx pc-gateway-verify router-api-staging.0g.ai     # the same check, from a shell
@@ -53,7 +55,9 @@ undici routes them past the hook the check sits in.
 The verifier's own reads of the gateway (its certificate, `/evidences/`) follow
 `proxy`. The chain, Intel PCS and GitHub are read with the global `fetch`, which
 follows undici's global dispatcher: where only a proxy reaches the internet, set that
-too (`setGlobalDispatcher(new EnvHttpProxyAgent())`). The CLI's `--proxy` does both.
+too (`setGlobalDispatcher(new EnvHttpProxyAgent())`), or every check comes out
+incomplete. The CLI's `--proxy` does both, and so does
+[`examples/proxy.mjs`](examples/proxy.mjs).
 
 The check itself is a wrapper around undici's `connect`, for a dispatcher of your own:
 
