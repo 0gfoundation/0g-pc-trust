@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import { verifyArchivedCert } from '../src/gateway/archive.js';
 import { STEPS } from '../src/gateway/record.js';
 import { MapStore } from '../src/gateway/store.js';
+import { ReleaseList } from '../src/gateway/releases.js';
 import { iso } from '../src/attest/dcap.js';
 import { VECTORS, skipWithoutE2ee } from './e2ee.js';
 
@@ -124,9 +125,62 @@ test('stand-in V6: a release newer than the kept list is found by reading the li
   assert.equal(unreadable.steps[5].outcome, 'incomplete', unreadable.steps[5].detail);
   assert.match(unreadable.steps[5].detail, /GitHub is down/);
 
+  // reloadReleases gives a list read since the check began: one without it is final.
   const sameList = await run(async (full, stale) => stale);
   assert.equal(sameList.steps[5].outcome, 'fail', sameList.steps[5].detail);
 
   const noReload = await run(undefined);
   assert.equal(noReload.steps[5].outcome, 'fail', 'without reloadReleases (archive mode) the list read is final');
+});
+
+// The same with the verifier's own ReleaseList: a list read before a check began is not
+// grounds to call its compose unreleased, however the re-read went.
+test('stand-in V6: a list read before the check, with no newer one to be had, gives incomplete, not fail', { skip: skipWithoutE2ee }, async () => {
+  const v = JSON.parse(readFileSync(join(VECTORS, 'positive-mainnet-side-b.json'), 'utf8'));
+  const want = v.expect.records[0].release;
+  const full = vectorInput(v).cfg.releases;
+  const stale = [...full.filter((r) => r.label !== want), { label: 'release-older', content: 'services: {}\n' }];
+  const gh = { t: 0, list: stale, down: false, reads: 0 };
+  const list = new ReleaseList({
+    refreshMs: 60_000,
+    now: () => gh.t,
+    fetch: async () => {
+      gh.reads++;
+      if (gh.down) throw new Error('GitHub is down');
+      return gh.list;
+    },
+  });
+  const check = async () => {
+    const began = gh.t;
+    const { store, cfg } = vectorInput(v);
+    Object.assign(cfg, { releases: undefined, loadReleases: () => list.get(), reloadReleases: () => list.refresh(began) });
+    return (await verifyArchivedCert(store, v.domain, v.cert_sha256, cfg)).records[0].steps[5];
+  };
+
+  await list.get(); // read at 0, for another gateway; the release comes out after
+  gh.list = full;
+  gh.down = true;
+  gh.t = 70_000; // A: reads again, and GitHub fails
+  const a = await check();
+  assert.equal(a.outcome, 'incomplete', a.detail);
+  gh.t = 72_000; // B, 2 s later: no read allowed yet
+  const b = await check();
+  assert.equal(b.outcome, 'incomplete', b.detail);
+  assert.match(b.detail, /may be older than its release, and no newer list is available: reading the list failed 2 s ago \(GitHub is down\); it is read again in 3 s/);
+
+  gh.down = false;
+  gh.t = 74_000; // C: GitHub is back, but a read is still not allowed
+  assert.equal((await check()).outcome, 'incomplete');
+  gh.t = 75_000; // D: read again, 5 s after the failure, and found
+  const d = await check();
+  assert.equal(d.outcome, 'pass', d.detail);
+  assert.equal(gh.reads, 3);
+
+  // A compose in no release of a list read since the check began: fail.
+  const fresh = new ReleaseList({ refreshMs: 60_000, now: () => gh.t, fetch: async () => stale });
+  const { store, cfg } = vectorInput(v);
+  const began = (gh.t = 200_000);
+  Object.assign(cfg, { releases: undefined, loadReleases: () => fresh.get(), reloadReleases: () => fresh.refresh(began) });
+  const e = (await verifyArchivedCert(store, v.domain, v.cert_sha256, cfg)).records[0].steps[5];
+  assert.equal(e.outcome, 'fail', e.detail);
 });

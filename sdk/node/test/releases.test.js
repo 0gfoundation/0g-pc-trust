@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { ReleaseList, fetchReleases } from '../src/gateway/releases.js';
 
 function source() {
-  const s = { reads: 0, fail: false };
+  const s = { reads: 0, fail: false, t: 0 };
+  s.now = () => s.t;
   s.fetch = async () => {
     s.reads++;
     if (s.fail) throw new Error('GitHub is down');
@@ -13,52 +14,108 @@ function source() {
   };
   return s;
 }
+const MIN = 60_000;
 
 test('read once, then kept', async () => {
   const s = source();
-  const l = new ReleaseList({ fetch: s.fetch, refreshMs: 60_000 });
+  const l = new ReleaseList({ fetch: s.fetch, refreshMs: MIN, now: s.now });
   assert.equal((await l.get())[0].label, 'list 1');
+  s.t = 10 * MIN;
   assert.equal((await l.get())[0].label, 'list 1');
   assert.equal(s.reads, 1);
 });
 
-test('refresh reads again, at most once per refreshMs', async () => {
+test('refresh(since): the kept list if it was read since then, else a new read, at most once per refreshMs', async () => {
   const s = source();
-  const l = new ReleaseList({ fetch: s.fetch, refreshMs: 60_000 });
-  await l.get();
-  assert.equal((await l.refresh())[0].label, 'list 1', 'the list is less than refreshMs old: kept');
+  const l = new ReleaseList({ fetch: s.fetch, refreshMs: MIN, now: s.now });
+  s.t = 1000;
+  await l.get(); // read at 1000
+  assert.equal((await l.refresh(1000))[0].label, 'list 1', 'read since 1000: kept, no read');
   assert.equal(s.reads, 1);
 
-  const old = new ReleaseList({ fetch: s.fetch, refreshMs: 0 });
-  await old.get();
-  assert.equal((await old.refresh())[0].label, 'list 3');
-  assert.equal((await old.get())[0].label, 'list 3', 'the newer list is the one kept');
+  // A check that began after that read, within refreshMs of it: no list read since,
+  // and none may be read yet. It says so instead of handing back the older list.
+  s.t = 11_000;
+  await assert.rejects(l.refresh(11_000), /the list was read 10 s ago, and may not have it yet; it is read again in 50 s/);
+  assert.equal(s.reads, 1);
+
+  s.t = 1000 + MIN;
+  assert.equal((await l.refresh(s.t))[0].label, 'list 2');
+  assert.equal((await l.get())[0].label, 'list 2', 'the newer list is the one kept');
 });
 
-test('a failed refresh keeps the list there was, and is not retried at once', async () => {
+test('a failed refresh keeps the list there was, and is retried after 5 s, doubling up to refreshMs', async () => {
   const s = source();
-  const l = new ReleaseList({ fetch: s.fetch, refreshMs: 0 });
+  const l = new ReleaseList({ fetch: s.fetch, refreshMs: MIN, now: s.now });
   await l.get();
   s.fail = true;
-  await assert.rejects(l.refresh(), /GitHub is down/);
+  s.t = MIN;
+  await assert.rejects(l.refresh(s.t), /GitHub is down/);
   assert.equal((await l.get())[0].label, 'list 1');
 
-  const slow = new ReleaseList({ fetch: s.fetch, refreshMs: 60_000 });
+  // The next check, 2 s later: not told the older list is all there is.
+  s.t = MIN + 2000;
+  await assert.rejects(l.refresh(s.t), /reading the list failed 2 s ago \(GitHub is down\); it is read again in 3 s/);
+  assert.equal(s.reads, 2);
+
+  // Failing on: 5, 10, 20, 40 s, then a minute at most between reads.
+  const gaps = [];
+  for (let last = s.t - 2000; gaps.length < 6; ) {
+    s.t += 1000;
+    try {
+      await l.refresh(s.t);
+    } catch (e) {
+      if (/GitHub is down/.test(e.message) && !/failed/.test(e.message)) gaps.push(Math.round((s.t - last) / 1000)), (last = s.t);
+    }
+  }
+  assert.deepEqual(gaps, [5, 10, 20, 40, 60, 60]);
+
   s.fail = false;
-  await slow.get();
-  s.fail = true;
-  const reads = s.reads;
-  await slow.refresh(); // within refreshMs: the kept list, no read
-  assert.equal(s.reads, reads);
+  s.t += MIN;
+  assert.equal((await l.refresh(s.t))[0].label, `list ${s.reads}`);
+  // A read that worked resets the backoff: the next is a minute away again.
+  await assert.rejects(l.refresh(s.t + 1), /may not have it yet; it is read again in 60 s/);
 });
 
-test('a failed first read is retried by the next get', async () => {
+test('a failed first read is not retried by every get, and one failure does not lock out for refreshMs', async () => {
   const s = source();
   s.fail = true;
-  const l = new ReleaseList({ fetch: s.fetch, refreshMs: 60_000 });
+  const l = new ReleaseList({ fetch: s.fetch, refreshMs: MIN, now: s.now });
   await assert.rejects(l.get(), /GitHub is down/);
   s.fail = false;
+  for (let i = 0; i < 5; i++) await assert.rejects(l.get(), /reading the list failed 0 s ago \(GitHub is down\); it is read again in 5 s/);
+  assert.equal(s.reads, 1);
+  s.t = 5000;
   assert.equal((await l.get())[0].label, 'list 2');
+});
+
+test('one read at a time: a check that began after a read started is not handed that read', async () => {
+  let release;
+  const l = new ReleaseList({ fetch: () => new Promise((r) => (release = r)), refreshMs: 0, now: () => t });
+  let t = 0;
+  const first = l.get();
+  t = 1000;
+  await assert.rejects(l.refresh(t), /a read of the list began 1 s ago, before this check, and has not finished/);
+  const joined = l.refresh(0); // began before that read: it qualifies
+  release([{ label: 'r', content: '' }]);
+  assert.equal(await first, await joined);
+});
+
+test('a failure that is not an Error is still named', async () => {
+  const l = new ReleaseList({ fetch: () => Promise.reject('down'), refreshMs: MIN, now: () => 0 });
+  await assert.rejects(l.get());
+  await assert.rejects(l.get(), /reading the list failed 0 s ago \(down\)/);
+});
+
+test('concurrent callers share one read', async () => {
+  const s = source();
+  const l = new ReleaseList({ fetch: s.fetch, refreshMs: MIN, now: s.now });
+  const [a, b] = await Promise.all([l.get(), l.get()]);
+  assert.equal(a, b);
+  s.t = MIN;
+  const [c, d] = await Promise.all([l.refresh(s.t), l.refresh(s.t)]);
+  assert.equal(c, d);
+  assert.equal(s.reads, 2);
 });
 
 // A fake GitHub: n releases, each file answering after delayMs, honouring the signal.

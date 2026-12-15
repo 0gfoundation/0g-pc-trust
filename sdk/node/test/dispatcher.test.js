@@ -475,3 +475,39 @@ test("proxy: 'env' judges the proxies undici would use, not every variable set",
   proxyEnv(t, { http_proxy: 'socks5://127.0.0.1:1' });
   assert.throws(() => createGatewayDispatcher({ verifier, proxy: 'env' }), /only an HTTP CONNECT proxy/);
 });
+
+test('without a proxy, a factory given alongside cannot route around the check: refused', async () => {
+  const { s, url } = await server(BAD);
+  const verifier = stubVerifier(certSha(GOOD.cert));
+  // A factory that ignores the connect it is handed would make connections the check never sees.
+  const factory = (origin) => new Pool(origin, { connect: { ca } });
+  for (const proxy of [undefined, 'http://127.0.0.1:9']) {
+    assert.throws(() => createGatewayDispatcher({ domains: ['localhost'], verifier, ca, factory, proxy }), /factory cannot be given here/);
+  }
+  // And the dispatcher without it refuses the certificate, with no byte sent.
+  const d = createGatewayDispatcher({ domains: ['localhost'], verifier, ca });
+  await assert.rejects(fetch(`${url}/v1/models`, { dispatcher: d }), (e) => (assert.ok(e.cause instanceof GatewayNotAttested, String(e.cause)), true));
+  assert.equal(Buffer.concat(s.received).length, 0);
+  assert.equal(verifier.calls.length, 1);
+  await d.close();
+});
+
+test('without a proxy, connect and tls given alongside are kept, under the gateway policy', async () => {
+  const good = await server(GOOD);
+  const verifier = stubVerifier(certSha(GOOD.cert));
+  // The trust roots only in connect, or only in tls: the handshake succeeds only if they are used.
+  for (const opts of [{ connect: { ca, timeout: 5000 } }, { tls: { ca } }, { connect: { ca, maxCachedSessions: 100 } }, { tls: { ca, maxCachedSessions: 100 } }]) {
+    verifier.calls.length = 0;
+    const d = createGatewayDispatcher({ domains: ['localhost'], verifier, ...opts });
+    await twice(good.url, d);
+    assert.equal(verifier.calls.length, 2, `${JSON.stringify(Object.keys(opts))}: two full handshakes, both checked`);
+    await d.close();
+  }
+  // A connect function of your own is wrapped, not replaced.
+  let used = 0;
+  const own = buildConnector({ ca, maxCachedSessions: 0 });
+  const d = createGatewayDispatcher({ domains: ['localhost'], verifier, connect: (o, cb) => (used++, own(o, cb)) });
+  await twice(good.url, d);
+  assert.equal(used, 2);
+  await d.close();
+});
