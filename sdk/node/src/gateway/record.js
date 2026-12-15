@@ -221,14 +221,15 @@ async function checkCodeIdentity(td, log, readAppCompose, cfg, r) {
   if (ac.noDockerCompose) return fail(`compose hash ${r.composeHash}: its app-compose runs no docker-compose, so it matches no release`);
   if (ac.error) return incomplete(`app-compose/${r.composeHash}.json: ${ac.error}`);
   let label = matchCompose(ac.appCompose.docker_compose_file, releases);
-  // A verifier that keeps its list (live.js) reads it again before calling a compose
-  // unreleased: the release may be newer than the list.
+  // A verifier that keeps its list (live.js) does not call a compose unreleased on a
+  // list read before the check began: the release may be newer than the list.
+  // reloadReleases gives a list read since then, or rejects saying why there is none.
   if (!label && cfg.reloadReleases) {
     let newer;
     try {
       newer = await cfg.reloadReleases();
     } catch (e) {
-      return incomplete(`compose hash ${r.composeHash} is in no release of the list read earlier, and reading it again failed: ${e.message}`);
+      return incomplete(`compose hash ${r.composeHash} is in no release of the list read earlier, which may be older than its release, and no newer list is available: ${e.message}`);
     }
     if (newer && newer !== releases) {
       cfg.releases = newer;

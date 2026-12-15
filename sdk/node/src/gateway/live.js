@@ -90,12 +90,27 @@ function proxyOptions(proxy, { httpProxy, httpsProxy } = {}) {
  * wrap then sees.
  */
 function gatewayAgent(wrap, { ca, proxy, ...agentOptions } = {}) {
+  // The dispatcher's factory is what puts wrap on every connection, so one given
+  // alongside would replace the check: refused, not silently dropped.
+  if (agentOptions.factory !== undefined) {
+    throw new TypeError('factory cannot be given here: it would replace the check. Use verifiedFactory() in an Agent of your own');
+  }
   const tlsOpts = gatewayTls(ca);
-  if (!proxy) return new Agent({ ...agentOptions, connect: wrap(buildConnector(tlsOpts)) });
+  const { connect, tls, requestTls, ...rest } = agentOptions;
+  if (!proxy) {
+    // Connector options (connect, tls) are kept, under the gateway's policy. A connect
+    // function of your own is wrapped and used as it is: its own trust roots, and if it
+    // resumes sessions, refused connections. Ours last: nothing alongside replaces them.
+    return new Agent({
+      ...rest,
+      ...(tls !== undefined ? { tls } : {}),
+      connect: typeof connect === 'function' ? connect : { ...connect, ...tlsOpts },
+      factory: factoryWith(wrap),
+    });
+  }
   const p = proxyOptions(proxy, agentOptions);
   // The target's TLS options, wherever they were given, under the gateway's policy, so
   // that nothing given alongside turns session resumption back on.
-  const { connect, tls, requestTls, ...rest } = agentOptions;
   const targetTls = {
     ...(tls && typeof tls === 'object' ? tls : {}),
     ...requestTls,
@@ -192,7 +207,8 @@ async function get(dispatcher, url, signal) {
  *   releases     the stand-in's approved composes [{label, content}] (default: fetched
  *                from GitHub when first needed, and again when a compose matches none
  *                of them; only where the registry does not decide)
- *   releasesRefreshMs  the least time between two reads of that list (default 1 min)
+ *   releasesRefreshMs  the least time between two reads of that list (default 1 min;
+ *                after a failed read, 5 s, doubling up to it)
  *   ttlMs        how long an attested verdict is reused (default 10 min; never past
  *                the certificate's notAfter). A failed verdict is not cached.
  *   ca           extra trust roots for the WebPKI check (default: Node's)
@@ -255,6 +271,7 @@ export class GatewayVerifier {
   /** One full check of the certificate certSha256 that domain serves. Never throws for a finding. */
   async verify(domain, certSha256) {
     domain = domain.toLowerCase();
+    const began = this.releaseList.now(); // a release list read before this may predate the release it runs
     const signal = AbortSignal.timeout(this.o.timeoutMs);
     const agent = pinnedAgent(certSha256, this.o);
     const base = `https://${domain}`;
@@ -280,7 +297,7 @@ export class GatewayVerifier {
         releases: this.o.releases,
         // Read only when the stand-in decides V6, and kept by the verifier.
         loadReleases: () => this.releaseList.get(),
-        reloadReleases: this.o.releases ? undefined : () => this.releaseList.refresh(),
+        reloadReleases: this.o.releases ? undefined : () => this.releaseList.refresh(began),
       };
       const r = await verifyRecord({
         domain,
@@ -408,7 +425,10 @@ export function verifiedFactory({ domains, verifier = new GatewayVerifier() } = 
  *
  * options: domains (default: every known gateway domain); verifier (default: a new
  * one, given ca and proxy); ca; proxy (see GatewayVerifier); the rest are Agent (or,
- * with proxy, ProxyAgent) options.
+ * with proxy, ProxyAgent) options, except `factory`, which is refused: the
+ * dispatcher's own is what runs the check (verifiedFactory() is for an Agent of your
+ * own). connect and tls options are kept, under the gateway's TLS policy; a connect
+ * function is wrapped and used as it is (its own TLS settings; ca is not added to it).
  */
 export function createGatewayDispatcher({ domains, verifier, ca, proxy, ...agentOptions } = {}) {
   const wrap = verifying(gatewayDomains(domains), verifier ?? new GatewayVerifier({ ca, proxy }));

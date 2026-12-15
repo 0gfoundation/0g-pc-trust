@@ -68,40 +68,78 @@ export async function fetchReleases({ repo = DEFAULT_REPO, asset = DEFAULT_ASSET
 }
 
 /**
- * The release list a long-running verifier keeps. It is read when first needed and
- * read again when a compose matches none of it, since a release may have been
- * published since. That happens at most once per refreshMs, so a gateway that runs
- * no release cannot make every connection read GitHub again.
+ * The release list a long-running verifier keeps. It is read when first needed. A
+ * compose that matches none of it may be newer than the list, so a check asks for a
+ * list read since it began (refresh) before it calls the compose unreleased.
+ *
+ * GitHub is read once at a time, at most once per refreshMs after a read that worked,
+ * and after one that failed retryMs later, doubling up to refreshMs: a gateway that
+ * runs no release, or GitHub being down, cannot make every connection read it again,
+ * and one failed read does not refuse every connection for refreshMs. Times are
+ * this.now() (monotonic).
  */
 export class ReleaseList {
-  #list = null; // Promise of the current list
-  #at = -Infinity; // when it was requested
+  #list = null; // the last list read
+  #listAt = -Infinity; // when the read that gave it began
+  #reading = null; // the read in progress
+  #at = -Infinity; // when the last read began
+  #error = null; // why the last read failed, once it has
+  #failures = 0; // failed reads since the last that worked
 
-  constructor({ fetch = fetchReleases, refreshMs = 60_000, timeoutMs } = {}) {
-    Object.assign(this, { fetch, refreshMs, timeoutMs });
+  constructor({ fetch = fetchReleases, refreshMs = 60_000, retryMs = 5_000, timeoutMs, now = () => performance.now() } = {}) {
+    Object.assign(this, { fetch, refreshMs, retryMs, timeoutMs, now });
   }
 
-  /** The current list, read the first time it is asked for. */
-  get() {
-    return this.#list ?? this.#read();
+  /** The list kept, read by the first call. Rejects, without reading, until a failed read may be retried. */
+  async get() {
+    if (this.#list) return this.#list;
+    return this.#reading ?? this.#read();
   }
 
-  /** A list read now, or the current one when that was read less than refreshMs ago. */
-  refresh() {
-    if (this.#list && Date.now() - this.#at < this.refreshMs) return this.#list;
+  /**
+   * A list whose read began at or after `since`: the one kept if it qualifies, else one
+   * read now. Rejects, without reading, when no read is allowed yet; the message says
+   * the list may be older than the release being looked for.
+   */
+  async refresh(since = this.now()) {
+    if (this.#list && this.#listAt >= since) return this.#list;
+    if (this.#reading && this.#at >= since) return this.#reading;
     return this.#read();
   }
 
   #read() {
-    const prev = this.#list;
-    const next = this.fetch({ timeoutMs: this.timeoutMs });
-    this.#list = next;
-    this.#at = Date.now();
-    // A failed read keeps the list there was; #at still counts it, so a refresh that
-    // failed is not retried on every connection.
-    next.catch(() => {
-      if (this.#list === next) this.#list = prev;
-    });
-    return next;
+    const age = this.now() - this.#at;
+    const wait = this.#failures ? Math.min(this.refreshMs, this.retryMs * 2 ** (this.#failures - 1)) : this.refreshMs;
+    if (this.#reading || age < wait) {
+      const ago = `${Math.round(age / 1000)} s ago`;
+      const next = `it is read again in ${Math.ceil((wait - age) / 1000)} s`;
+      throw new Error(
+        this.#reading
+          ? `a read of the list began ${ago}, before this check, and has not finished`
+          : this.#error
+            ? `reading the list failed ${ago} (${this.#error?.message ?? String(this.#error)}); ${next}`
+            : `the list was read ${ago}, and may not have it yet; ${next}`,
+      );
+    }
+    const at = (this.#at = this.now());
+    this.#error = null;
+    const read = (async () => this.fetch({ timeoutMs: this.timeoutMs }))();
+    this.#reading = read;
+    read
+      .then(
+        (list) => {
+          this.#list = list;
+          this.#listAt = at;
+          this.#failures = 0;
+        },
+        (e) => {
+          this.#error = e ?? new Error(String(e));
+          this.#failures++;
+        },
+      )
+      .finally(() => {
+        this.#reading = null;
+      });
+    return read;
   }
 }

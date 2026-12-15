@@ -72,8 +72,11 @@ Node gives a resumed session no certificate, so such connections are refused. Wi
 undici's `ProxyAgent` / `EnvHttpProxyAgent` and `verifiedFactory`, also set
 `proxyTunnel: true` (else plain `http` is forwarded by the proxy without reaching the
 check); `createGatewayDispatcher({ proxy })` does all of this. A verifier you pass
-to it fetches evidence its own way: give it the same `proxy` (and `ca`). Interceptors
-compose on top as usual (`dispatcher.compose(…)`).
+to it fetches evidence its own way: give it the same `proxy` (and `ca`). It refuses a
+`factory` (its own is the one that runs the check: use `verifiedFactory` in an Agent
+of yours instead) and keeps `connect` and `tls` options under the gateway's TLS
+policy. A `connect` function is wrapped and used as it is, with its own TLS settings.
+Interceptors compose on top as usual (`dispatcher.compose(…)`).
 
 ## What it checks
 
@@ -148,8 +151,11 @@ evidence format and needs its own adapter.
   about 1–3 s.
 - **Mainnet stand-in** reads GitHub releases when first needed (every release's
   compose file, 8 at a time: a few seconds more on the first connection), and again
-  (at most once a minute, `releasesRefreshMs`) when a compose matches none of them,
-  so a release published after the client started is found. GitHub allows 60 anonymous
+  when a compose matches none of them, so a release published after the client
+  started is found. GitHub is read at most once a minute (`releasesRefreshMs`); after
+  a failed read, again 5 s later, doubling up to that. Until it can be read again, a
+  compose missing from a list read before the check began is *incomplete*, not
+  *failed*: its release may be newer than the list. GitHub allows 60 anonymous
   API calls an hour per IP; set `GITHUB_TOKEN`. Goes away once mainnet has a registry.
 - **Not a global dispatcher**: `setGlobalDispatcher` with it would refuse every
   other host the process talks to (the verifier's own Intel PCS reads among them).
