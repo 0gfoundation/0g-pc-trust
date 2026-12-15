@@ -1,8 +1,10 @@
 #!/usr/bin/env node
-// pc-gateway-verify <domain> [--env staging|mainnet] [--rpc-url URL] [--json]
+// pc-gateway-verify <domain> [--env staging|mainnet] [--rpc-url URL] [--proxy URL|env] [--json]
 // Checks the certificate <domain> serves now, as the dispatcher would before sending.
-// Exit status: 0 attested, 1 not attested, 2 usage.
+// --proxy URL|env: an HTTP CONNECT proxy for every connection (the gateway, the chain,
+// Intel PCS, GitHub); env reads HTTPS_PROXY / NO_PROXY. Exit: 0 attested, 1 not, 2 usage.
 
+import { EnvHttpProxyAgent, ProxyAgent, setGlobalDispatcher } from 'undici';
 import { GatewayVerifier, STEPS } from '../src/index.js';
 
 const args = process.argv.slice(2);
@@ -12,13 +14,22 @@ const opt = (name) => {
 };
 const env = opt('--env');
 const rpcUrl = opt('--rpc-url');
+const proxy = opt('--proxy');
 const json = args.includes('--json') && args.splice(args.indexOf('--json'), 1);
 if (args.length !== 1) {
-  console.error('usage: pc-gateway-verify <domain> [--env staging|mainnet] [--rpc-url URL] [--json]');
+  console.error('usage: pc-gateway-verify <domain> [--env staging|mainnet] [--rpc-url URL] [--proxy URL|env] [--json]');
   process.exit(2);
 }
 const domain = args[0];
-const v = new GatewayVerifier({ env, rpcUrl });
+// The verifier reads the chain, Intel PCS and GitHub with the global fetch.
+let v;
+try {
+  v = new GatewayVerifier({ env, rpcUrl, proxy });
+} catch (e) {
+  console.error(e.message);
+  process.exit(2);
+}
+if (proxy) setGlobalDispatcher(proxy === 'env' ? new EnvHttpProxyAgent() : new ProxyAgent(proxy));
 let r;
 try {
   r = await v.ensure(domain);

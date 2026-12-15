@@ -11,7 +11,7 @@ import OpenAI from 'openai';
 import { fetch } from 'undici';
 import { createGatewayDispatcher } from '@0gfoundation/pc-gateway-verify';
 
-const dispatcher = createGatewayDispatcher({ domains: ['router-api.0g.ai'] });
+const dispatcher = createGatewayDispatcher();   // accepts the known gateway domains
 const client = new OpenAI({
   baseURL: 'https://router-api.0g.ai/v1',
   apiKey: process.env.ZG_API_KEY,
@@ -30,6 +30,50 @@ round of fetches per certificate, not per request. A failed verdict is not kept.
 ```sh
 npx pc-gateway-verify router-api-staging.0g.ai     # the same check, from a shell
 ```
+
+`domains` sets the hosts the dispatcher accepts (default: every domain in
+`DOMAIN_ENVIRONMENTS`, each judged by its own registry; another domain needs a
+verifier with `env: 'staging'`). Any other host, and plain `http`, is refused before
+connecting.
+
+### Proxies, and your own dispatcher
+
+```js
+createGatewayDispatcher({ proxy: 'http://proxy.corp:3128' });  // or 'env': HTTPS_PROXY / NO_PROXY
+```
+
+Through an HTTP CONNECT proxy the TLS handshake still runs between this client and
+the CVM, inside the tunnel: the proxy relays ciphertext and learns the host name, as
+any network hop does. A proxy that **opens** TLS (corporate TLS inspection) presents
+its own certificate, which is not the attested one, so the connection is refused
+before the request is written, even when the machine trusts the proxy's CA. Such a
+network has to exempt the gateway domains from inspection. SOCKS proxies are refused:
+undici routes them past the hook the check sits in.
+
+The verifier's own reads of the gateway (its certificate, `/evidences/`) follow
+`proxy`. The chain, Intel PCS and GitHub are read with the global `fetch`, which
+follows undici's global dispatcher: where only a proxy reaches the internet, set that
+too (`setGlobalDispatcher(new EnvHttpProxyAgent())`). The CLI's `--proxy` does both.
+
+The check itself is a wrapper around undici's `connect`, for a dispatcher of your own:
+
+```js
+import { Agent, Pool } from 'undici';
+import { verifiedConnect, verifiedFactory, GatewayVerifier } from '@0gfoundation/pc-gateway-verify';
+
+const verifier = new GatewayVerifier();          // share one: dispatchers then share its verdicts;
+                                                 // behind a proxy, give it the same { proxy }
+new Pool('https://router-api.0g.ai', { connect: verifiedConnect({}, { verifier }) });
+new Agent({ factory: verifiedFactory({ verifier }) });
+```
+
+A connect function of your own must not resume TLS sessions (`maxCachedSessions: 0`):
+Node gives a resumed session no certificate, so such connections are refused. With
+undici's `ProxyAgent` / `EnvHttpProxyAgent` and `verifiedFactory`, also set
+`proxyTunnel: true` (else plain `http` is forwarded by the proxy without reaching the
+check); `createGatewayDispatcher({ proxy })` does all of this. A verifier you pass
+to it fetches evidence its own way: give it the same `proxy` (and `ca`). Interceptors
+compose on top as usual (`dispatcher.compose(…)`).
 
 ## What it checks
 
@@ -106,11 +150,13 @@ evidence format and needs its own adapter.
   once a minute, `releasesRefreshMs`) when a compose matches none of them, so a
   release published after the client started is found. GitHub allows 60 anonymous
   API calls an hour per IP; set `GITHUB_TOKEN`. Goes away once mainnet has a registry.
-- **No HTTP CONNECT proxy support** yet.
+- **Not a global dispatcher**: `setGlobalDispatcher` with it would refuse every
+  other host the process talks to (the verifier's own Intel PCS reads among them).
+  Pass it to the client that talks to the gateway.
 - **Evidence is fetched over separate connections** pinned to the same certificate,
   not over the connection being verified; with several replicas behind one name it
   retries until one presents that certificate.
-- **Size**: about 1,500 lines; 32 kB packed; 7 MB of dependencies installed, most
+- **Size**: about 1,700 lines; 36 kB packed; 7 MB of dependencies installed, most
   of it `undici` (2.8 MB), which the dispatcher needs.
 - **DCAP library**: `@phala/dcap-qvl` 0.7.5 (pure JS). Not `@phala/dcap-qvl-node` ≤0.3.3,
   which skips QE identity verification (GHSA-796p-j2gh-9m2q). `npm audit` reports a

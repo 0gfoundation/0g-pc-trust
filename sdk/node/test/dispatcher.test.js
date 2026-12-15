@@ -6,14 +6,17 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import tls from 'node:tls';
+import http from 'node:http';
+import net from 'node:net';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, X509Certificate } from 'node:crypto';
-import { fetch } from 'undici';
+import { fetch, Agent, Pool, EnvHttpProxyAgent, buildConnector } from 'undici';
 import OpenAI from 'openai';
-import { createGatewayDispatcher, GatewayVerifier, GatewayNotAttested } from '../src/gateway/live.js';
+import { createGatewayDispatcher, verifiedConnect, verifiedFactory, GatewayVerifier, GatewayNotAttested } from '../src/gateway/live.js';
+import { DOMAIN_ENVIRONMENTS } from '../src/gateway/domains.js';
 
 // Two self-signed certificates for localhost, made per run (no key is checked in).
 const tmp = mkdtempSync(join(tmpdir(), 'pcgv-'));
@@ -35,13 +38,14 @@ const COMPLETION = JSON.stringify({
 });
 
 // A TLS server that records every application byte it receives and answers any
-// request with a chat completion.
+// request with a chat completion (a request for /evidences/, with 404).
 async function server(creds) {
   const s = tls.createServer(creds, (sock) => {
     sock.on('data', (d) => {
       s.received.push(d);
       if (d.includes('\r\n\r\n')) {
-        sock.write(`HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: ${COMPLETION.length}\r\nconnection: close\r\n\r\n${COMPLETION}`);
+        if (d.includes(' /evidences/')) sock.write('HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n');
+        else sock.write(`HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: ${COMPLETION.length}\r\nconnection: close\r\n\r\n${COMPLETION}`);
         sock.end();
       }
     });
@@ -171,4 +175,303 @@ test('domains are compared case-insensitively', async () => {
   v.verify = async (domain, sha) => (seen.push(domain), { domain, certSha256: sha, status: 'attested', steps: [] });
   await v.ensure('Router-API-Staging.0g.ai', 'aa');
   assert.deepEqual(seen, ['router-api-staging.0g.ai']);
+});
+
+// ---- your own dispatcher, and proxies ----
+
+async function listen(srv) {
+  await new Promise((r) => srv.listen(0, 'localhost', r));
+  after(() => srv.close());
+  return `http://localhost:${srv.address().port}`;
+}
+
+// An HTTP CONNECT proxy that only relays bytes: the TLS handshake inside is the client's.
+// `to` sends every tunnel to that local port (so https://localhost/ reaches a test server).
+async function tunnelProxy({ to } = {}) {
+  const p = http.createServer((req, res) => res.writeHead(405).end());
+  p.connects = [];
+  p.on('connect', (req, client, head) => {
+    p.connects.push(req.url);
+    const i = req.url.lastIndexOf(':');
+    const up = net.connect(to ?? Number(req.url.slice(i + 1)), req.url.slice(0, i), () => {
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head.length) up.write(head);
+      up.pipe(client).pipe(up);
+    });
+    up.on('error', () => client.destroy());
+    client.on('error', () => up.destroy());
+  });
+  return { p, url: await listen(p) };
+}
+
+// A proxy that opens TLS itself (a corporate TLS-inspection box) with its own
+// certificate for the name, which the client's machine trusts (it is in `ca`).
+async function interceptingProxy(creds) {
+  const p = http.createServer((req, res) => res.writeHead(405).end());
+  p.seen = [];
+  p.on('connect', (req, client) => {
+    client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    const inner = new tls.TLSSocket(client, { isServer: true, ...creds });
+    inner.on('data', (d) => p.seen.push(d));
+    inner.on('error', () => {});
+    client.on('error', () => {});
+  });
+  return { p, url: await listen(p) };
+}
+
+test('domains default to the known gateway domains; an empty list is refused', async () => {
+  const { url } = await server(GOOD);
+  const verifier = stubVerifier(certSha(GOOD.cert));
+  const dispatcher = createGatewayDispatcher({ verifier, ca });
+  await assert.rejects(fetch(`${url}/`, { dispatcher }), (e) => (assert.match(String(e.cause?.message), /localhost is not a configured gateway/), true));
+  assert.equal(verifier.calls.length, 0);
+  await dispatcher.close();
+  assert.throws(() => createGatewayDispatcher({ domains: [], verifier }), /no gateway domains/);
+  assert.throws(() => verifiedConnect(undefined, { domains: [], verifier }), /no gateway domains/);
+  assert.ok(Object.keys(DOMAIN_ENVIRONMENTS).length >= 2);
+});
+
+test('verifiedConnect: the check in a Pool of your own', async () => {
+  const good = await server(GOOD);
+  const bad = await server(BAD);
+  const verifier = stubVerifier(certSha(GOOD.cert));
+  const pool = (url) => new Pool(url, { connect: verifiedConnect({ ca }, { domains: ['localhost'], verifier }) });
+
+  const ok = pool(good.url);
+  const res = await fetch(`${good.url}/v1/models`, { dispatcher: ok });
+  assert.equal(res.status, 200);
+  await res.text();
+
+  const no = pool(bad.url);
+  await assert.rejects(fetch(`${bad.url}/v1/chat/completions`, { dispatcher: no, method: 'POST', body: 'secret prompt' }), (e) => e.cause instanceof GatewayNotAttested);
+  assert.equal(Buffer.concat(bad.s.received).length, 0);
+  await Promise.all([ok.close(), no.close()]);
+});
+
+test('through an HTTP CONNECT proxy: TLS still ends at the gateway, and is checked there', async () => {
+  const good = await server(GOOD);
+  const bad = await server(BAD);
+  const { p, url: proxy } = await tunnelProxy();
+  const verifier = stubVerifier(certSha(GOOD.cert));
+  const dispatcher = createGatewayDispatcher({ domains: ['localhost'], verifier, ca, proxy });
+
+  const res = await fetch(`${good.url}/v1/models`, { dispatcher });
+  assert.equal(res.status, 200);
+  await res.text();
+  assert.deepEqual(verifier.calls[0], ['localhost', certSha(GOOD.cert)], 'the certificate checked is the gateway\'s, through the tunnel');
+  assert.ok(good.s.received.length > 0);
+
+  await assert.rejects(fetch(`${bad.url}/v1/chat/completions`, { dispatcher, method: 'POST', body: 'secret prompt' }), (e) => e.cause instanceof GatewayNotAttested);
+  assert.equal(Buffer.concat(bad.s.received).length, 0);
+  assert.deepEqual(p.connects, [`localhost:${good.s.address().port}`, `localhost:${bad.s.address().port}`]);
+  await dispatcher.close();
+});
+
+test('through a TLS-intercepting proxy: refused, and neither the proxy nor the gateway sees the request', async () => {
+  const good = await server(GOOD);
+  const { p, url: proxy } = await interceptingProxy(BAD);
+  const verifier = stubVerifier(certSha(GOOD.cert));
+  const dispatcher = createGatewayDispatcher({ domains: ['localhost'], verifier, ca, proxy });
+  await assert.rejects(fetch(`${good.url}/v1/chat/completions`, { dispatcher, method: 'POST', body: 'secret prompt' }), (e) => e.cause instanceof GatewayNotAttested);
+  assert.deepEqual(verifier.calls, [['localhost', certSha(BAD.cert)]], 'what is checked is the certificate the proxy presented');
+  assert.equal(Buffer.concat(p.seen).length, 0);
+  assert.equal(Buffer.concat(good.s.received).length, 0);
+  await dispatcher.close();
+});
+
+test('verifiedFactory: an EnvHttpProxyAgent of your own, through the proxy and around it', async () => {
+  const good = await server(GOOD);
+  const bad = await server(BAD);
+  const { p, url: proxy } = await tunnelProxy();
+  const verifier = stubVerifier(certSha(GOOD.cert));
+  const factory = verifiedFactory({ domains: ['localhost'], verifier });
+
+  const proxied = new EnvHttpProxyAgent({ httpsProxy: proxy, noProxy: '', proxyTunnel: true, requestTls: { ca, maxCachedSessions: 0 }, factory });
+  const res = await fetch(`${good.url}/v1/models`, { dispatcher: proxied });
+  assert.equal(res.status, 200);
+  await res.text();
+  await assert.rejects(fetch(`${bad.url}/x`, { dispatcher: proxied, method: 'POST', body: 'secret' }), (e) => e.cause instanceof GatewayNotAttested);
+  assert.equal(p.connects.length, 2);
+
+  const direct = new EnvHttpProxyAgent({ httpsProxy: proxy, noProxy: 'localhost', proxyTunnel: true, requestTls: { ca, maxCachedSessions: 0 }, factory });
+  await assert.rejects(fetch(`${bad.url}/x`, { dispatcher: direct, method: 'POST', body: 'secret' }), (e) => e.cause instanceof GatewayNotAttested);
+  assert.equal(p.connects.length, 2, 'NO_PROXY: direct, and still checked');
+  assert.equal(Buffer.concat(bad.s.received).length, 0);
+  await Promise.all([proxied.close(), direct.close()]);
+});
+
+test('GatewayVerifier: reads the certificate, and fetches evidence, through the proxy', async () => {
+  const good = await server(GOOD);
+  const { p, url: proxy } = await tunnelProxy();
+  for (const via of [undefined, proxy]) {
+    const v = new GatewayVerifier({ env: 'staging', port: good.s.address().port, ca, proxy: via, timeoutMs: 5000 });
+    const seen = [];
+    v.verify = async (domain, sha) => (seen.push(sha), { domain, certSha256: sha, status: 'attested', steps: [] });
+    await v.ensure('localhost');
+    assert.deepEqual(seen, [certSha(GOOD.cert)], `the certificate, ${via ? 'through the proxy' : 'directly'}`);
+  }
+  assert.equal(p.connects.length, 1);
+  assert.equal(Buffer.concat(good.s.received).length, 0, 'reading the certificate sends no request');
+
+  // The evidence: https://localhost/evidences/… through the proxy, on connections that
+  // present the certificate being checked.
+  const relay = await tunnelProxy({ to: good.s.address().port });
+  const v = new GatewayVerifier({ env: 'staging', ca, proxy: relay.url, timeoutMs: 5000 });
+  const r = await v.verify('localhost', certSha(GOOD.cert));
+  assert.equal(r.status, 'attestation_incomplete');
+  assert.match(r.error, /GET \/evidences\/sha256sum.txt returned 404/);
+  assert.deepEqual(relay.p.connects, ['localhost:443']);
+  assert.match(Buffer.concat(good.s.received).toString(), /^GET \/evidences\/sha256sum.txt /);
+});
+
+test('through a proxy, plain http is refused too, not forwarded; SOCKS proxies are refused outright', async () => {
+  const good = await server(GOOD);
+  const { p, url: proxy } = await tunnelProxy();
+  let forwarded = 0;
+  p.on('request', () => forwarded++);
+  const verifier = stubVerifier(certSha(GOOD.cert));
+  const dispatcher = createGatewayDispatcher({ domains: ['localhost'], verifier, ca, proxy });
+  await assert.rejects(fetch(`http://localhost:${good.s.address().port}/x`, { dispatcher, method: 'POST', body: 'secret' }), (e) => (assert.match(String(e.cause?.message), /must be https/), true));
+  assert.equal(forwarded, 0);
+  assert.equal(p.connects.length, 0);
+  await dispatcher.close();
+  for (const bad of ['socks5://localhost:1080', { uri: 'socks://localhost:1080' }]) {
+    assert.throws(() => createGatewayDispatcher({ verifier, proxy: bad }), /only an HTTP CONNECT proxy/);
+    assert.throws(() => new GatewayVerifier({ env: 'staging', proxy: bad }), /only an HTTP CONNECT proxy/);
+  }
+});
+
+test("proxy: 'env' reads HTTPS_PROXY and NO_PROXY", async (t) => {
+  const good = await server(GOOD);
+  const { p, url: proxy } = await tunnelProxy();
+  const keys = ['https_proxy', 'HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY', 'no_proxy', 'NO_PROXY'];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  t.after(() => keys.forEach((k) => (saved[k] === undefined ? delete process.env[k] : (process.env[k] = saved[k]))));
+  keys.forEach((k) => delete process.env[k]);
+  process.env.HTTPS_PROXY = proxy;
+  const verifier = stubVerifier(certSha(GOOD.cert));
+  const viaProxy = createGatewayDispatcher({ domains: ['localhost'], verifier, ca, proxy: 'env' });
+  const res = await fetch(`${good.url}/v1/models`, { dispatcher: viaProxy });
+  assert.equal(res.status, 200);
+  await res.text();
+  assert.equal(p.connects.length, 1);
+
+  process.env.NO_PROXY = 'localhost';
+  const around = createGatewayDispatcher({ domains: ['localhost'], verifier, ca, proxy: 'env' });
+  const res2 = await fetch(`${good.url}/v1/models`, { dispatcher: around });
+  assert.equal(res2.status, 200);
+  await res2.text();
+  assert.equal(p.connects.length, 1, 'NO_PROXY: direct');
+  assert.equal(verifier.calls.length, 2, 'and checked');
+
+  process.env.HTTPS_PROXY = 'socks5://localhost:1080';
+  assert.throws(() => createGatewayDispatcher({ verifier, proxy: 'env' }), /only an HTTP CONNECT proxy/);
+  await Promise.all([viaProxy.close(), around.close()]);
+});
+
+test('resumed TLS sessions: never ours; refused, not waved through, in a connector of your own', async () => {
+  const good = await server(GOOD);
+  const { url: proxy } = await tunnelProxy();
+  const verifier = stubVerifier(certSha(GOOD.cert));
+  // Each response closes its connection, so every request makes a new one.
+  for (const opts of [{}, { proxy }]) {
+    const d = createGatewayDispatcher({ domains: ['localhost'], verifier, ca, ...opts });
+    for (let i = 0; i < 2; i++) {
+      const res = await fetch(`${good.url}/v1/models`, { dispatcher: d });
+      assert.equal(res.status, 200);
+      await res.text();
+    }
+    await d.close();
+  }
+  assert.equal(verifier.calls.length, 4);
+
+  const caching = new Pool(good.url, { connect: verifiedConnect(buildConnector({ ca, maxCachedSessions: 100 }), { domains: 'localhost', verifier }) });
+  const first = await fetch(`${good.url}/v1/models`, { dispatcher: caching });
+  await first.text();
+  await assert.rejects(fetch(`${good.url}/v1/models`, { dispatcher: caching }), (e) => (assert.match(String(e.cause?.message), /resumed TLS session/), true));
+  await caching.close();
+});
+
+test('the default verifier gets the dispatcher\'s ca and proxy', async () => {
+  const good = await server(GOOD);
+  const relay = await tunnelProxy({ to: good.s.address().port });
+  const dispatcher = createGatewayDispatcher({ domains: ['localhost'], ca, proxy: relay.url });
+  await assert.rejects(fetch('https://localhost/v1/models', { dispatcher }), (e) => {
+    assert.ok(e.cause instanceof GatewayNotAttested, String(e.cause));
+    assert.match(e.cause.message, /evidence: GET \/evidences\/sha256sum.txt returned 404/);
+    return true;
+  });
+  await dispatcher.close();
+});
+
+// Sets the proxy variables for one test, and puts them back after it.
+function proxyEnv(t, vars) {
+  const keys = ['https_proxy', 'HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY', 'no_proxy', 'NO_PROXY'];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  t.after(() => keys.forEach((k) => (saved[k] === undefined ? delete process.env[k] : (process.env[k] = saved[k]))));
+  keys.forEach((k) => delete process.env[k]);
+  Object.assign(process.env, vars);
+}
+
+async function twice(url, dispatcher) {
+  for (let i = 0; i < 2; i++) {
+    const res = await fetch(`${url}/v1/models`, { dispatcher });
+    assert.equal(res.status, 200);
+    await res.text();
+  }
+}
+
+test('options given alongside proxy cannot put a SOCKS proxy in its place', async (t) => {
+  const good = await server(GOOD);
+  const { p, url: proxy } = await tunnelProxy();
+  const verifier = stubVerifier(certSha(GOOD.cert));
+  proxyEnv(t, {});
+  assert.throws(() => createGatewayDispatcher({ verifier, proxy: 'env', httpsProxy: 'socks5://127.0.0.1:1' }), /only an HTTP CONNECT proxy/);
+  const d = createGatewayDispatcher({ domains: ['localhost'], verifier, ca, proxy, uri: 'socks5://127.0.0.1:1' });
+  await twice(good.url, d);
+  assert.equal(p.connects.length, 2, 'the proxy named in `proxy` is the one used');
+  assert.equal(verifier.calls.length, 2);
+  await d.close();
+});
+
+test('options given alongside proxy cannot turn TLS session resumption back on', async (t) => {
+  const good = await server(GOOD);
+  const { url: proxy } = await tunnelProxy();
+  const verifier = stubVerifier(certSha(GOOD.cert));
+  proxyEnv(t, { HTTPS_PROXY: proxy });
+  for (const opts of [
+    { proxy: 'env', connect: { maxCachedSessions: 100 } },
+    { proxy: 'env', requestTls: { maxCachedSessions: 100 } },
+    { proxy, requestTls: { ca, maxCachedSessions: 100 } },
+  ]) {
+    const d = createGatewayDispatcher({ domains: ['localhost'], verifier, ca, ...opts });
+    await twice(good.url, d);
+    await d.close();
+  }
+});
+
+test("verifiedFactory keeps the Agent's own TLS options (tls), under the gateway's policy", async () => {
+  const good = await server(GOOD);
+  const verifier = stubVerifier(certSha(GOOD.cert));
+  const agent = new Agent({ factory: verifiedFactory({ domains: ['localhost'], verifier }), tls: { ca, maxCachedSessions: 100 } });
+  await twice(good.url, agent);
+  assert.equal(verifier.calls.length, 2, 'two full handshakes, both checked');
+  await agent.close();
+});
+
+test('domains: null means the default, like leaving it out', async () => {
+  const { url } = await server(GOOD);
+  const verifier = stubVerifier(certSha(GOOD.cert));
+  const d = createGatewayDispatcher({ domains: null, verifier, ca });
+  await assert.rejects(fetch(`${url}/`, { dispatcher: d }), (e) => (assert.match(String(e.cause?.message), /localhost is not a configured gateway/), true));
+  await d.close();
+});
+
+test("proxy: 'env' judges the proxies undici would use, not every variable set", (t) => {
+  const verifier = stubVerifier('x');
+  // undici reads https_proxy first, and an empty one means no proxy.
+  proxyEnv(t, { https_proxy: '', HTTPS_PROXY: 'socks5://127.0.0.1:1' });
+  createGatewayDispatcher({ verifier, proxy: 'env' }).close();
+  proxyEnv(t, { http_proxy: 'socks5://127.0.0.1:1' });
+  assert.throws(() => createGatewayDispatcher({ verifier, proxy: 'env' }), /only an HTTP CONNECT proxy/);
 });
