@@ -186,7 +186,7 @@ evidence format and needs its own adapter.
 - **Evidence is fetched over separate connections** pinned to the same certificate,
   not over the connection being verified; with several replicas behind one name it
   retries until one presents that certificate.
-- **Size**: about 1,800 lines; 38 kB packed; 7 MB of dependencies installed, most
+- **Size**: about 1,900 lines; 41 kB packed; 7 MB of dependencies installed, most
   of it `undici` (2.8 MB), which the dispatcher needs.
 - **DCAP library**: `@phala/dcap-qvl` 0.7.5 (pure JS). Not `@phala/dcap-qvl-node` ≤0.3.3,
   which skips QE identity verification (GHSA-796p-j2gh-9m2q). `npm audit` reports a
