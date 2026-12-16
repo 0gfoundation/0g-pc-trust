@@ -286,14 +286,21 @@ What a reader has to take on trust, and what not:
   the logs directly. A certificate the logs hold and the history lacks is the
   operator's omission, and stays visible for good.
 - **A record removed later is detectable.** Each record's `cert.der` is
-  timestamped like a bundle's quote, keylessly by the records workflow, and the
-  transparency-log entry outlives the file. The entry's digest is the SHA-256 of
-  `cert.der`, which is the record's directory name: an entry signed by the
-  workflow with no directory of that name (under any domain: a wildcard
-  certificate is filed under each domain it covers) is a record removed. A run
-  that signed a record but could not push it leaves no such gap: Cert Spotter
-  lists the certificate until it expires, so the next run files the same
-  `cert.der` and signs the same bytes.
+  timestamped like a bundle's quote, keylessly by the same records workflow, and
+  the transparency-log entry outlives the file. An entry's digest is the SHA-256
+  of the file it signs, and the workflow signs two kinds of file, each filed under
+  its digest: a bundle's `quote.json`, as an archive record's `<quote_sha256>`,
+  and a `cert.der`, as `ct-history/<domain>/<cert_sha256>` (under any domain: a
+  wildcard certificate is filed under each domain it covers). An entry of the
+  workflow's that names a directory in neither place is a record removed, with
+  one exception. A run that signed a record but could not push it normally leaves
+  no such entry: Cert Spotter keeps listing the certificate, so the next run files
+  the same `cert.der` and signs the same bytes. But if, before that next run,
+  Cert Spotter replaced a precertificate with its certificate, or the certificate
+  expired, the entry is left without a directory. Looking the digest up in
+  Certificate Transparency tells that apart from a removal: the precertificate's
+  certificate (same `tbs_sha256`) is on file, or the certificate expired minutes
+  after the entry's time.
   `first_seen` and the source in `meta.json` are not timestamped: they are the
   operator's word, and the entry's own time is the bound that counts.
 
