@@ -220,7 +220,7 @@ async function checkCodeIdentity(td, log, readAppCompose, cfg, r) {
   const ac = verifyAppCompose(raw, h);
   if (ac.noDockerCompose) return fail(`compose hash ${r.composeHash}: its app-compose runs no docker-compose, so it matches no release`);
   if (ac.error) return incomplete(`app-compose/${r.composeHash}.json: ${ac.error}`);
-  let label = matchCompose(ac.appCompose.docker_compose_file, releases);
+  let label = matchCompose(ac.dockerComposeFile, releases);
   // A verifier that keeps its list (live.js) does not call a compose unreleased on a
   // list read before the check began: the release may be newer than the list.
   // reloadReleases gives a list read since then, or rejects saying why there is none.
@@ -233,7 +233,7 @@ async function checkCodeIdentity(td, log, readAppCompose, cfg, r) {
     }
     if (newer && newer !== releases) {
       cfg.releases = newer;
-      label = matchCompose(ac.appCompose.docker_compose_file, newer);
+      label = matchCompose(ac.dockerComposeFile, newer);
     }
   }
   if (!label) return fail(`compose hash ${r.composeHash} is not a published release (${cfg.releases.map((x) => x.label).join(', ')})`);
