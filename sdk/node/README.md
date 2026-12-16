@@ -162,7 +162,10 @@ offline check, and requires this verifier to give the same; the table is the sam
 the Python SDK's. After changing a case or moving `PCVERIFY_REF`, re-record them with
 `node scripts/capture-parity.mjs` (needs Go and a checkout in `PC_E2EE_DIR`; it runs
 pcverify's own code from it, and prints the table to paste into
-`test/capture-cases.js`).
+`test/capture-cases.js`). `test/appcompose-parity.test.js` does the same for about
+110 versions of its app-compose.json, which only its digest authenticates (the
+gateway's operator writes it): `node scripts/appcompose-parity.mjs`, into
+`test/appcompose-cases.js`.
 
 ## Platforms
 

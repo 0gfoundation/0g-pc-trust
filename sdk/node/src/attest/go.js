@@ -248,6 +248,19 @@ export function* members(obj, ...fields) {
   }
 }
 
+// unicode.IsSpace, which strings.TrimSpace trims. String.prototype.trim() takes U+FEFF
+// as well, and leaves U+0085.
+const GO_SPACE = new Set([...'\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000']);
+
+/** strings.TrimSpace. */
+export function trimSpace(s) {
+  let i = 0;
+  let j = s.length;
+  while (i < j && GO_SPACE.has(s[i])) i++;
+  while (j > i && GO_SPACE.has(s[j - 1])) j--;
+  return s.slice(i, j);
+}
+
 /** v as a JSON object for a struct field: null for null (which leaves it as it was). */
 export function struct(v, what) {
   if (v === null || v instanceof Obj) return v;
