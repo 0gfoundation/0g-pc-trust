@@ -383,7 +383,7 @@ func runCTCheck(args []string) int {
 	verifiedPath := fs.String("verified", "", "the report of `pcverify cert -all -json` over the same archive: a bundle on file then counts only if its quote verifies")
 	endpoint := fs.String("certspotter", ct.DefaultEndpoint, "Cert Spotter issuances endpoint")
 	history := fs.String("history", "", "also file every certificate Cert Spotter lists, by its DER, under this root's "+cthistory.TopDir+"/<domain>/ (normally the records checkout), so it can still be listed once it has expired; a certificate that cannot be filed fails the run")
-	cosign := fs.String("cosign", "", "with -history, timestamp each record's meta.json with this cosign binary (keyless; only in GitHub Actions, with id-token: write); empty skips timestamps")
+	cosign := fs.String("cosign", "", "with -history, timestamp each record's cert.der with this cosign binary (keyless; only in GitHub Actions, with id-token: write); empty skips timestamps")
 	cosignTimeout := fs.Duration("cosign-timeout", stamp.DefaultTimeout, "bound on one cosign signing")
 	historyTimeout := fs.Duration("history-timeout", 3*time.Minute, "bound on filing the history, timestamps included; records left without one are taken up by the next run. Keep the job's own bound above the sum of every step's")
 	fs.Parse(args)

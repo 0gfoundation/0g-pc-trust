@@ -260,7 +260,7 @@ ct-history/<domain>/                       (on the evidence branch)
     <cert_sha256>/                         one certificate or precertificate
         cert.der                           its DER, byte for byte, as Cert Spotter served it (cert_der)
         meta.json                          first seen, source (the Cert Spotter issuance), and what the DER says
-        timestamps/<time>.sigstore.json    Sigstore timestamp over meta.json
+        timestamps/<time>.sigstore.json    Sigstore timestamp over cert.der
     index.json                             every record, derived, for readers that cannot list directories
 ```
 
@@ -285,9 +285,17 @@ What a reader has to take on trust, and what not:
   Certificate Transparency the same way, at any time: crt.sh when it answers, or
   the logs directly. A certificate the logs hold and the history lacks is the
   operator's omission, and stays visible for good.
-- **A record removed later is detectable.** Each record's `meta.json` is
+- **A record removed later is detectable.** Each record's `cert.der` is
   timestamped like a bundle's quote, keylessly by the records workflow, and the
-  transparency-log entry outlives the file.
+  transparency-log entry outlives the file. The entry's digest is the SHA-256 of
+  `cert.der`, which is the record's directory name: an entry signed by the
+  workflow with no directory of that name (under any domain: a wildcard
+  certificate is filed under each domain it covers) is a record removed. A run
+  that signed a record but could not push it leaves no such gap: Cert Spotter
+  lists the certificate until it expires, so the next run files the same
+  `cert.der` and signs the same bytes.
+  `first_seen` and the source in `meta.json` are not timestamped: they are the
+  operator's word, and the entry's own time is the bound that counts.
 
 A certificate and its precertificate are separate records sharing `tbs_sha256`
 (the TBSCertificate without the SCT-list and poison extensions, as RFC 6962 and

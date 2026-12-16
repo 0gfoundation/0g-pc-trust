@@ -304,6 +304,15 @@ func TestLoadRejectsChangedRecords(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		"timestamp over meta.json, not cert.der": func(t *testing.T, root, dir string) {
+			meta, err := os.ReadFile(filepath.Join(dir, MetaName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := AddTimestamp(dir, fakeBundle(meta), now); err != nil {
+				t.Fatal(err)
+			}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
@@ -392,15 +401,15 @@ func TestTimestamps(t *testing.T) {
 	if HasTimestamp(dir) {
 		t.Fatal("a new record has a timestamp")
 	}
-	meta, err := os.ReadFile(MetaPath(dir))
+	der, err := os.ReadFile(filepath.Join(dir, CertName))
 	if err != nil {
 		t.Fatal(err)
 	}
-	name, err := AddTimestamp(dir, fakeBundle(meta), now)
+	name, err := AddTimestamp(dir, fakeBundle(der), now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := AddTimestamp(dir, fakeBundle(meta), now); err == nil {
+	if _, err := AddTimestamp(dir, fakeBundle(der), now); err == nil {
 		t.Fatal("a timestamp file was replaced")
 	}
 	if !HasTimestamp(dir) {

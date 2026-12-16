@@ -67,6 +67,14 @@ func TestRecordHistoryFilesAndTimestampsEveryIssuance(t *testing.T) {
 	if s.calls != len(iss) {
 		t.Fatalf("%d signings for %d records", s.calls, len(iss))
 	}
+	// What is signed is the certificate itself, so a timestamp's digest is its
+	// record's directory name, and signing it again after a lost push signs the
+	// same bytes.
+	for _, p := range s.paths {
+		if filepath.Base(p) != cthistory.CertName {
+			t.Fatalf("signed %s, want the record's %s", p, cthistory.CertName)
+		}
+	}
 	if _, err := os.Stat(filepath.Join(cthistory.DomainDir(root, domain), cthistory.IndexName)); err != nil {
 		t.Fatalf("no index: %v", err)
 	}
