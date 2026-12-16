@@ -23,7 +23,7 @@ from pc_gateway_verify.dstack.appcompose import Release
 from pc_gateway_verify.dstack.osimages import OsImage
 from pc_gateway_verify.gateway.archive import verify_archived_cert
 from pc_gateway_verify.gateway.record import STEPS, Config
-from pc_gateway_verify.gateway.store import MapStore
+from pc_gateway_verify.gateway.store import DirStore, MapStore
 
 
 def content(v: str) -> bytes:
@@ -166,3 +166,59 @@ def test_stand_in_without_a_release_list_is_incomplete():
     assert r.steps[5].outcome == "incomplete", r.steps[5].detail
     assert "not implemented" in r.steps[5].detail
     assert r.outcome == "incomplete"
+
+
+# A collateral or timestamp file that is listed but cannot be read (here a dangling
+# symlink) is one the check could not use: pcverify notes the read error and moves on to
+# the next file (evidence/archive.go checkQuote, quoteTimestamp). It is not a finding
+# against the record.
+@needs_e2ee
+def test_an_unreadable_file_is_passed_over(tmp_path):
+    v = load("positive-staging-side-b.json")
+    files, cfg = vector_input(v)
+    for p, b in files.files.items():
+        (tmp_path / p).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / p).write_bytes(b)
+    d = tmp_path / v["records"][0]["dir"]["cert_sha256"] / v["records"][0]["dir"]["quote_sha256"]
+    (cap,) = (d / "collateral").iterdir()
+    (stamp,) = (d / "timestamps").iterdir()
+
+    def v2():
+        r = verify_archived_cert(DirStore(str(tmp_path)), v["domain"], v["cert_sha256"], cfg).records[0]
+        return r.steps[1]
+
+    # Another, unreadable file next to each readable one: the readable one decides.
+    (d / "collateral/00000000T000000Z.json").symlink_to(tmp_path / "nowhere")
+    (d / "timestamps/00000000T000000Z.sigstore.json").symlink_to(tmp_path / "nowhere")
+    s = v2()
+    assert s.outcome == "pass", s.detail
+
+    # Only the unreadable timestamp: V2 runs, without a time for the quote.
+    stamp.unlink()
+    s = v2()
+    assert s.outcome == "incomplete", s.detail
+    assert "00000000T000000Z.sigstore.json: could not be read" in s.detail
+
+    # Only the unreadable capture: incomplete, not fail.
+    cap.unlink()
+    s = v2()
+    assert s.outcome == "incomplete", s.detail
+    assert s.detail == "00000000T000000Z.json: could not be read"
+
+
+# A link in the archive is not a directory: pcverify reads the tree through os.DirFS,
+# whose entries report a symlink as a symlink, so a linked record directory is not a
+# record (evidence/archive.go VerifyArchivedCert skips entries that are not
+# directories). Here the link points at a real record, which would otherwise be
+# counted twice.
+@needs_e2ee
+def test_a_linked_record_directory_is_not_a_record(tmp_path):
+    v = load("positive-staging-side-b.json")
+    files, cfg = vector_input(v)
+    for p, b in files.files.items():
+        (tmp_path / p).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / p).write_bytes(b)
+    cert = tmp_path / v["records"][0]["dir"]["cert_sha256"]
+    (cert / ("f" * 64)).symlink_to(cert / v["records"][0]["dir"]["quote_sha256"], target_is_directory=True)
+    res = verify_archived_cert(DirStore(str(tmp_path)), v["domain"], v["cert_sha256"], cfg)
+    assert [r.quote_sha256 for r in res.records] == [v["records"][0]["dir"]["quote_sha256"]]

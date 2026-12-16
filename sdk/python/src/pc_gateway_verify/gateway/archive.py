@@ -55,8 +55,12 @@ def _check_quote(store, d, raw, quote_json, not_before, cfg: Config, r: RecordRe
         return incomplete("the record has no collateral capture")
     fails, incompletes = [], []
     for n in names:
+        b = store.read(f"{d}/collateral/{n}")
+        if b is None:  # listed but unreadable: pcverify notes it and moves on
+            incompletes.append(f"{n}: could not be read")
+            continue
         try:
-            t = verify_archived(raw, store.read(f"{d}/collateral/{n}"), floor)
+            t = verify_archived(raw, b, floor)
         except CannotVerify as e:
             incompletes.append(f"{n}: {e}")
             continue
@@ -82,8 +86,12 @@ def _quote_timestamp(store, d, quote_json, cfg: Config, r: RecordResult) -> tupl
     digest = hashlib.sha256(quote_json).digest()
     why = []
     for n in names:
+        b = store.read(f"{d}/timestamps/{n}")
+        if b is None:
+            why.append(f"{n}: could not be read")
+            continue
         try:
-            t, signer = cfg.verify_timestamp(digest, store.read(f"{d}/timestamps/{n}"))
+            t, signer = cfg.verify_timestamp(digest, b)
         except Exception as e:
             why.append(f"{n}: {str(e).splitlines()[0] if str(e) else type(e).__name__}")
             continue
