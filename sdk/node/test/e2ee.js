@@ -8,8 +8,10 @@
 // Without it those tests are skipped; under CI they fail instead. A vector suite
 // that silently stops running is how two verifiers drift apart.
 
-import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
@@ -22,3 +24,14 @@ if (missing && ci) throw new Error(missing);
 
 // node:test's skip option for a test that reads 0g-pc-e2ee.
 export const skipWithoutE2ee = missing || false;
+
+/** A vector file's content: a blob by its digest, or base64. */
+export function content(v) {
+  if (v.startsWith('sha256:')) {
+    const h = v.slice(7);
+    const b = readFileSync(join(VECTORS, 'blobs', h));
+    assert.equal(createHash('sha256').update(b).digest('hex'), h, `blob ${h} does not hash to its name`);
+    return b;
+  }
+  return Buffer.from(v, 'base64');
+}
