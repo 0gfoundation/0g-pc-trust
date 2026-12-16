@@ -193,9 +193,12 @@ sync and async; the client tests drive the OpenAI and Anthropic clients through 
 
 `tests/test_capture_parity.py` holds pcverify's verdict on about 150 damaged or
 doctored versions of a vector's collateral capture, the one unsigned input of the
-offline check, and requires this verifier to give the same. After changing a case or
-moving `PCVERIFY_REF`, re-record them with `uv run python scripts/capture_parity.py`
-(needs Go; it runs pcverify's own code from the checkout).
+offline check, and requires this verifier to give the same.
+`tests/test_appcompose_parity.py` does the same for about 110 versions of its
+app-compose.json, which only its digest authenticates: the gateway's operator writes it.
+After changing a case or moving `PCVERIFY_REF`, re-record them with
+`uv run python scripts/capture_parity.py` and `scripts/appcompose_parity.py` (needs Go;
+they run pcverify's own code from the checkout).
 
 ## Platforms
 
