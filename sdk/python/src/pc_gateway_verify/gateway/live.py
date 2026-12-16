@@ -182,6 +182,10 @@ class GatewayVerifier:
                 os_images=self.os_images,
                 releases=self.releases,
                 load_releases=_releases_not_implemented,
+                # A compose missing from a list given once may be a newer release: as
+                # sdk/node does with a list read before the check began, that is
+                # incomplete, not failed. It has no newer list to read.
+                reload_releases=_fixed_release_list,
             )
             r = verify_record(
                 domain=domain,
@@ -303,6 +307,10 @@ class GatewayVerifier:
             except _WrongReplica as e:
                 last = e.got
         raise RuntimeError(f"could not reach the replica serving certificate {cert_sha256} (last: {last})")
+
+
+def _fixed_release_list():
+    raise LookupError("releases= is a fixed list: a release published after it cannot be found")
 
 
 def _releases_not_implemented():

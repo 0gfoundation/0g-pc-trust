@@ -68,19 +68,23 @@ def check_proxy(proxy) -> None:
 
 def proxy_for(host: str, proxy, trust_env: bool):
     """The proxy a connection to host uses: `proxy` if given; else, with trust_env, the
-    environment's (HTTPS_PROXY, ALL_PROXY, NO_PROXY); else none."""
+    environment's (HTTPS_PROXY, ALL_PROXY, NO_PROXY; the system's where those are unset),
+    read as httpx reads them; else none."""
     if proxy is not None:
         check_proxy(proxy)
         return proxy
     if not trust_env:
         return None
-    env = urllib.request.getproxies_environment()
+    env = urllib.request.getproxies()
     if urllib.request.proxy_bypass_environment(host, env):
         return None
     p = env.get("https") or env.get("all")
-    if p:
-        check_proxy(p)
-    return p or None
+    if not p:
+        return None
+    if "://" not in p:
+        p = f"http://{p}"  # HTTPS_PROXY=host:port, as httpx takes it
+    check_proxy(p)
+    return p
 
 
 def proxy_tls_host(proxy) -> str | None:

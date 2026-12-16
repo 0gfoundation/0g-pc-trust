@@ -29,9 +29,8 @@ class CannotVerify(Exception):
 
 
 def iso(s: float) -> str:
-    d = datetime.fromtimestamp(s, timezone.utc)
-    out = d.strftime("%Y-%m-%dT%H:%M:%S")
-    ms = int(round((s - math.floor(s)) * 1000))
+    secs, ms = divmod(int(round(s * 1000)), 1000)
+    out = datetime.fromtimestamp(secs, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
     return f"{out}.{ms:03d}Z" if ms else f"{out}Z"
 
 

@@ -14,15 +14,24 @@ from .gateway.errors import GatewayError, GatewayRefused
 from .gateway.live import GatewayVerifier
 
 _REFUSED_CLIENT_OPTIONS = {
-    "transport": "it would replace the check",
-    "mounts": "a mounted transport would bypass the check",
+    "transport": "it would replace the check. Use GatewayTransport in a client of your own",
+    "mounts": "a mounted transport would bypass the check. Use GatewayTransport in a client of your own",
+    "proxies": "httpx before 0.28 mounts an unchecked transport for it. Use proxy=",
 }
 
 
 def refuse_client_options(kwargs: dict) -> None:
     for k, why in _REFUSED_CLIENT_OPTIONS.items():
         if k in kwargs:
-            raise TypeError(f"{k} cannot be given here: {why}. Use GatewayTransport in a client of your own")
+            raise TypeError(f"{k} cannot be given here: {why}")
+
+
+def require_only_the_check(client) -> None:
+    """A client must route every request through its checked transport: refuse one that
+    mounted another (an option this module does not know about)."""
+    mounted = [str(p.pattern) for p, t in getattr(client, "_mounts", {}).items() if t is not None]
+    if mounted:
+        raise TypeError(f"the client mounted transports that bypass the check ({', '.join(mounted)})")
 
 
 class _Base:
