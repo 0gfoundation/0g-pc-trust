@@ -126,6 +126,7 @@ def cases(raw: bytes) -> dict[str, bytes]:
     put("dcf_mongolian_vowel_separator", swap("docker_compose_file", "᠎"))
     put("dcf_byte_order_mark", swap("docker_compose_file", "﻿"))
     put("dcf_escaped_nul", swap("docker_compose_file", "\x00"))
+    put("dcf_next_line", swap("docker_compose_file", "\x85"))
 
     # The comparison with a release.
     put("dcf_other_release", swap("docker_compose_file", OTHER))
@@ -252,6 +253,7 @@ EXPECTED = {
     'dcf_long_s': 'release genuine',
     'dcf_mixed_case': 'release genuine',
     'dcf_mongolian_vowel_separator': 'unreleased',
+    'dcf_next_line': 'no docker-compose',
     'dcf_no_final_newline': 'release genuine',
     'dcf_no_underscores': 'no docker-compose',
     'dcf_null': 'no docker-compose',
