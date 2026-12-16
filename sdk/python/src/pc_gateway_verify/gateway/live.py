@@ -149,7 +149,15 @@ class GatewayVerifier:
             if timeout is None:
                 self._run(key, fut)
             else:
-                threading.Thread(target=self._run, args=(key, fut), name=f"pc-gateway-verify {domain}", daemon=True).start()
+                try:
+                    threading.Thread(target=self._run, args=(key, fut), name=f"pc-gateway-verify {domain}", daemon=True).start()
+                except BaseException as e:
+                    # Not left in flight: whoever joined it gets this, and the next call
+                    # starts afresh.
+                    with self._lock:
+                        self._inflight.pop(key, None)
+                    fut.set_exception(e)
+                    raise
         try:
             result = fut.result(None if timeout is None else max(timeout, 0))
         except _WaitTimeout:

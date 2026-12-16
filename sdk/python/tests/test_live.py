@@ -167,6 +167,22 @@ def test_a_wait_that_times_out_leaves_the_check_to_the_next_caller():
         CountingVerifier("attested", delay=0.5).ensure(DOMAIN, "ab" * 32, timeout=-1)
 
 
+# A check whose thread could not start is not left in flight for the next caller to wait on.
+def test_a_check_that_could_not_start_is_not_waited_on(monkeypatch):
+    class NoThread(threading.Thread):
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    v = CountingVerifier("attested")
+    with monkeypatch.context() as m:
+        m.setattr(threading, "Thread", NoThread)
+        with pytest.raises(RuntimeError):
+            v.ensure(DOMAIN, "ab" * 32, timeout=1)
+    t0 = time.monotonic()
+    assert v.ensure(DOMAIN, "ab" * 32, timeout=1).status == "attested"
+    assert time.monotonic() - t0 < 0.5 and v.runs == 1
+
+
 def slow_evidence_gateway(ca, tmp_path, seconds):
     served = ca.issue(DOMAIN)
     gw = Gateway([served.context(tmp_path, "a")], delays={"/evidences/sha256sum.txt": seconds}).start()

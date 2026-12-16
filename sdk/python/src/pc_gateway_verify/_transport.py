@@ -158,12 +158,15 @@ class AsyncTransportMixin(_Base):
                 return
             # The verifier blocks (its reads, and other callers' checks of the same
             # certificate): in a worker thread, so the event loop keeps running. It
-            # returns by the deadline, so the thread does too.
+            # returns by the deadline, so the thread does too. The thread is not one of
+            # the app's default pool: waiting for a free one would not be bounded.
+            import anyio
             import anyio.to_thread
 
             try:
                 await anyio.to_thread.run_sync(
-                    functools.partial(verifier.ensure, domain, sha, timeout=_left(deadline)), abandon_on_cancel=True
+                    functools.partial(verifier.ensure, domain, sha, timeout=_left(deadline)), abandon_on_cancel=True,
+                    limiter=anyio.CapacityLimiter(1),
                 )
             except GatewayError:
                 raise
