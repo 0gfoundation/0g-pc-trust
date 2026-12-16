@@ -157,10 +157,17 @@ describe('the answer /check/ gives', () => {
     const late = lookup(data, q('mainnet', '2027-04-01T00:00:00Z', 'blue'))
     expect(late?.kind === 'archived' && late.outside).toBe('after')
     const early = lookup(data, q('mainnet', '2026-11-01T00:00:00Z', 'blue'))
-    expect(early?.kind === 'archived' && early.outside).toBe('before')
+    expect(early?.kind === 'archived' && [early.outside, early.notices]).toEqual([
+      'before',
+      [{ tone: 'warn', text: 'That time is before this certificate became valid (2026-12-01 00:00 UTC), so the request cannot have used it. Check the time or the fingerprint.' }],
+    ])
     // Another environment's certificate: the answer says so by cert.env.
     const other = lookup(data, q('mainnet', null, 'sblue'))
-    expect(other?.kind === 'archived' && [other.env, other.cert.env]).toEqual(['mainnet', 'staging'])
+    expect(other?.kind === 'archived' && [other.env, other.cert.env, other.notices]).toEqual([
+      'mainnet',
+      'staging',
+      [{ tone: 'info', text: 'This certificate is for router-api-staging.0g.ai (staging), not the service you chose.' }],
+    ])
   })
 
   it('says what accounts for a certificate on file that no archive holds', () => {
@@ -179,7 +186,11 @@ describe('the answer /check/ gives', () => {
     expect(wild?.kind === 'on_file' && wild.text).toContain('It is for *.0g.ai. Whoever holds it can serve router-api-staging.0g.ai')
     // A staging lookup for a certificate on file only for mainnet.
     const elsewhere = lookup(data, q('staging', null, 'listed'))
-    expect(elsewhere?.kind === 'on_file' && [elsewhere.env, elsewhere.foundIn]).toEqual(['staging', 'mainnet'])
+    expect(elsewhere?.kind === 'on_file' && [elsewhere.env, elsewhere.foundIn, elsewhere.notices]).toEqual([
+      'staging',
+      'mainnet',
+      [{ tone: 'info', text: 'This certificate is on file for the mainnet service, not the one you chose.' }],
+    ])
   })
 
   it('lists what could have served a request at a time, and the versions', () => {

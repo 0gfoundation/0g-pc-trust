@@ -103,6 +103,14 @@ function outside(t, notBefore, notAfter) {
         return null;
     return t < new Date(notBefore) ? 'before' : 'after';
 }
+function outsideNotice(o, notBefore, notAfter) {
+    if (!o)
+        return [];
+    const why = o === 'before'
+        ? `That time is before this certificate became valid (${fmtUTC(notBefore)})`
+        : `That time is after this certificate expired (${fmtUTC(notAfter)})`;
+    return [{ tone: 'warn', text: `${why}, so the request cannot have used it. Check the time or the fingerprint.` }];
+}
 const plural = (n, one, many) => (n === 1 ? one : many);
 /**
  * The answer /check/ gives: a fingerprint names a certificate (the archive's first,
@@ -116,8 +124,11 @@ export function lookup(data, q) {
         const fp = q.fp;
         const found = findInHistory(data.history, q.env, fp);
         const hit = data.certs.find((c) => c.sha === fp) ?? (found ? data.certs.find((c) => c.env === found.env && shasOf(found.c).includes(c.sha)) : undefined);
-        if (hit)
-            return { kind: 'archived', env: q.env, domain, cert: hit, outside: outside(q.t, hit.notBefore, hit.notAfter) };
+        if (hit) {
+            const o = outside(q.t, hit.notBefore, hit.notAfter);
+            const other = hit.env !== q.env ? [{ tone: 'info', text: `This certificate is for ${hit.domain} (${hit.env}), not the service you chose.` }] : [];
+            return { kind: 'archived', env: q.env, domain, cert: hit, outside: o, notices: [...other, ...outsideNotice(o, hit.notBefore, hit.notAfter)] };
+        }
         if (found)
             return onFileAnswer(q, domain, found);
         return {
@@ -162,13 +173,16 @@ function onFileAnswer(q, domain, found) {
                     ? `It is logged in Certificate Transparency for ${names}, but it was neither obtained inside a gateway machine nor listed with a reason. If your connection used it, report it.`
                     : c.reason || '';
     }
+    const o = outside(q.t, c.not_before, c.not_after);
+    const other = found.env !== q.env ? [{ tone: 'info', text: `This certificate is on file for the ${found.env} service, not the one you chose.` }] : [];
     return {
         kind: 'on_file',
         env: q.env,
         domain,
         foundIn: found.env,
         cert: c,
-        outside: outside(q.t, c.not_before, c.not_after),
+        outside: o,
+        notices: [...other, ...outsideNotice(o, c.not_before, c.not_after)],
         tone: st.tone || 'warn',
         headline,
         text,
