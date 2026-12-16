@@ -177,9 +177,9 @@ function RichList({ certs }: { certs: CertSummary[] }) {
   )
 }
 
-function CTRow({ c }: { c: CTCert }) {
+export function CTRow({ c, note }: { c: CTCert; note?: string }) {
   const st = CT_STATUS[c.status]
-  const why = c.status === 'wildcard_gap' ? c.dns_names.join(', ') : c.reason
+  const why = [c.status === 'wildcard_gap' ? c.dns_names.join(', ') : c.reason, note].filter(Boolean).join('; ')
   // A one-line certificate has no page of its own here (one with a bundle of its own
   // is shown in full instead), so it links to its CT entry.
   return (

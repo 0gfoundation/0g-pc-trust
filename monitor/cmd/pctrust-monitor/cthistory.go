@@ -40,14 +40,7 @@ const historyStampWindow = 7 * 24 * time.Hour
 // removed later, and a run later loses nothing of that.
 func recordHistory(ctx context.Context, root, domain string, iss []ct.Issuance, signer stamp.Signer, now time.Time) int {
 	bad := 0
-	report := func(fail bool, format string, a ...any) {
-		level := "warn"
-		if fail {
-			level = "FAIL"
-			bad++
-		}
-		fmt.Fprintf(os.Stderr, "%s: ct-history %s: %s\n", level, domain, fmt.Sprintf(format, a...))
-	}
+	report := historyReporter(domain, &bad)
 	written := map[string]bool{}
 	for _, is := range iss {
 		if is.CertDER == "" {
@@ -95,25 +88,7 @@ func recordHistory(ctx context.Context, root, domain string, iss []ct.Issuance, 
 	}
 	// A record that no longer checks fails the run, every run until it is repaired,
 	// and keeps none of the others from being timestamped and indexed.
-	for _, b := range broken {
-		report(true, "%v", b)
-	}
-	// What this build reads differently from the one that filed a record only
-	// warns, once per kind: meta.json is never rewritten, so after a Go upgrade
-	// every older record says the same thing on every run.
-	var kinds []string
-	warned := map[string][]string{}
-	for _, e := range entries {
-		for _, w := range e.Warnings {
-			if warned[w] == nil {
-				kinds = append(kinds, w)
-			}
-			warned[w] = append(warned[w], e.Dir)
-		}
-	}
-	for _, w := range kinds {
-		report(false, "%d record(s), e.g. %s: %s", len(warned[w]), warned[w][0], w)
-	}
+	reportLoad(report, entries, broken)
 	if signer != nil {
 		type job struct {
 			dir          string
@@ -167,4 +142,40 @@ func recordHistory(ctx context.Context, root, domain string, iss []ct.Issuance, 
 		fmt.Printf("%s/%s: updated\n", cthistory.DomainDir(root, domain), cthistory.IndexName)
 	}
 	return bad
+}
+
+// historyReporter prints a line about domain's history to stderr, and counts it in
+// *bad when it fails the run.
+func historyReporter(domain string, bad *int) func(fail bool, format string, a ...any) {
+	return func(fail bool, format string, a ...any) {
+		level := "warn"
+		if fail {
+			level = "FAIL"
+			*bad++
+		}
+		fmt.Fprintf(os.Stderr, "%s: ct-history %s: %s\n", level, domain, fmt.Sprintf(format, a...))
+	}
+}
+
+// reportLoad reports what cthistory.Load says about the records: each one that no
+// longer checks fails, and what this build reads differently from the one that
+// filed a record only warns, once per kind: meta.json is never rewritten, so after
+// a Go upgrade every older record says the same thing on every run.
+func reportLoad(report func(fail bool, format string, a ...any), entries []cthistory.Entry, broken []*cthistory.RecordError) {
+	for _, b := range broken {
+		report(true, "%v", b)
+	}
+	var kinds []string
+	warned := map[string][]string{}
+	for _, e := range entries {
+		for _, w := range e.Warnings {
+			if warned[w] == nil {
+				kinds = append(kinds, w)
+			}
+			warned[w] = append(warned[w], e.Dir)
+		}
+	}
+	for _, w := range kinds {
+		report(false, "%d record(s), e.g. %s: %s", len(warned[w]), warned[w][0], w)
+	}
 }
