@@ -270,8 +270,10 @@ What a reader has to take on trust, and what not:
   and its summary (names, validity, issuer, serial, public key, `tbs_sha256`,
   precertificate or not) is derived from `cert.der` alone, not from what Cert
   Spotter says about it. Every run reloads the history and fails if a record does
-  not; such a record is reported and left out of `index.json` on every run until it
-  is repaired, and keeps none of the others from being timestamped and indexed.
+  not. Such a record is reported on every run until it is repaired, keeps its last
+  listing in `index.json` marked with a `problem`, so the certificate does not drop
+  out of the index, and keeps none of the others from being timestamped and
+  indexed.
 - **That a record is genuine is not shown here, only checkable.** A DER is filed
   only when its SHA-256 is the one Cert Spotter lists it under, but the monitor
   checks no CA signature and no log inclusion itself, and neither does reloading:
