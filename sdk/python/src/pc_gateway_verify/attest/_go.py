@@ -16,6 +16,7 @@ options; the rules here are that combination's, checked against it case by case
 tell the two apart: nesting deeper than Python's parser recurses into."""
 
 import base64
+import codecs
 import json
 import re
 
@@ -60,11 +61,28 @@ def _scrub(v):
     return v
 
 
+def _byte_by_byte(e: UnicodeError):
+    """U+FFFD for the first byte that is not UTF-8, then decoding goes on from the next
+    one, as Go's utf8.DecodeRune does: b"\\xe2\\x82" is two of them, where Python's
+    "replace" makes it one."""
+    if not isinstance(e, UnicodeDecodeError):
+        raise e
+    return "\ufffd", e.start + 1
+
+
+codecs.register_error("pc_gateway_verify.go_utf8", _byte_by_byte)
+
+
+def utf8(b: bytes) -> str:
+    """b as a Go string converted to runes: each byte that is not UTF-8 reads as U+FFFD."""
+    return bytes(b).decode("utf-8", "pc_gateway_verify.go_utf8")
+
+
 def loads(b: bytes):
-    """Parses b as encoding/json does: invalid UTF-8 inside a string, and a lone
-    surrogate escape, read as U+FFFD; NaN and Infinity are not JSON. Objects come back
-    as Obj, numbers as IntLit or FracLit."""
-    text = bytes(b).decode("utf-8", "replace")
+    """Parses b as encoding/json does: each byte of invalid UTF-8 inside a string, and a
+    lone surrogate escape, read as U+FFFD; NaN and Infinity are not JSON. Objects come
+    back as Obj, numbers as IntLit or FracLit."""
+    text = utf8(b)
     try:
         return _scrub(json.loads(text, object_pairs_hook=Obj, parse_int=IntLit, parse_float=FracLit,
                                  parse_constant=_no_constant))
@@ -90,6 +108,15 @@ def members(obj: Obj, *fields: str):
         f = by.get(fold(k))
         if f is not None:
             yield f, v
+
+
+# unicode.IsSpace, which strings.TrimSpace trims: Python's str.strip() also takes the
+# information separators U+001C..U+001F.
+_GO_SPACE = "\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+
+
+def trim_space(s: str) -> str:
+    return s.strip(_GO_SPACE)
 
 
 def struct(v, what: str) -> Obj | None:

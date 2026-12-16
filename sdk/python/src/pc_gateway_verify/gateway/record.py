@@ -313,7 +313,7 @@ def _check_code_identity(td: TdReport, log, read_app_compose, cfg: Config, r: Re
         return fail(f"compose hash {r.compose_hash}: its app-compose runs no docker-compose, so it matches no release")
     if ac.error:
         return incomplete(f"app-compose/{r.compose_hash}.json: {ac.error}")
-    label = match_compose(ac.app_compose["docker_compose_file"], releases)
+    label = match_compose(ac.docker_compose_file, releases)
     # A verifier that keeps its list does not call a compose unreleased on a list read
     # before the check began: the release may be newer than the list. reload_releases
     # gives a list read since then, or raises saying why there is none.
@@ -325,7 +325,7 @@ def _check_code_identity(td: TdReport, log, read_app_compose, cfg: Config, r: Re
                               f"older than its release, and no newer list is available: {e}")
         if newer and newer is not releases:
             cfg.releases = newer
-            label = match_compose(ac.app_compose["docker_compose_file"], newer)
+            label = match_compose(ac.docker_compose_file, newer)
     if not label:
         return fail(f"compose hash {r.compose_hash} is not a published release ({', '.join(x.label for x in cfg.releases)})")
     r.release = label
