@@ -320,6 +320,39 @@ async def test_async_attested_and_unattested(flavor, ca, certs, gateway):
     assert len(gateway.requests) == 2
 
 
+# The check does not queue for the app's default worker threads: with all of them busy,
+# a wait for one would outlast any connect timeout.
+@pytest.mark.anyio
+async def test_async_the_check_takes_no_thread_from_the_apps_pool(flavor, ca, certs, gateway):
+    import anyio
+    import anyio.to_thread
+
+    mod, lib = flavor
+    v = FakeVerifier({certs["gw"].sha256})
+    limiter = anyio.to_thread.current_default_thread_limiter()
+    tokens, limiter.total_tokens = limiter.total_tokens, 1
+    held, done = anyio.Event(), anyio.Event()
+
+    async def busy():
+        async with limiter:
+            held.set()
+            await done.wait()
+
+    try:
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(busy)
+            await held.wait()
+            try:
+                async with mod.AsyncClient(domains=[DOMAIN], verifier=v, verify=ca.client_context(), trust_env=False) as c:
+                    with anyio.fail_after(3):
+                        r = await c.get(url(gateway), timeout=lib.Timeout(30, connect=1))
+                assert r.status_code == 200
+            finally:
+                done.set()
+    finally:
+        limiter.total_tokens = tokens
+
+
 @pytest.mark.anyio
 async def test_async_through_a_connect_tunnel_and_an_inspecting_proxy(flavor, ca, certs, gateway):
     mod, lib = flavor
