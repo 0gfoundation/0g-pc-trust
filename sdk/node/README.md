@@ -42,6 +42,15 @@ round of fetches per certificate, not per request. A failed verdict is not kept.
 Runnable: [`examples/openai.mjs`](examples/openai.mjs), and behind a proxy
 [`examples/proxy.mjs`](examples/proxy.mjs).
 
+The check is part of connecting, so it has the connection's connect timeout (undici's
+`connectTimeout`, 10 s unless you pass another to `createGatewayFetch`), counted from
+the start of the connection. A check that takes longer fails the request with a
+`GatewayCheckTimeout`, which is undici's `ConnectTimeoutError`, and nothing is sent. The
+check itself goes on and its verdict is kept, so a retry uses it (the OpenAI client
+retries a connection error twice by default). To keep the first check off the first
+request, run it before: `await verifier.ensure('router-api.0g.ai')`, with that
+`verifier` passed to `createGatewayFetch({ verifier })`.
+
 ```sh
 npx pc-gateway-verify router-api.0g.ai    # the same check, from a shell
 ```
