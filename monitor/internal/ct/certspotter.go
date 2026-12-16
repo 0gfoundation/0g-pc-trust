@@ -35,6 +35,10 @@ type Issuance struct {
 		FriendlyName string `json:"friendly_name"`
 		Name         string `json:"name"`
 	} `json:"issuer"`
+	// CertDER is the base64 DER of the certificate, or of its precertificate while
+	// the certificate is not known (Cert Spotter's cert_der). Only when the client
+	// asks for it.
+	CertDER string `json:"cert_der,omitempty"`
 }
 
 // Client queries Cert Spotter.
@@ -42,6 +46,8 @@ type Client struct {
 	HTTP     *http.Client
 	Endpoint string // DefaultEndpoint if empty
 	Token    string // optional API token; unauthenticated use is rate limited
+	// CertDER also fetches each issuance's DER (Issuance.CertDER).
+	CertDER bool
 }
 
 // Issuances returns every unexpired certificate valid for domain, including
@@ -60,6 +66,9 @@ func (c *Client) Issuances(ctx context.Context, domain string) ([]Issuance, erro
 		q.Set("match_wildcards", "true")
 		q.Add("expand", "dns_names")
 		q.Add("expand", "issuer")
+		if c.CertDER {
+			q.Add("expand", "cert_der")
+		}
 		if after != "" {
 			q.Set("after", after)
 		}

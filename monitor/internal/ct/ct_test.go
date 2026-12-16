@@ -113,6 +113,28 @@ func TestIssuancesPaginates(t *testing.T) {
 	}
 }
 
+func TestIssuancesAsksForTheDEROnlyWhenTold(t *testing.T) {
+	var asked []bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		der := false
+		for _, e := range r.URL.Query()["expand"] {
+			der = der || e == "cert_der"
+		}
+		asked = append(asked, der)
+		w.Write([]byte("[]"))
+	}))
+	defer srv.Close()
+	for _, want := range []bool{false, true} {
+		c := &Client{HTTP: srv.Client(), Endpoint: srv.URL, CertDER: want}
+		if _, err := c.Issuances(context.Background(), domain); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(asked) != 2 || asked[0] || !asked[1] {
+		t.Fatalf("expand=cert_der asked: %v, want [false true]", asked)
+	}
+}
+
 func TestIssuancesReportsRateLimit(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", "60")

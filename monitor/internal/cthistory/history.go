@@ -1,0 +1,380 @@
+// Package cthistory keeps every certificate Certificate Transparency has shown for a
+// gateway domain, so that the set valid at a past moment can still be listed after
+// they expire. The CT search the monitor uses (Cert Spotter) lists only unexpired
+// certificates, and every certificate is unexpired for its whole life, so filing
+// each one a run sees loses none issued after filing began.
+//
+// The records are written next to the evidence archive (normally a checkout of
+// 0g-pc-records' evidence branch):
+//
+//	ct-history/<domain>/
+//	    <cert_sha256>/
+//	        cert.der                         the certificate or precertificate, byte for byte
+//	        meta.json                        when it was first seen, where, and what the DER says
+//	        timestamps/<time>.sigstore.json  a Sigstore timestamp over meta.json
+//	    index.json                           every record, regenerated each run
+//
+// A record holds what a CA signed, so it cannot be made up; its directory is the
+// SHA-256 of cert.der and its summary is derived from cert.der, so Load rejects a
+// record that does not match its own bytes. What the records cannot show is that
+// none is missing: that is checked against Certificate Transparency itself, which
+// anyone can read. The timestamps make a record removed after the fact detectable,
+// since its transparency-log entry stays.
+//
+// A certificate and its precertificate are two records with the same tbs_sha256.
+// cert.der and meta.json are written once and never changed; timestamps are added.
+package cthistory
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/0gfoundation/0g-pc-trust/monitor/internal/archive"
+	"github.com/0gfoundation/0g-pc-trust/monitor/internal/stamp"
+)
+
+// Names in the layout.
+const (
+	TopDir       = "ct-history"
+	CertName     = "cert.der"
+	MetaName     = "meta.json"
+	IndexName    = "index.json"
+	TimestampDir = "timestamps"
+)
+
+// ErrNotCovered: the certificate does not name the domain, nor a wildcard covering it.
+var ErrNotCovered = errors.New("the certificate does not cover the domain")
+
+// Summary is what a record's DER says, derived from it alone.
+type Summary struct {
+	CertSHA256 string `json:"cert_sha256"`
+	// TBSSHA256 is shared by a certificate and its precertificate (see TBSSHA256).
+	TBSSHA256  string    `json:"tbs_sha256"`
+	Precert    bool      `json:"precert"`
+	SPKISHA256 string    `json:"spki_sha256"`
+	Serial     string    `json:"serial"`
+	Issuer     string    `json:"issuer"`
+	DNSNames   []string  `json:"dns_names"`
+	NotBefore  time.Time `json:"not_before"`
+	NotAfter   time.Time `json:"not_after"`
+}
+
+// Summarize derives a Summary from a DER certificate or precertificate.
+func Summarize(der []byte) (*Summary, error) {
+	c, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, err
+	}
+	tbs, err := TBSSHA256(der)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(der)
+	spki := sha256.Sum256(c.RawSubjectPublicKeyInfo)
+	names := append([]string{}, c.DNSNames...)
+	return &Summary{
+		CertSHA256: hex.EncodeToString(sum[:]),
+		TBSSHA256:  tbs,
+		Precert:    isPrecert(c.Extensions),
+		SPKISHA256: hex.EncodeToString(spki[:]),
+		Serial:     fmt.Sprintf("%x", c.SerialNumber),
+		Issuer:     c.Issuer.String(),
+		DNSNames:   names,
+		NotBefore:  c.NotBefore.UTC(),
+		NotAfter:   c.NotAfter.UTC(),
+	}, nil
+}
+
+// Covers reports whether a certificate naming names is valid for domain: it names
+// the domain itself, or a wildcard whose single label the domain fills.
+func Covers(names []string, domain string) bool {
+	domain = strings.ToLower(strings.TrimSuffix(domain, "."))
+	for _, n := range names {
+		n = strings.ToLower(strings.TrimSuffix(n, "."))
+		if n == domain {
+			return true
+		}
+		if parent, ok := strings.CutPrefix(n, "*."); ok {
+			if label, rest, found := strings.Cut(domain, "."); found && label != "" && rest == parent {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Meta is written next to a record's DER.
+type Meta struct {
+	FirstSeen time.Time `json:"first_seen"`
+	// Source says where the DER came from, e.g. the Cert Spotter issuance id.
+	Source  string   `json:"source"`
+	Summary *Summary `json:"summary"`
+}
+
+// DomainDir is the directory holding every record for domain.
+func DomainDir(root, domain string) string {
+	return filepath.Join(root, TopDir, domain)
+}
+
+// Dir is where the record of the DER with SHA-256 certSHA256 is filed.
+func Dir(root, domain, certSHA256 string) string {
+	return filepath.Join(DomainDir(root, domain), certSHA256)
+}
+
+// Store files der for domain unless it is on file already, and reports whether it
+// wrote anything. A DER that does not cover the domain is refused with
+// ErrNotCovered. The record is written to a temporary directory and renamed into
+// place, so a crash never leaves a partial one.
+func Store(root, domain string, der []byte, source string, now time.Time) (s *Summary, wrote bool, err error) {
+	if s, err = Summarize(der); err != nil {
+		return nil, false, err
+	}
+	if !Covers(s.DNSNames, domain) {
+		return s, false, fmt.Errorf("%w: %s names %s", ErrNotCovered, s.CertSHA256, strings.Join(s.DNSNames, ", "))
+	}
+	dir := Dir(root, domain, s.CertSHA256)
+	if _, err := os.Stat(dir); err == nil {
+		return s, false, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return s, false, err
+	}
+	parent := filepath.Dir(dir)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return s, false, err
+	}
+	tmp, err := os.MkdirTemp(parent, ".incoming-")
+	if err != nil {
+		return s, false, err
+	}
+	defer os.RemoveAll(tmp)
+	meta, err := json.MarshalIndent(Meta{FirstSeen: now.UTC(), Source: source, Summary: s}, "", "  ")
+	if err != nil {
+		return s, false, err
+	}
+	if err := os.WriteFile(filepath.Join(tmp, CertName), der, 0o644); err != nil {
+		return s, false, err
+	}
+	if err := os.WriteFile(filepath.Join(tmp, MetaName), append(meta, '\n'), 0o644); err != nil {
+		return s, false, err
+	}
+	if err := os.Rename(tmp, dir); err != nil {
+		return s, false, err
+	}
+	return s, true, nil
+}
+
+// Entry is one record, re-derived from its bytes.
+type Entry struct {
+	Dir       string
+	Summary   *Summary
+	FirstSeen time.Time
+	// Timestamps names the files in timestamps/, oldest first.
+	Timestamps []string
+}
+
+// Load re-checks every record for domain: its directory is the SHA-256 of its DER,
+// the DER covers the domain, meta.json's summary is what the DER says, and every
+// timestamp is a Sigstore bundle over meta.json. A record that fails any of these
+// has been changed after it was written, and is an error.
+func Load(root, domain string) ([]Entry, error) {
+	base := DomainDir(root, domain)
+	ents, err := os.ReadDir(base)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []Entry
+	for _, d := range ents {
+		if !d.IsDir() || strings.HasPrefix(d.Name(), ".") {
+			continue
+		}
+		e, err := loadOne(filepath.Join(base, d.Name()), d.Name(), domain)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", filepath.Join(base, d.Name()), err)
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+func loadOne(dir, name, domain string) (Entry, error) {
+	der, err := os.ReadFile(filepath.Join(dir, CertName))
+	if err != nil {
+		return Entry{}, err
+	}
+	s, err := Summarize(der)
+	if err != nil {
+		return Entry{}, fmt.Errorf("%s: %w", CertName, err)
+	}
+	if s.CertSHA256 != name {
+		return Entry{}, fmt.Errorf("holds a DER with SHA-256 %s", s.CertSHA256)
+	}
+	if !Covers(s.DNSNames, domain) {
+		return Entry{}, ErrNotCovered
+	}
+	mb, err := os.ReadFile(filepath.Join(dir, MetaName))
+	if err != nil {
+		return Entry{}, err
+	}
+	var m Meta
+	if err := json.Unmarshal(mb, &m); err != nil {
+		return Entry{}, fmt.Errorf("%s: %w", MetaName, err)
+	}
+	if m.Summary == nil || m.FirstSeen.IsZero() {
+		return Entry{}, fmt.Errorf("%s: no summary or first_seen", MetaName)
+	}
+	got, _ := json.Marshal(m.Summary)
+	want, _ := json.Marshal(s)
+	if !bytes.Equal(got, want) {
+		return Entry{}, fmt.Errorf("%s: summary is not what %s says", MetaName, CertName)
+	}
+	e := Entry{Dir: dir, Summary: s, FirstSeen: m.FirstSeen.UTC()}
+	for _, ts := range timestampNames(dir) {
+		b, err := os.ReadFile(filepath.Join(dir, TimestampDir, ts))
+		if err != nil {
+			return Entry{}, err
+		}
+		if err := stamp.Check(b, mb); err != nil {
+			return Entry{}, fmt.Errorf("%s/%s: %w", TimestampDir, ts, err)
+		}
+		e.Timestamps = append(e.Timestamps, ts)
+	}
+	return e, nil
+}
+
+// timestampNames lists a record's timestamp files, oldest first (by name).
+func timestampNames(dir string) []string {
+	ents, err := os.ReadDir(filepath.Join(dir, TimestampDir))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range ents {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), archive.TimestampSuffix) && !strings.HasPrefix(e.Name(), ".") {
+			out = append(out, e.Name())
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// HasTimestamp reports whether the record in dir has at least one timestamp.
+func HasTimestamp(dir string) bool {
+	return len(timestampNames(dir)) > 0
+}
+
+// MetaPath is the file a record's timestamps sign.
+func MetaPath(dir string) string {
+	return filepath.Join(dir, MetaName)
+}
+
+// AddTimestamp files a timestamp (a Sigstore bundle over the record's meta.json)
+// obtained at now, and returns its name. It never replaces a file.
+func AddTimestamp(dir string, b []byte, now time.Time) (string, error) {
+	if err := os.MkdirAll(filepath.Join(dir, TimestampDir), 0o755); err != nil {
+		return "", err
+	}
+	name := archive.TimestampFileName(now)
+	dst := filepath.Join(dir, TimestampDir, name)
+	if _, err := os.Lstat(dst); err == nil {
+		return "", fmt.Errorf("%s already exists", dst)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	return name, writeFile(dst, b)
+}
+
+// Index lists every record for one domain, so a reader that can fetch files by path
+// but cannot list directories finds them all. It is derived from the records and
+// rewritten whenever they change; nothing in it is evidence.
+type Index struct {
+	Version int           `json:"version"`
+	Domain  string        `json:"domain"`
+	Records []IndexRecord `json:"records"`
+}
+
+// IndexRecord is one record: <cert_sha256>/ under the domain.
+type IndexRecord struct {
+	Summary
+	FirstSeen  time.Time `json:"first_seen"`
+	Timestamps []string  `json:"timestamps,omitempty"`
+}
+
+const indexVersion = 1
+
+// BuildIndex derives the index for domain from what is on file. It fails when Load
+// does, so an index is never written over records that do not check.
+func BuildIndex(root, domain string) (*Index, error) {
+	entries, err := Load(root, domain)
+	if err != nil {
+		return nil, err
+	}
+	idx := &Index{Version: indexVersion, Domain: domain, Records: []IndexRecord{}}
+	for _, e := range entries {
+		idx.Records = append(idx.Records, IndexRecord{Summary: *e.Summary, FirstSeen: e.FirstSeen, Timestamps: e.Timestamps})
+	}
+	sort.Slice(idx.Records, func(i, j int) bool {
+		a, b := idx.Records[i], idx.Records[j]
+		if !a.NotBefore.Equal(b.NotBefore) {
+			return a.NotBefore.Before(b.NotBefore)
+		}
+		return a.CertSHA256 < b.CertSHA256
+	})
+	return idx, nil
+}
+
+// WriteIndex rewrites the domain's index.json when it differs from what is on file,
+// and reports whether it did. The same records always encode to the same bytes.
+func WriteIndex(root, domain string) (changed bool, err error) {
+	idx, err := BuildIndex(root, domain)
+	if err != nil {
+		return false, err
+	}
+	if len(idx.Records) == 0 {
+		return false, nil
+	}
+	b, err := json.MarshalIndent(idx, "", "  ")
+	if err != nil {
+		return false, err
+	}
+	b = append(b, '\n')
+	dst := filepath.Join(DomainDir(root, domain), IndexName)
+	if old, err := os.ReadFile(dst); err == nil && bytes.Equal(old, b) {
+		return false, nil
+	}
+	return true, writeFile(dst, b)
+}
+
+// writeFile writes dst through a temporary file renamed into place, so a crash
+// never leaves a partial file.
+func writeFile(dst string, b []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".incoming-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), dst)
+}

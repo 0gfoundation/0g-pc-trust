@@ -4,7 +4,7 @@
 //	pctrust-monitor archive -domain router-api.0g.ai -out <records checkout> \
 //	    -dstack-zone integratenetwork.work -dstack-labels a,b,c [-cosign cosign]
 //	pctrust-monitor ctcheck -domain router-api.0g.ai -archive <records checkout> \
-//	    -known <records checkout>/ct/known.json
+//	    -known <records checkout>/ct/known.json [-history <records checkout> -cosign cosign]
 //
 // Exit status: 0 nothing to report, 1 something needs a human (a bundle that
 // fails its checks, a second bundle for a certificate, nothing reachable, or an
@@ -34,6 +34,7 @@ import (
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/bundle"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/collateral"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/ct"
+	"github.com/0gfoundation/0g-pc-trust/monitor/internal/cthistory"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/discover"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/stamp"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/tdx"
@@ -381,6 +382,10 @@ func runCTCheck(args []string) int {
 	jsonOut := fs.String("json", "", "also write the full report as JSON to this file")
 	verifiedPath := fs.String("verified", "", "the report of `pcverify cert -all -json` over the same archive: a bundle on file then counts only if its quote verifies")
 	endpoint := fs.String("certspotter", ct.DefaultEndpoint, "Cert Spotter issuances endpoint")
+	history := fs.String("history", "", "also file every certificate Cert Spotter lists, by its DER, under this root's "+cthistory.TopDir+"/<domain>/ (normally the records checkout), so it can still be listed once it has expired; a certificate that cannot be filed fails the run")
+	cosign := fs.String("cosign", "", "with -history, timestamp each record's meta.json with this cosign binary (keyless; only in GitHub Actions, with id-token: write); empty skips timestamps")
+	cosignTimeout := fs.Duration("cosign-timeout", stamp.DefaultTimeout, "bound on one cosign signing")
+	historyTimeout := fs.Duration("history-timeout", 4*time.Minute, "bound on filing the history, timestamps included; records left without one are taken up by the next run")
 	fs.Parse(args)
 	if *domain == "" || *root == "" {
 		fs.Usage()
@@ -420,11 +425,24 @@ func runCTCheck(args []string) int {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	c := &ct.Client{HTTP: &http.Client{Timeout: 60 * time.Second}, Endpoint: *endpoint, Token: os.Getenv("CERTSPOTTER_API_TOKEN")}
+	c := &ct.Client{HTTP: &http.Client{Timeout: 60 * time.Second}, Endpoint: *endpoint, Token: os.Getenv("CERTSPOTTER_API_TOKEN"),
+		CertDER: *history != ""}
 	iss, err := c.Issuances(ctx, *domain)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
 		return 1
+	}
+	// Filed before anything is judged, so that the certificates an alert is about
+	// are on file whatever the rest of the run does.
+	historyBad := 0
+	if *history != "" {
+		var signer stamp.Signer
+		if *cosign != "" {
+			signer = stamp.Cosign{Path: *cosign, Timeout: *cosignTimeout}
+		}
+		hctx, hcancel := context.WithTimeout(context.Background(), *historyTimeout)
+		historyBad = recordHistory(hctx, *history, *domain, iss, signer, time.Now())
+		hcancel()
 	}
 	results := ct.Classify(*domain, iss, idx, known)
 	if verdicts != nil {
@@ -438,6 +456,9 @@ func runCTCheck(args []string) int {
 			return 1
 		}
 		fmt.Printf("wrote %s: %d known certificates, %d of them new\n", *baselineOut, len(known)+len(base), len(base))
+		if historyBad > 0 {
+			return 1
+		}
 		return 0
 	}
 
@@ -486,6 +507,10 @@ func runCTCheck(args []string) int {
 			fmt.Fprintf(os.Stderr, "ALERT: %s for %s: %s issued %s by %s (spki %s)\n",
 				what, *domain, r.CertSHA256, r.NotBefore.Format(time.RFC3339), r.Issuer.Name, r.PubkeySHA256)
 		}
+		return 1
+	}
+	if historyBad > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: %d error(s) filing the Certificate Transparency history\n", historyBad)
 		return 1
 	}
 	return 0
