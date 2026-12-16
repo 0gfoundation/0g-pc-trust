@@ -254,6 +254,19 @@ test('a check slower than the connect timeout fails the request within it, sends
   await dispatcher.close();
 });
 
+test('a handshake timeout of undici\'s own is not a GatewayCheckTimeout', () => {
+  const plain = new errors.ConnectTimeoutError('Connect Timeout Error');
+  assert.ok(!(plain instanceof GatewayCheckTimeout));
+  assert.ok(plain instanceof errors.ConnectTimeoutError);
+  const ours = new GatewayCheckTimeout('d', 5);
+  assert.ok(ours instanceof GatewayCheckTimeout);
+  assert.ok(ours instanceof errors.ConnectTimeoutError);
+  assert.ok(ours instanceof Error);
+  class Sub extends GatewayCheckTimeout {}
+  assert.ok(new Sub('d', 5) instanceof GatewayCheckTimeout);
+  assert.ok(!(ours instanceof Sub));
+});
+
 test('GatewayVerifier: a wait that times out leaves the check to the next caller', async () => {
   const v = slowVerifier(300);
   const t0 = performance.now();
