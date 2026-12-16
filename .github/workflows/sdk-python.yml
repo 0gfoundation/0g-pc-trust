@@ -1,0 +1,129 @@
+name: sdk-python
+
+# The Python local verification SDK (sdk/python): its offline tests, and a live check of
+# the gateways as a client makes it before sending a request.
+#
+# The tests need 0g-pc-e2ee: the gateway-evidence vectors every verifier must pass,
+# and the OS-image allowlist pcverify embeds (mainnet's stand-in for the registry).
+# They are checked out at web.yml's PCVERIFY_REF, so one reviewed commit decides both
+# what the site concludes and what the SDK is held to; bumping it re-runs this.
+
+on:
+  pull_request:
+    paths:
+      - "sdk/python/**"
+      - "contracts/deployments.json"
+      - "web/src/lib/domains.json"
+      - ".github/workflows/web.yml"
+      - ".github/workflows/sdk-python.yml"
+  push:
+    branches: [main]
+    paths:
+      - "sdk/python/**"
+      - "contracts/deployments.json"
+      - "web/src/lib/domains.json"
+      - ".github/workflows/web.yml"
+      - ".github/workflows/sdk-python.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-python-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: sdk/python
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Python, with the lowest versions the extras allow: the hook sits
+          # in httpcore's pool, which is not public API, so both ends are run.
+          - python: "3.11"
+            lowest: true
+          - python: "3.13"
+            lowest: false
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Read web.yml's PCVERIFY_REF
+        id: e2ee
+        working-directory: .
+        run: |
+          ref=$(sed -n 's/^  PCVERIFY_REF: *\([0-9a-f]\{40\}\) *$/\1/p' .github/workflows/web.yml)
+          [ -n "$ref" ] || { echo "no 40-hex PCVERIFY_REF in web.yml"; exit 1; }
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+      - name: Check out 0g-pc-e2ee at that commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: 0gfoundation/0g-pc-e2ee
+          ref: ${{ steps.e2ee.outputs.ref }}
+          path: .e2ee
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install uv==0.11.32
+      - run: uv sync --locked --group test --all-extras --python "$(command -v python)"
+      - name: Lowest allowed versions
+        if: matrix.lowest
+        run: uv pip install httpx==0.27.0 httpx2==2.12.0 cryptography==42.0.0
+      # The vectors, the registry verdicts against a fake chain, the pinned copies, the
+      # transports against local TLS servers and proxies, and the OpenAI and Anthropic
+      # clients through them. Offline. CI=true makes a missing 0g-pc-e2ee checkout a
+      # failure rather than a skip (tests/e2ee.py).
+      - run: uv run --no-sync pytest
+
+  # Not a gate: it reads the live gateways, Intel PCS and the 0G chains, any of which
+  # can be down. What it shows is the check a client makes, from a network that does
+  # not intercept TLS.
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        domain: [router-api-staging.0g.ai, router-api.0g.ai]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+      - run: python -m pip install uv==0.11.32
+      - run: uv sync --locked --extra httpx2 --python "$(command -v python)"
+      # Mainnet has no registry yet: its V6 compares the compose with the published
+      # releases, which this SDK does not read itself (README, "Prototype limits").
+      - name: Published releases
+        if: matrix.domain == 'router-api.0g.ai'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/releases"
+          gh api --paginate 'repos/0gfoundation/0g-pc-e2ee/releases?per_page=100' \
+            --jq '.[] | select((.draft or .prerelease) | not) | .tag_name as $t
+                  | .assets[] | select(.name == "docker-compose.release.yml") | "\($t) \(.url)"' |
+          while read -r tag url; do
+            gh api -H 'Accept: application/octet-stream' "$url" > "$RUNNER_TEMP/releases/$tag.yml"
+          done
+          ls "$RUNNER_TEMP/releases" | wc -l
+      - name: pc-gateway-verify ${{ matrix.domain }}
+        env:
+          DOMAIN: ${{ matrix.domain }}
+        run: |
+          args=()
+          for f in "$RUNNER_TEMP"/releases/*.yml; do
+            [ -e "$f" ] && args+=(--release "$(basename "$f" .yml)=$f")
+          done
+          uv run --no-sync pc-gateway-verify "$DOMAIN" "${args[@]}"

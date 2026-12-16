@@ -57,5 +57,5 @@ contracts/broadcast/
 # The certificate reports CI computes for the site (web.yml); never committed.
 web/reports/
 
-# A checkout of 0g-pc-e2ee at web.yml's PCVERIFY_REF, for sdk/node's tests.
+# A checkout of 0g-pc-e2ee at web.yml's PCVERIFY_REF, for the SDK tests (sdk/node, sdk/python).
 /.e2ee/
