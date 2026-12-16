@@ -23,7 +23,8 @@ checking transport, so they go wherever a client takes an `http_client`: OpenAI'
 (`OpenAI`, `AsyncOpenAI`), Anthropic's, or your own calls (`Client().get(...)`). They
 take the library's client options (`timeout`, `headers`, `http2`, `limits`, `proxy`,
 `verify`, `cert`, `trust_env`, …) except `transport` and `mounts`, which would replace
-or bypass the check; for a client of your own make, use `GatewayTransport` /
+or bypass the check, and httpx 0.27's `proxies` (use `proxy`), which mounts an unchecked
+transport; for a client of your own make, use `GatewayTransport` /
 `AsyncGatewayTransport` as its `transport`. Pick the module of the library the client
 is built on: openai 3.x and anthropic 2.x use httpx2 (openai 3.x takes an httpx client
 too; anthropic refuses one), earlier versions httpx.
@@ -60,8 +61,9 @@ verifier = GatewayVerifier(releases=[Release("release-2026.12.03.1", open("docke
 client = openai.OpenAI(base_url=..., api_key=..., http_client=Client(verifier=verifier))
 ```
 
-(`pc-gateway-verify --release LABEL=FILE` is the same.) Where the registry decides V6,
-it is not needed.
+(`pc-gateway-verify --release LABEL=FILE` is the same.) A compose missing from that list
+is *incomplete*, not *failed*: it may be a release newer than the list. Where the
+registry decides V6, it is not needed.
 
 ### Async
 
@@ -78,7 +80,8 @@ one certificate share one check.
 ### Proxies, and your own verifier
 
 ```python
-Client(proxy="http://proxy.corp:3128")   # without it: HTTPS_PROXY / ALL_PROXY / NO_PROXY, as httpx reads them
+Client(proxy="http://proxy.corp:3128")   # without it: HTTPS_PROXY / ALL_PROXY / NO_PROXY
+                                         # (else the system's), as httpx reads them
 ```
 
 Through an HTTP CONNECT proxy, or an `https://` proxy, the TLS handshake with the

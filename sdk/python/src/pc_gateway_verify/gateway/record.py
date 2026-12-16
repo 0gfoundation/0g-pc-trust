@@ -238,7 +238,7 @@ def _check_bundle_files(manifest_bytes: bytes, read, domain: str, leaf: bytes) -
         return fail(str(e))
     for name, digest in entries.items():
         b = read(name)
-        if not b:
+        if b is None:  # empty is a file like any other (pcverify, sdk/node)
             return fail(f"{name}: not in the bundle")
         got = sha256hex(b)
         if got != digest:

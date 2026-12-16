@@ -12,6 +12,7 @@ from e2ee import needs_e2ee
 from servers import CA, Gateway
 from test_vectors import content, load
 
+from pc_gateway_verify.dstack.appcompose import Release
 from pc_gateway_verify.gateway.errors import GatewayNotAttested, GatewayRefused
 from pc_gateway_verify.gateway.live import GatewayVerifier, LiveResult
 
@@ -86,6 +87,36 @@ def test_evidence_is_read_only_from_the_replica_serving_the_certificate(ca, tmp_
         r = v.verify(DOMAIN, c.sha256)
         assert r.status == "attestation_incomplete"
         assert "could not reach the replica serving certificate" in r.error
+    finally:
+        gw.stop()
+
+
+@needs_e2ee
+def test_a_compose_missing_from_a_fixed_release_list_is_incomplete_not_failed(ca, tmp_path, monkeypatch):
+    # releases= is a list given once: a compose missing from it may be a newer release,
+    # as with sdk/node's list read before the check began, which it re-reads first.
+    v = load("positive-mainnet-side-b.json")
+    want = v["expect"]["records"][0]["release"]
+    full = [Release(r["tag"], content(r["docker_compose_release_yml"])) for r in v["approval"]["releases"]]
+    [(_, ac)] = v["app_compose"].items()
+    routes = dict(bundle_routes("positive-mainnet-side-b.json"), **{"/v1/gateway/app-compose": (200, content(ac))})
+    monkeypatch.setattr("pc_gateway_verify.gateway.live.DOMAIN_ENVIRONMENTS", {DOMAIN: "mainnet"})
+    served = ca.issue(DOMAIN)
+    gw = Gateway([served.context(tmp_path, "a")], routes=routes).start()
+
+    def v6(releases):
+        ver = GatewayVerifier(verify=ca.client_context(), trust_env=False, timeout=10,
+                              pccs_url=f"https://{DOMAIN}:{gw.port}/pcs", releases=releases)
+        ver.__class__ = PortVerifier
+        ver.port = gw.port
+        return ver.verify(DOMAIN, served.sha256).steps[5]
+
+    try:
+        found = v6(full)
+        assert found.outcome == "pass" and want in found.detail, found.detail
+        missing = v6([r for r in full if r.label != want] + [Release("release-older", "services: {}\n")])
+        assert missing.outcome == "incomplete", missing.detail
+        assert "releases=" in missing.detail
     finally:
         gw.stop()
 

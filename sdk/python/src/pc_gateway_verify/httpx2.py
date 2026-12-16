@@ -13,7 +13,7 @@ AsyncGatewayTransport are the same check, for a client of your own."""
 
 import httpx2 as _hx
 
-from ._transport import AsyncTransportMixin, SyncTransportMixin, refuse_client_options
+from ._transport import AsyncTransportMixin, SyncTransportMixin, refuse_client_options, require_only_the_check
 from .gateway.errors import GatewayError, GatewayNotAttested, GatewayRefused
 from .gateway.live import GatewayVerifier
 
@@ -39,11 +39,12 @@ def _split(kwargs):
 class Client(_hx.Client):
     """httpx2.Client, checked. Takes GatewayTransport's options (domains, verifier, proxy,
     verify, cert, trust_env, http1, http2, limits) and the client's other options;
-    transport and mounts are refused."""
+    transport, mounts and proxies are refused."""
 
     def __init__(self, **kwargs):
         t = _split(kwargs)
         super().__init__(transport=GatewayTransport(**t), trust_env=t.get("trust_env", True), **kwargs)
+        require_only_the_check(self)
 
 
 class AsyncClient(_hx.AsyncClient):
@@ -52,3 +53,4 @@ class AsyncClient(_hx.AsyncClient):
     def __init__(self, **kwargs):
         t = _split(kwargs)
         super().__init__(transport=AsyncGatewayTransport(**t), trust_env=t.get("trust_env", True), **kwargs)
+        require_only_the_check(self)

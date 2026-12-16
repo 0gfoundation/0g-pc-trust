@@ -235,6 +235,30 @@ def test_the_environment_proxy_is_followed_with_trust_env(flavor, ca, certs, gat
         px.stop()
 
 
+def test_an_environment_proxy_without_a_scheme_is_http_as_httpx_reads_it(flavor, ca, certs, gateway, monkeypatch):
+    # HTTPS_PROXY=host:port is common; httpx takes it as http://host:port.
+    mod, _ = flavor
+    px = Proxy({f"{DOMAIN}:{gateway.port}": gateway.port}).start()
+    try:
+        for k in ("https_proxy", "all_proxy", "ALL_PROXY", "NO_PROXY", "no_proxy"):
+            monkeypatch.delenv(k, raising=False)
+        monkeypatch.setenv("HTTPS_PROXY", f"127.0.0.1:{px.port}")
+        v = FakeVerifier({certs["gw"].sha256})
+        with mod.Client(domains=[DOMAIN], verifier=v, verify=ca.client_context()) as c:
+            assert c.get(url(gateway)).status_code == 200
+        assert px.connects == [("CONNECT", f"{DOMAIN}:{gateway.port}")]
+    finally:
+        px.stop()
+
+
+def test_proxies_cannot_mount_an_unchecked_transport(flavor):
+    # httpx 0.27 still takes proxies=, and mounts a plain proxy transport for it, which
+    # the client would use instead of the checked one.
+    mod, _ = flavor
+    with pytest.raises(TypeError, match="cannot be given here"):
+        mod.Client(proxies="http://127.0.0.1:1", trust_env=False)
+
+
 def test_an_unknown_pool_is_refused_rather_than_left_unchecked():
     class T:
         _pool = object()
