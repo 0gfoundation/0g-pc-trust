@@ -184,31 +184,43 @@ type Entry struct {
 	Timestamps []string
 }
 
+// RecordError is a record Load does not accept.
+type RecordError struct {
+	Dir string
+	Err error
+}
+
+func (e *RecordError) Error() string { return e.Dir + ": " + e.Err.Error() }
+
+func (e *RecordError) Unwrap() error { return e.Err }
+
 // Load re-checks every record for domain: its directory is the SHA-256 of its DER,
 // the DER covers the domain, meta.json's summary is what the DER says, and every
 // timestamp is a Sigstore bundle over meta.json. A record that fails any of these
-// has been changed after it was written, and is an error.
-func Load(root, domain string) ([]Entry, error) {
+// has been changed after it was written: it is left out of entries and returned in
+// bad, and the others load regardless. err is for the domain directory itself.
+func Load(root, domain string) (entries []Entry, bad []*RecordError, err error) {
 	base := DomainDir(root, domain)
 	ents, err := os.ReadDir(base)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []Entry
 	for _, d := range ents {
 		if !d.IsDir() || strings.HasPrefix(d.Name(), ".") {
 			continue
 		}
-		e, err := loadOne(filepath.Join(base, d.Name()), d.Name(), domain)
+		dir := filepath.Join(base, d.Name())
+		e, err := loadOne(dir, d.Name(), domain)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", filepath.Join(base, d.Name()), err)
+			bad = append(bad, &RecordError{Dir: dir, Err: err})
+			continue
 		}
-		out = append(out, e)
+		entries = append(entries, e)
 	}
-	return out, nil
+	return entries, bad, nil
 }
 
 func loadOne(dir, name, domain string) (Entry, error) {
@@ -316,10 +328,11 @@ type IndexRecord struct {
 
 const indexVersion = 1
 
-// BuildIndex derives the index for domain from what is on file. It fails when Load
-// does, so an index is never written over records that do not check.
+// BuildIndex derives the index for domain from the records that check (see Load).
+// One that does not is left out, so the index never lists what a reader would
+// find does not match its bytes; whoever runs Load is the one to report it.
 func BuildIndex(root, domain string) (*Index, error) {
-	entries, err := Load(root, domain)
+	entries, _, err := Load(root, domain)
 	if err != nil {
 		return nil, err
 	}
@@ -344,16 +357,17 @@ func WriteIndex(root, domain string) (changed bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	if len(idx.Records) == 0 {
-		return false, nil
+	dst := filepath.Join(DomainDir(root, domain), IndexName)
+	old, err := os.ReadFile(dst)
+	if len(idx.Records) == 0 && errors.Is(err, fs.ErrNotExist) {
+		return false, nil // nothing filed, nothing listed
 	}
-	b, err := json.MarshalIndent(idx, "", "  ")
-	if err != nil {
-		return false, err
+	b, merr := json.MarshalIndent(idx, "", "  ")
+	if merr != nil {
+		return false, merr
 	}
 	b = append(b, '\n')
-	dst := filepath.Join(DomainDir(root, domain), IndexName)
-	if old, err := os.ReadFile(dst); err == nil && bytes.Equal(old, b) {
+	if err == nil && bytes.Equal(old, b) {
 		return false, nil
 	}
 	return true, writeFile(dst, b)

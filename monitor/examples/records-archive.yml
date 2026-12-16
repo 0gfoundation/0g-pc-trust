@@ -59,7 +59,13 @@ env:
 jobs:
   archive:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The steps' own bounds add up to about 9 minutes: installing the tools (about a
+    # minute, uncached), archive (its -timeout, 2m), the Cert Spotter query (2m)
+    # and the history (-history-timeout, 3m), then the commits. The job's bound
+    # stays well above that sum, so a slow run ends inside a step's bound and the
+    # commit steps still run; a job cut off by this bound could lose what it filed.
+    # Keep the two in step when changing either.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -120,7 +126,7 @@ jobs:
           CERTSPOTTER_API_TOKEN: ${{ secrets.CERTSPOTTER_API_TOKEN }}
         run: |
           pctrust-monitor ctcheck -domain "$DOMAIN" -archive store -known "ct/$DOMAIN.json" \
-            -history store -cosign "$RUNNER_TEMP/cosign"
+            -history store -cosign "$RUNNER_TEMP/cosign" -history-timeout 3m
 
       - name: Commit the Certificate Transparency history
         # A step of its own, after the check, so the bundles above are never held

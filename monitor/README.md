@@ -270,7 +270,8 @@ What a reader has to take on trust, and what not:
   and its summary (names, validity, issuer, serial, public key, `tbs_sha256`,
   precertificate or not) is derived from `cert.der` alone, not from what Cert
   Spotter says about it. Every run reloads the history and fails if a record does
-  not.
+  not; such a record is reported and left out of `index.json` on every run until it
+  is repaired, and keeps none of the others from being timestamped and indexed.
 - **That a record is genuine is not shown here, only checkable.** A DER is filed
   only when its SHA-256 is the one Cert Spotter lists it under, but the monitor
   checks no CA signature and no log inclusion itself, and neither does reloading:
@@ -299,8 +300,12 @@ parse, or one whose SHA-256 is not the one Cert Spotter lists) fails the run; on
 that does not cover the domain is not filed and only warns. Timestamps
 follow the archive's rules: a failure fails the run while the record is less than
 seven days old, the first failure stops signing for the run, and a record the
-deadline (`-history-timeout`, 4 minutes) kept from being timestamped is taken up by
-the next run.
+deadline (`-history-timeout`, 3 minutes) kept from being timestamped is taken up by
+the next run. When the history is first switched on, every unexpired certificate is
+timestamped, a few seconds each, so the first runs use that budget up and the rest
+follows over the next runs. The job's own time limit has to stay above the sum of
+its steps' bounds (see the example workflow): a job cut off part-way can lose the
+commit of what it filed.
 
 ### Limits
 

@@ -16,6 +16,16 @@ import (
 
 var historyNow = time.Date(2026, 12, 16, 8, 0, 0, 0, time.UTC)
 
+// loadHistory is cthistory.Load for a history where every record must check.
+func loadHistory(t *testing.T, root, d string) ([]cthistory.Entry, error) {
+	t.Helper()
+	entries, bad, err := cthistory.Load(root, d)
+	for _, b := range bad {
+		t.Errorf("record does not check: %v", b)
+	}
+	return entries, err
+}
+
 // fixtureIssuances is Cert Spotter's answer for router-api.0g.ai on 2026-12-16,
 // with every certificate's DER.
 func fixtureIssuances(t *testing.T) []ct.Issuance {
@@ -41,7 +51,7 @@ func TestRecordHistoryFilesAndTimestampsEveryIssuance(t *testing.T) {
 	if bad := recordHistory(context.Background(), root, domain, iss, s, historyNow); bad != 0 {
 		t.Fatalf("%d errors", bad)
 	}
-	entries, err := cthistory.Load(root, domain)
+	entries, err := loadHistory(t, root, domain)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +77,7 @@ func TestRecordHistoryFilesAndTimestampsEveryIssuance(t *testing.T) {
 	if s.calls != len(iss) {
 		t.Fatalf("second run signed again: %d calls", s.calls)
 	}
-	again, err := cthistory.Load(root, domain)
+	again, err := loadHistory(t, root, domain)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +98,7 @@ func TestRecordHistoryFailsOnWhatItCannotFile(t *testing.T) {
 	if bad := recordHistory(context.Background(), root, domain, iss, nil, historyNow); bad != 2 {
 		t.Fatalf("%d errors, want 2", bad)
 	}
-	entries, err := cthistory.Load(root, domain)
+	entries, err := loadHistory(t, root, domain)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +113,7 @@ func TestRecordHistorySkipsWhatDoesNotCoverTheDomain(t *testing.T) {
 	if bad := recordHistory(context.Background(), root, "other.example.com", fixtureIssuances(t), nil, historyNow); bad != 0 {
 		t.Fatalf("%d errors", bad)
 	}
-	if entries, err := cthistory.Load(root, "other.example.com"); err != nil || len(entries) != 0 {
+	if entries, err := loadHistory(t, root, "other.example.com"); err != nil || len(entries) != 0 {
 		t.Fatalf("%d records, %v", len(entries), err)
 	}
 }
@@ -137,7 +147,7 @@ func TestRecordHistoryDeadlineOnlyWarns(t *testing.T) {
 	if s.calls != 0 {
 		t.Fatalf("%d signing attempts after the deadline", s.calls)
 	}
-	entries, err := cthistory.Load(root, domain)
+	entries, err := loadHistory(t, root, domain)
 	if err != nil || len(entries) == 0 {
 		t.Fatalf("records were not filed before signing: %d, %v", len(entries), err)
 	}
@@ -163,7 +173,7 @@ func TestCTCheckHistory(t *testing.T) {
 	if code := runCTCheck([]string{"-domain", domain, "-archive", root, "-certspotter", srv.URL, "-history", history}); code != 1 {
 		t.Fatalf("exit %d, want 1 (unexplained certificates)", code)
 	}
-	if entries, err := cthistory.Load(history, domain); err != nil || len(entries) != len(iss) {
+	if entries, err := loadHistory(t, history, domain); err != nil || len(entries) != len(iss) {
 		t.Fatalf("%d records, %v; want %d", len(entries), err, len(iss))
 	}
 
@@ -200,7 +210,7 @@ func TestRecordHistoryRefusesADERCertSpotterDoesNotList(t *testing.T) {
 	if bad := recordHistory(context.Background(), root, domain, iss, nil, historyNow); bad != 1 {
 		t.Fatalf("%d errors, want 1", bad)
 	}
-	entries, err := cthistory.Load(root, domain)
+	entries, err := loadHistory(t, root, domain)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,9 +251,55 @@ func TestCTCheckFilesHistoryWhateverElseFails(t *testing.T) {
 			if code := runCTCheck(args); code != 1 {
 				t.Fatalf("exit %d, want 1", code)
 			}
-			if entries, err := cthistory.Load(history, domain); err != nil || len(entries) != len(iss) {
+			if entries, err := loadHistory(t, history, domain); err != nil || len(entries) != len(iss) {
 				t.Fatalf("%d records, %v; want %d", len(entries), err, len(iss))
 			}
 		})
+	}
+}
+
+// A record that no longer checks fails the run on its own; the others are still
+// timestamped and indexed, rather than waiting until someone repairs it.
+func TestRecordHistoryGoesOnPastABadRecord(t *testing.T) {
+	root := t.TempDir()
+	iss := fixtureIssuances(t)
+	if bad := recordHistory(context.Background(), root, domain, iss, nil, historyNow); bad != 0 {
+		t.Fatalf("first run: %d errors", bad)
+	}
+	broken := cthistory.Dir(root, domain, iss[0].CertSHA256)
+	if err := os.WriteFile(cthistory.MetaPath(broken), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := &fakeSigner{}
+	if bad := recordHistory(context.Background(), root, domain, iss, s, historyNow.Add(15*time.Minute)); bad != 1 {
+		t.Fatalf("%d errors, want 1 (the broken record)", bad)
+	}
+	if s.calls != len(iss)-1 {
+		t.Fatalf("%d records timestamped, want %d", s.calls, len(iss)-1)
+	}
+	for _, p := range s.paths {
+		if filepath.Dir(p) == broken {
+			t.Fatalf("timestamped the broken record %s", p)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(cthistory.DomainDir(root, domain), cthistory.IndexName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var idx cthistory.Index
+	if err := json.Unmarshal(b, &idx); err != nil {
+		t.Fatal(err)
+	}
+	stamped := 0
+	for _, r := range idx.Records {
+		if r.CertSHA256 == iss[0].CertSHA256 {
+			t.Fatalf("the index lists the broken record")
+		}
+		if len(r.Timestamps) == 1 {
+			stamped++
+		}
+	}
+	if len(idx.Records) != len(iss)-1 || stamped != len(iss)-1 {
+		t.Fatalf("index: %d records, %d with a timestamp; want %d of each", len(idx.Records), stamped, len(iss)-1)
 	}
 }
