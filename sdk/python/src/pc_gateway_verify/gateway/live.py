@@ -84,7 +84,8 @@ class GatewayVerifier:
     timeout      seconds for each part of a check (default 30)
     verify       trust roots for the WebPKI check, as httpx takes them (default: its own)
     proxy        an HTTP CONNECT proxy for every read the verifier makes (the gateway,
-                 the chain, Intel PCS). Default: the environment's when trust_env.
+                 the chain, Intel PCS). Default, with trust_env: for each, the one the
+                 HTTP library picks for its URL from the environment (or the system).
     trust_env    read proxies (and, for httpx2, the system trust store) from the
                  environment (default True)
     http         the HTTP library to read with: the httpx2 or httpx module (default:
@@ -255,18 +256,24 @@ class GatewayVerifier:
         return hx.Client(verify=self.tls_verify, trust_env=self.trust_env, timeout=self.timeout, **kw)
 
     def _checked_client(self, domain: str, on_tls):
+        """A client for domain whose handshakes go to on_tls(ctx, server_hostname, tls,
+        proxy), with the proxy the connections take."""
         hx = self.http
-        proxy = _net.proxy_for(domain, self.proxy, self.trust_env)
+        proxy = _net.proxy_for(domain, self.proxy, self.trust_env, hx)
         kw = {"proxy": proxy} if proxy is not None else {}
-        t = _hooks.install(hx.HTTPTransport(verify=self.tls_verify, trust_env=self.trust_env, **kw), on_tls, is_async=False)
+
+        def hook(ctx, server_hostname, tls):
+            return on_tls(ctx, server_hostname, tls, proxy)
+
+        t = _hooks.install(hx.HTTPTransport(verify=self.tls_verify, trust_env=self.trust_env, **kw), hook, is_async=False)
         return hx.Client(transport=t, timeout=self.timeout, trust_env=False)
 
     def _pinned_client(self, domain: str, cert_sha256: str):
         """Connections to the gateway that present exactly this certificate. One that lands
         on another replica (another certificate) is closed before any request is sent."""
 
-        def on_tls(ctx, server_hostname, tls):
-            got = _net.gateway_handshake(domain, ctx, server_hostname, tls, _net.proxy_for(domain, self.proxy, self.trust_env))
+        def on_tls(ctx, server_hostname, tls, proxy):
+            got = _net.gateway_handshake(domain, ctx, server_hostname, tls, proxy)
             if got is not None and got != cert_sha256:
                 raise _WrongReplica(got)
 
@@ -276,8 +283,8 @@ class GatewayVerifier:
         """The leaf a TLS handshake with domain presents now. No request is sent."""
         domain = domain.lower()
 
-        def on_tls(ctx, server_hostname, tls):
-            if _net.gateway_handshake(domain, ctx, server_hostname, tls, _net.proxy_for(domain, self.proxy, self.trust_env)):
+        def on_tls(ctx, server_hostname, tls, proxy):
+            if _net.gateway_handshake(domain, ctx, server_hostname, tls, proxy):
                 raise _Captured(_net.peer_der(domain, tls))
 
         with self._checked_client(domain, on_tls) as c:

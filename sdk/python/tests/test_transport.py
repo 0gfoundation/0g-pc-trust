@@ -4,13 +4,17 @@ request. The verdict itself is a stand-in here (FakeVerifier); test_live.py runs
 real verifier."""
 
 import importlib
+import inspect
+import os
 import ssl
 import time
+import types
+import urllib.request
 
 import pytest
 from servers import CA, Gateway, Proxy
 
-from pc_gateway_verify.gateway import _hooks
+from pc_gateway_verify.gateway import _hooks, _net
 from pc_gateway_verify.gateway.errors import GatewayNotAttested, GatewayRefused
 from pc_gateway_verify.gateway.live import LiveResult
 
@@ -316,3 +320,100 @@ async def test_async_through_a_connect_tunnel_and_an_inspecting_proxy(flavor, ca
     finally:
         tunnel.stop()
         mitm.stop()
+
+
+# A client of your own make: its `proxy=` (and `mounts=`, and httpx 0.27's `proxies=`)
+# mounts a transport of the library's own for all:// that every request then takes
+# instead of the checked one, without an error. The proxy belongs on the transport;
+# check_client says whether a client routes everything through it.
+def test_a_proxy_on_your_own_client_bypasses_its_transport_and_check_client_refuses_it(flavor, ca, certs, gateway):
+    mod, lib = flavor
+    px = Proxy({f"{DOMAIN}:{gateway.port}": gateway.port}).start()
+    proxy = f"http://127.0.0.1:{px.port}"
+    try:
+        def transport(cls=mod.GatewayTransport, **kw):
+            return cls(domains=[DOMAIN], verifier=v, verify=ca.client_context(), trust_env=False, **kw)
+
+        v = FakeVerifier()  # approves nothing
+        with lib.Client(transport=transport(), proxy=proxy, verify=ca.client_context(), trust_env=False) as own:
+            assert own.get(url(gateway)).status_code == 200, "the hazard: the request went out unchecked"
+            assert v.calls == []
+            with pytest.raises(TypeError, match="bypass the check"):
+                mod.check_client(own)
+        with lib.Client(transport=transport(), mounts={"all://": lib.HTTPTransport()}, trust_env=False) as own:
+            with pytest.raises(TypeError, match="bypass the check"):
+                mod.check_client(own)
+        if "proxies" in inspect.signature(lib.Client).parameters:  # httpx 0.27
+            with pytest.warns(DeprecationWarning, match="proxies"):
+                own = lib.Client(transport=transport(), proxies=proxy, trust_env=False)
+            with own, pytest.raises(TypeError, match="bypass the check"):
+                mod.check_client(own)
+        with lib.Client(trust_env=False) as plain, pytest.raises(TypeError, match="not GatewayTransport"):
+            mod.check_client(plain)
+        with pytest.raises(TypeError, match="not AsyncGatewayTransport"):
+            mod.check_client(lib.AsyncClient(transport=transport(), trust_env=False))
+
+        # The proxy on the transport: checked, through the tunnel.
+        v = FakeVerifier({certs["gw"].sha256})
+        with mod.check_client(lib.Client(transport=transport(proxy=proxy), trust_env=False)) as own:
+            assert own.get(url(gateway)).status_code == 200
+        assert v.calls == [(DOMAIN, certs["gw"].sha256)]
+        assert px.connects[-1] == ("CONNECT", f"{DOMAIN}:{gateway.port}")
+        assert mod.check_client(mod.Client(domains=[DOMAIN], verifier=v, trust_env=False)) is not None
+        assert mod.check_client(lib.AsyncClient(transport=transport(mod.AsyncGatewayTransport), trust_env=False))
+    finally:
+        px.stop()
+
+
+# Where no proxy is given, a gateway connection takes the one the HTTP library itself
+# picks from the environment, by its own rules: the verifier's other reads (Intel PCS,
+# the chain) are made by a client of that library, so the two must not part ways.
+PROXY_ENVS = {
+    "https": {"HTTPS_PROXY": "http://p.test:1"},
+    "schemeless": {"HTTPS_PROXY": "p.test:1"},
+    "all": {"ALL_PROXY": "http://a.test:1"},
+    "https over all": {"HTTPS_PROXY": "http://p.test:1", "ALL_PROXY": "http://a.test:1"},
+    "http only": {"HTTP_PROXY": "http://h.test:1"},
+    "no_proxy domain": {"HTTPS_PROXY": "http://p.test:1", "NO_PROXY": "0g.ai"},
+    "no_proxy dot": {"HTTPS_PROXY": "http://p.test:1", "NO_PROXY": ".0g.ai"},
+    "no_proxy star prefix": {"HTTPS_PROXY": "http://p.test:1", "NO_PROXY": "*.0g.ai"},
+    "no_proxy star in list": {"HTTPS_PROXY": "http://p.test:1", "NO_PROXY": "example.com, *"},
+    "no_proxy url": {"HTTPS_PROXY": "http://p.test:1", "NO_PROXY": "https://router-api.0g.ai"},
+    "no_proxy pattern": {"HTTPS_PROXY": "http://p.test:1", "NO_PROXY": "all://*0g.ai"},
+    "no_proxy upper": {"HTTPS_PROXY": "http://p.test:1", "NO_PROXY": "ROUTER-API.0G.AI"},
+    "no_proxy other": {"HTTPS_PROXY": "http://p.test:1", "NO_PROXY": "intel.com"},
+    "system only": {},  # macOS and Windows: getproxies() falls back on the system's settings
+}
+
+
+@pytest.mark.parametrize("case", PROXY_ENVS)
+def test_a_gateway_connection_takes_the_proxy_the_library_itself_takes(flavor, case, monkeypatch):
+    _, lib = flavor
+    for k in [k for k in os.environ if k.lower().endswith("_proxy")]:
+        monkeypatch.delenv(k)
+    for k, val in PROXY_ENVS[case].items():
+        monkeypatch.setenv(k, val)
+    if case == "system only":
+        system = {"https": "http://system.test:3128"}
+        env = urllib.request.getproxies_environment
+        monkeypatch.setattr(urllib.request, "getproxies", lambda: env() or dict(system))
+        monkeypatch.setattr(lib._utils, "getproxies", urllib.request.getproxies)  # one function, as on darwin
+
+    def library(host):
+        with lib.Client(trust_env=True) as c:
+            t = c._transport_for_url(lib.URL(f"https://{host}/"))
+            if t is c._transport:
+                return None
+            u = t._pool._proxy_url
+            return f"{u.scheme.decode()}://{u.host.decode()}:{u.port}"
+
+    for host in ("router-api.0g.ai", "router-api-staging.0g.ai", "api.trustedservices.intel.com"):
+        assert _net.proxy_for(host, None, True, lib) == library(host), host
+
+
+def test_a_library_whose_proxy_reading_moved_is_refused_rather_than_guessed():
+    lib = types.SimpleNamespace(__name__="httpx", __version__="9.9", _utils=types.SimpleNamespace(), URL=str)
+    with pytest.raises(RuntimeError, match="not supported"):
+        _net.proxy_for("router-api.0g.ai", None, True, lib)
+    assert _net.proxy_for("router-api.0g.ai", "http://p.test:1", True, lib) == "http://p.test:1"
+    assert _net.proxy_for("router-api.0g.ai", None, False, lib) is None

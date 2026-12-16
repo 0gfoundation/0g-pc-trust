@@ -26,12 +26,20 @@ def refuse_client_options(kwargs: dict) -> None:
             raise TypeError(f"{k} cannot be given here: {why}")
 
 
-def require_only_the_check(client) -> None:
-    """A client must route every request through its checked transport: refuse one that
-    mounted another (an option this module does not know about)."""
-    mounted = [str(p.pattern) for p, t in getattr(client, "_mounts", {}).items() if t is not None]
+def check_client(client, transport_cls):
+    """client, if every request it makes goes to its transport, a transport_cls. A
+    library client sends a request to a mounted transport instead when one matches its
+    URL, and `proxy=`, httpx 0.27's `proxies=` and `mounts=` all mount one (for
+    all://, for a proxy), with no error: such a client never reaches the check. Raises
+    TypeError otherwise. (A mount of None, for NO_PROXY, falls back on the transport.)"""
+    t = getattr(client, "_transport", None)
+    if not isinstance(t, transport_cls):
+        raise TypeError(f"the client's transport is {type(t).__name__}, not {transport_cls.__name__}")
+    mounted = [str(p.pattern) for p, m in getattr(client, "_mounts", {}).items() if m is not None]
     if mounted:
-        raise TypeError(f"the client mounted transports that bypass the check ({', '.join(mounted)})")
+        raise TypeError(f"the client mounted transports that bypass the check ({', '.join(mounted)}): "
+                        "give a proxy to the transport, not to the client")
+    return client
 
 
 class _Base:
@@ -79,7 +87,7 @@ class _Base:
                 raise GatewayRefused("the transport is closed")
             t = self._inner.get(host)
             if t is None:
-                proxy = _net.proxy_for(host, self._proxy, self._trust_env)
+                proxy = _net.proxy_for(host, self._proxy, self._trust_env, self._hx)
                 kw = dict(self._opts, **({"proxy": proxy} if proxy is not None else {}))
                 cls = self._hx.AsyncHTTPTransport if self._is_async else self._hx.HTTPTransport
                 t = _hooks.install(cls(**kw), self._on_tls(host, proxy), is_async=self._is_async)
