@@ -10,7 +10,8 @@
     "dev": "next dev",
     "build": "next build",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "skill": "node scripts/build-skill.mjs"
   },
   "dependencies": {
     "geist": "1.9.2",

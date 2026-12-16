@@ -29,6 +29,7 @@ on:
       - "contracts/deployments.json"
       - "contracts/abi/**"
       - "monitor/**"
+      - "skills/**"
       - ".github/workflows/web.yml"
   push:
     branches: [main]
@@ -38,6 +39,7 @@ on:
       - "contracts/deployments.json"
       - "contracts/abi/**"
       - "monitor/**"
+      - "skills/**"
       - ".github/workflows/web.yml"
   schedule:
     - cron: "41 * * * *"

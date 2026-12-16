@@ -4,7 +4,8 @@
 // archived from a gateway machine that the history lacks, expired or not, one per
 // issuance, sorted as the live check sorts. Pure, so the client component can
 // import it.
-import { CT_GROUPS, groupOf, type CTCert } from './ct'
+import { CT_GROUPS, CT_STATUS, groupOf, type CTCert } from './ct'
+import { fmtUTC, type CertStatus, type StepOutcome, type Tone } from './verdict'
 
 /** One issuance on file. */
 export interface OnFileCert extends CTCert {
@@ -129,4 +130,267 @@ const GROUP_NOUN: Record<(typeof CT_GROUPS)[number]['key'], string> = {
   verified: 'with an archived key',
   listed: 'listed with a reason',
   wildcard: 'wildcard',
+}
+
+/** A certificate archived from a gateway machine, reduced to what a list or the lookup shows. Serializable. */
+export interface CertSummary {
+  env: string
+  domain: string
+  sha: string
+  status: CertStatus
+  label: string
+  tone: Tone
+  headline: string
+  notBefore: string
+  notAfter: string
+  issued: string
+  code: string
+  os: string
+  appId: string
+  instanceId: string
+  /** The outcome of each link of the trust chain, in CHAIN's order. */
+  links: StepOutcome[]
+}
+
+/** Changes when CheckData changes in a way an older reader would misread. */
+export const CHECK_DATA_FORMAT = 1
+
+/**
+ * Everything /check/ looks up, as the page embeds it and publishes it at
+ * /check/data.json: the archived certificates (pcverify's verdicts) and what is on
+ * file for each environment. Serializable.
+ */
+export interface CheckData {
+  /** CHECK_DATA_FORMAT: a reader built for another format must not guess. */
+  format: number
+  /** When the reports were built. */
+  generated_at: string
+  /** What they were computed from: the evidence, pcverify and known-certificates commits, the run. */
+  inputs: {
+    evidence_commit?: string
+    pcverify_commit?: string
+    known_commit?: string
+    run_url?: string
+  }
+  envs: { env: string; domain: string; internal: boolean }[]
+  certs: CertSummary[]
+  history: Record<string, OnFileCert[] | null>
+}
+
+export interface CheckQuery {
+  env: string
+  /** The time of the request. */
+  t: Date | null
+  /** A certificate's SHA-256, normalized (see normalizeFingerprint). */
+  fp: string | null
+}
+
+/** Where t falls against a certificate's validity, when it is outside it. */
+export type Outside = 'before' | 'after' | null
+
+function outside(t: Date | null, notBefore: string, notAfter: string): Outside {
+  if (!t || !notBefore || !notAfter || validAt({ not_before: notBefore, not_after: notAfter }, t)) return null
+  return t < new Date(notBefore) ? 'before' : 'after'
+}
+
+/** The fingerprint is of a certificate archived from a gateway machine: its verdict speaks. */
+export interface ArchivedAnswer {
+  kind: 'archived'
+  env: string
+  domain: string
+  cert: CertSummary
+  outside: Outside
+}
+
+/** The fingerprint is of a certificate on file that no gateway machine's archive holds. */
+export interface OnFileAnswer {
+  kind: 'on_file'
+  env: string
+  domain: string
+  /** The environment it is on file for, which may not be env. */
+  foundIn: string
+  cert: OnFileCert
+  outside: Outside
+  tone: Tone
+  headline: string
+  text: string
+}
+
+/** A lookup by time, over everything on file. */
+export interface AtTimeAnswer {
+  kind: 'at_time'
+  env: string
+  domain: string
+  t: string
+  /** How many certificates on file were valid at t. */
+  valid: number
+  /** The gateway certificates among them, with their archived evidence. */
+  gateway: CertSummary[]
+  /** The others, what needs attention first. */
+  others: OnFileCert[]
+  /** The versions the gateway certificates ran. '' is a version not known. */
+  versions: string[]
+  historyStart: string | null
+  beforeHistory: boolean
+  tone: Tone
+  headline: string
+  text: string
+}
+
+/** A lookup by time where there is no history: the archived certificates alone. */
+export interface ArchivedAtAnswer {
+  kind: 'archived_at_time'
+  env: string
+  domain: string
+  t: string
+  valid: CertSummary[]
+  tone: Tone
+  headline: string
+  text: string
+}
+
+/** No certificate with the fingerprint is on file; with a time, what was valid then. */
+export interface NotFoundAnswer {
+  kind: 'not_found'
+  env: string
+  domain: string
+  fp: string
+  /** Whether the history was searched, or only the archive. */
+  history: boolean
+  atTime: AtTimeAnswer | null
+}
+
+export type Answer = ArchivedAnswer | OnFileAnswer | AtTimeAnswer | ArchivedAtAnswer | NotFoundAnswer
+
+const plural = (n: number, one: string, many: string) => (n === 1 ? one : many)
+
+/**
+ * The answer /check/ gives: a fingerprint names a certificate (the archive's first,
+ * then what is on file, the chosen environment first); a time lists what could have
+ * served the request then. Null when the query has neither.
+ */
+export function lookup(data: CheckData, q: CheckQuery): Answer | null {
+  const domain = data.envs.find((e) => e.env === q.env)?.domain ?? ''
+  const onFile = data.history[q.env] ?? null
+  if (q.fp) {
+    const fp = q.fp
+    const found = findInHistory(data.history, q.env, fp)
+    const hit =
+      data.certs.find((c) => c.sha === fp) ?? (found ? data.certs.find((c) => c.env === found.env && shasOf(found.c).includes(c.sha)) : undefined)
+    if (hit) return { kind: 'archived', env: q.env, domain, cert: hit, outside: outside(q.t, hit.notBefore, hit.notAfter) }
+    if (found) return onFileAnswer(q, domain, found)
+    return {
+      kind: 'not_found',
+      env: q.env,
+      domain,
+      fp,
+      history: !!onFile,
+      atTime: q.t && onFile ? atTimeAnswer(q.env, domain, q.t, onFile, data.certs, data.generated_at) : null,
+    }
+  }
+  if (!q.t) return null
+  if (onFile) return atTimeAnswer(q.env, domain, q.t, onFile, data.certs, data.generated_at)
+  return archivedAtAnswer(q.env, domain, q.t, data.certs, data.generated_at)
+}
+
+function onFileAnswer(q: CheckQuery, domain: string, found: { env: string; c: OnFileCert }): OnFileAnswer {
+  const c = found.c
+  const st = CT_STATUS[c.status]
+  const names = c.dns_names.join(', ')
+  let headline: string
+  let text: string
+  switch (groupOf(c.status)) {
+    case 'verified':
+      // A certificate whose key is an archived one's, not archived itself.
+      headline = 'This certificate has the key of a certificate obtained inside a gateway machine.'
+      text = `It is not archived itself: ${c.reason || "its public key is an archived certificate's"}. Look that certificate up on Certificates.`
+      break
+    case 'listed':
+      headline = 'This certificate was not obtained inside a gateway machine.'
+      text = `It is listed in the records repository with a public reason: ${c.reason || 'none given'}. A connection that used it was not served by a gateway machine.`
+      break
+    case 'wildcard':
+      headline = 'This is a wildcard certificate, not obtained inside a gateway machine.'
+      text = `It is for ${names}. Whoever holds it can serve ${domain}, so a connection that used it was not served by a gateway machine. Wildcards are a known gap this site reports but cannot close.`
+      break
+    default:
+      headline = c.status === 'unexplained' ? 'Nothing explains this certificate.' : st.label
+      text =
+        c.status === 'unexplained'
+          ? `It is logged in Certificate Transparency for ${names}, but it was neither obtained inside a gateway machine nor listed with a reason. If your connection used it, report it.`
+          : c.reason || ''
+  }
+  return {
+    kind: 'on_file',
+    env: q.env,
+    domain,
+    foundIn: found.env,
+    cert: c,
+    outside: outside(q.t, c.not_before, c.not_after),
+    tone: st.tone || 'warn',
+    headline,
+    text,
+  }
+}
+
+function atTimeAnswer(env: string, domain: string, t: Date, onFile: OnFileCert[], certs: CertSummary[], generatedAt: string): AtTimeAnswer {
+  const r = atTime(
+    onFile,
+    certs.filter((c) => c.env === env),
+    t,
+  )
+  const when = fmtUTC(t.toISOString())
+  const base = {
+    kind: 'at_time' as const,
+    env,
+    domain,
+    t: t.toISOString(),
+    valid: r.valid.length,
+    gateway: r.gateway.map((g) => g.archived),
+    others: r.others,
+    versions: r.versions,
+    historyStart: historyStart(onFile),
+    beforeHistory: r.beforeHistory,
+  }
+  if (r.valid.length === 0)
+    return {
+      ...base,
+      tone: 'warn',
+      headline: `No certificate on file for ${domain} was valid at ${when}.`,
+      text: `If that is within the last hour, it may not have been checked yet (results as of ${fmtUTC(generatedAt)}).`,
+    }
+  const gwOk = r.gateway.length > 0 && r.gateway.every((g) => g.archived.status === 'attested')
+  const bad = r.others.some((c) => CT_STATUS[c.status].tone === 'bad')
+  const headline = r.gateway.length
+    ? gwOk
+      ? 'Whichever gateway machine served it, it verified.'
+      : 'Not every gateway certificate valid then verified. A fingerprint tells which one you had.'
+    : 'No certificate from a gateway machine was valid then.'
+  const first = r.gateway.length
+    ? `At ${when}, ${r.gateway.length} ${plural(r.gateway.length, 'certificate obtained inside a gateway machine was', 'certificates obtained inside gateway machines were')} valid for ${domain}. The gateway runs blue and green sides, each with its own certificate; a request that reached it was served by one of them.`
+    : `At ${when}, none of the certificates valid for ${domain} was obtained inside a gateway machine.`
+  const rest = r.others.length
+    ? ` ${r.others.length} other ${plural(r.others.length, 'certificate was', 'certificates were')} valid then (${countByGroup(r.others)}): a server holding one could have answered for ${domain} instead. The fingerprint of your connection tells which certificate it used.`
+    : ''
+  return { ...base, tone: bad ? 'bad' : gwOk ? 'ok' : 'warn', headline, text: first + rest }
+}
+
+function archivedAtAnswer(env: string, domain: string, t: Date, certs: CertSummary[], generatedAt: string): ArchivedAtAnswer {
+  const valid = certs.filter((c) => c.env === env && c.notBefore && new Date(c.notBefore) <= t && t <= new Date(c.notAfter))
+  const allOk = valid.length > 0 && valid.every((c) => c.status === 'attested')
+  const when = fmtUTC(t.toISOString())
+  const base = { kind: 'archived_at_time' as const, env, domain, t: t.toISOString(), valid }
+  if (valid.length === 0)
+    return {
+      ...base,
+      tone: 'warn',
+      headline: `No archived certificate for ${domain} was valid at ${when}.`,
+      text: `If that is within the last hour, it may not have been checked yet (results as of ${fmtUTC(generatedAt)}).`,
+    }
+  return {
+    ...base,
+    tone: allOk ? 'ok' : 'warn',
+    headline: allOk ? 'Whichever machine served it, it verified.' : 'Not every certificate valid then verified. A fingerprint tells which one you had.',
+    text: `At ${when}, ${valid.length} certificate${valid.length === 1 ? ' was' : 's were'} valid for ${domain}. The gateway runs blue and green sides, each with its own certificate; your connection used one of them.`,
+  }
 }

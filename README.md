@@ -78,6 +78,7 @@ The full model, including what remains trusted and the known gaps, is in
 | [`registry/`](registry/) | What each registry approves, one manifest per environment, and how a record is proposed and checked |
 | [`sdk/python/`](sdk/python/), [`sdk/node/`](sdk/node/) | Local verification SDKs |
 | [`web/`](web/) | The verification website |
+| [`skills/`](skills/) | Agent skills: `pc-trust-check` answers what `/check/` answers, for an AI assistant |
 | [`monitor/`](monitor/) | Certificate Transparency monitor and active endpoint prober |
 | [`docs/`](docs/) | The public trust model |
 
