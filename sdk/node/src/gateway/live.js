@@ -47,6 +47,13 @@ export class GatewayCheckTimeout extends errors.ConnectTimeoutError {
     this.name = 'GatewayCheckTimeout';
     Object.assign(this, { domain, timeoutMs });
   }
+
+  // ConnectTimeoutError answers instanceof by a brand every undici connect timeout
+  // carries, and a subclass inherits that: without this, a handshake that timed out
+  // would pass for a check that did. This class, and its own subclasses, by prototype.
+  static [Symbol.hasInstance](x) {
+    return Function.prototype[Symbol.hasInstance].call(this, x);
+  }
 }
 
 // undici's connect timeout, as buildConnector reads it: none given is 10 s, 0 none.
