@@ -329,10 +329,12 @@ func TestLoadRejectsChangedRecords(t *testing.T) {
 			if len(bad) != 1 {
 				t.Fatalf("Load accepted a changed record: bad %v", bad)
 			}
-			// The record that was not changed still loads, and is all the index lists.
+			// The record that was not changed still loads.
 			if len(entries) != 1 || entries[0].Summary.CertSHA256 != kept.CertSHA256 {
 				t.Fatalf("the unchanged record did not load: %+v", entries)
 			}
+			// The changed one keeps its last listing in the index, marked, unless its
+			// directory is gone (renamed): then there is no record of it to list.
 			if changed, err := WriteIndex(root, domain); err != nil || !changed {
 				t.Fatalf("WriteIndex: changed %v, %v", changed, err)
 			}
@@ -340,8 +342,24 @@ func TestLoadRejectsChangedRecords(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(idx.Records) != 1 || idx.Records[0].CertSHA256 != kept.CertSHA256 {
-				t.Fatalf("index: %+v", idx.Records)
+			listed := map[string]string{}
+			for _, r := range idx.Records {
+				listed[r.CertSHA256] = r.Problem
+			}
+			if p, ok := listed[kept.CertSHA256]; !ok || p != "" {
+				t.Fatalf("unchanged record: listed %v, problem %q", ok, p)
+			}
+			p, ok := listed[s.CertSHA256]
+			if name == "directory renamed" {
+				if ok || len(idx.Records) != 1 {
+					t.Fatalf("index: %+v", idx.Records)
+				}
+			} else if !ok || p == "" || strings.Contains(p, root) || len(idx.Records) != 2 {
+				t.Fatalf("changed record: listed %v, problem %q; index %+v", ok, p, idx.Records)
+			}
+			// A second run with nothing changed writes the same index.
+			if changed, err := WriteIndex(root, domain); err != nil || changed {
+				t.Fatalf("WriteIndex again: changed %v, %v", changed, err)
 			}
 		})
 	}

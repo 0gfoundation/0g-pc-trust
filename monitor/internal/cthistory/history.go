@@ -324,21 +324,47 @@ type IndexRecord struct {
 	Summary
 	FirstSeen  time.Time `json:"first_seen"`
 	Timestamps []string  `json:"timestamps,omitempty"`
+	// Problem is set on a record that no longer checks (see BuildIndex): it is
+	// listed as it last was, and the record itself does not match it.
+	Problem string `json:"problem,omitempty"`
 }
 
 const indexVersion = 1
 
-// BuildIndex derives the index for domain from the records that check (see Load).
-// One that does not is left out, so the index never lists what a reader would
-// find does not match its bytes; whoever runs Load is the one to report it.
+// BuildIndex derives the index for domain from what is on file. A record that does
+// not check (see Load) keeps the listing it had in the index on file, with Problem
+// set, so that damage to a meta.json or a timestamp does not hide a certificate
+// from a reader of the index; whoever runs Load is the one to report it. A record
+// that was never listed, or whose directory is gone, is not listed.
 func BuildIndex(root, domain string) (*Index, error) {
-	entries, _, err := Load(root, domain)
+	entries, bad, err := Load(root, domain)
 	if err != nil {
 		return nil, err
 	}
 	idx := &Index{Version: indexVersion, Domain: domain, Records: []IndexRecord{}}
 	for _, e := range entries {
 		idx.Records = append(idx.Records, IndexRecord{Summary: *e.Summary, FirstSeen: e.FirstSeen, Timestamps: e.Timestamps})
+	}
+	if len(bad) > 0 {
+		last := map[string]IndexRecord{}
+		if b, err := os.ReadFile(filepath.Join(DomainDir(root, domain), IndexName)); err == nil {
+			var old Index
+			if json.Unmarshal(b, &old) == nil {
+				for _, r := range old.Records {
+					last[r.CertSHA256] = r
+				}
+			}
+		}
+		for _, b := range bad {
+			r, ok := last[filepath.Base(b.Dir)]
+			if !ok {
+				continue
+			}
+			// Relative to the record, so the index does not depend on where the
+			// history is checked out.
+			r.Problem = strings.ReplaceAll(b.Err.Error(), b.Dir+string(filepath.Separator), "")
+			idx.Records = append(idx.Records, r)
+		}
 	}
 	sort.Slice(idx.Records, func(i, j int) bool {
 		a, b := idx.Records[i], idx.Records[j]

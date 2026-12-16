@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -290,16 +291,23 @@ func TestRecordHistoryGoesOnPastABadRecord(t *testing.T) {
 	if err := json.Unmarshal(b, &idx); err != nil {
 		t.Fatal(err)
 	}
-	stamped := 0
+	// The broken record keeps its last listing, marked, so a reader of the index
+	// still sees the certificate; every other one is listed with its timestamp.
+	stamped, marked := 0, 0
 	for _, r := range idx.Records {
-		if r.CertSHA256 == iss[0].CertSHA256 {
-			t.Fatalf("the index lists the broken record")
-		}
-		if len(r.Timestamps) == 1 {
+		switch {
+		case r.CertSHA256 == iss[0].CertSHA256:
+			if r.Problem == "" || strings.Contains(r.Problem, root) {
+				t.Fatalf("broken record listed with problem %q", r.Problem)
+			}
+			marked++
+		case r.Problem != "":
+			t.Fatalf("%s marked: %s", r.CertSHA256, r.Problem)
+		case len(r.Timestamps) == 1:
 			stamped++
 		}
 	}
-	if len(idx.Records) != len(iss)-1 || stamped != len(iss)-1 {
-		t.Fatalf("index: %d records, %d with a timestamp; want %d of each", len(idx.Records), stamped, len(iss)-1)
+	if len(idx.Records) != len(iss) || marked != 1 || stamped != len(iss)-1 {
+		t.Fatalf("index: %d records, %d marked, %d with a timestamp; want %d, 1, %d", len(idx.Records), marked, stamped, len(iss), len(iss)-1)
 	}
 }
