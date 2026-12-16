@@ -9,15 +9,18 @@ Client and AsyncClient are httpx.Client and httpx.AsyncClient whose every connec
 is held after the TLS handshake until the certificate it presents is attested;
 otherwise it is closed before a byte of the request is written and the request fails
 with httpx.ConnectError, whose __cause__ is GatewayNotAttested. GatewayTransport and
-AsyncGatewayTransport are the same check, for a client of your own."""
+AsyncGatewayTransport are the same check, for a client of your own (give them the
+proxy, not the client); check_client says whether such a client sends everything
+through them."""
 
 import httpx as _hx
 
-from ._transport import AsyncTransportMixin, SyncTransportMixin, refuse_client_options, require_only_the_check
+from ._transport import AsyncTransportMixin, SyncTransportMixin, refuse_client_options
+from ._transport import check_client as _check_client
 from .gateway.errors import GatewayError, GatewayNotAttested, GatewayRefused
 from .gateway.live import GatewayVerifier
 
-__all__ = ["Client", "AsyncClient", "GatewayTransport", "AsyncGatewayTransport", "GatewayVerifier",
+__all__ = ["Client", "AsyncClient", "GatewayTransport", "AsyncGatewayTransport", "check_client", "GatewayVerifier",
            "GatewayError", "GatewayNotAttested", "GatewayRefused"]
 
 _TRANSPORT_OPTIONS = ("domains", "verifier", "proxy", "verify", "cert", "trust_env", "http1", "http2", "limits")
@@ -29,6 +32,20 @@ class GatewayTransport(SyncTransportMixin, _hx.BaseTransport):
 
 class AsyncGatewayTransport(AsyncTransportMixin, _hx.AsyncBaseTransport):
     _hx = _hx
+
+
+def check_client(client):
+    """client, if every request it makes passes the check: a httpx.Client whose transport
+    is GatewayTransport, or a httpx.AsyncClient whose transport is AsyncGatewayTransport,
+    with nothing mounted. Raises TypeError otherwise. For a client of your own make:
+
+        client = check_client(httpx.Client(transport=GatewayTransport(proxy=...), ...))
+
+    The proxy goes to the transport. Given to the client (`proxy=`, `mounts=`, or httpx
+    0.27's `proxies=`), it mounts an unchecked transport that every request takes
+    instead, without an error."""
+    is_async = isinstance(client, _hx.AsyncClient)
+    return _check_client(client, AsyncGatewayTransport if is_async else GatewayTransport)
 
 
 def _split(kwargs):
@@ -44,7 +61,7 @@ class Client(_hx.Client):
     def __init__(self, **kwargs):
         t = _split(kwargs)
         super().__init__(transport=GatewayTransport(**t), trust_env=t.get("trust_env", True), **kwargs)
-        require_only_the_check(self)
+        check_client(self)
 
 
 class AsyncClient(_hx.AsyncClient):
@@ -53,4 +70,4 @@ class AsyncClient(_hx.AsyncClient):
     def __init__(self, **kwargs):
         t = _split(kwargs)
         super().__init__(transport=AsyncGatewayTransport(**t), trust_env=t.get("trust_env", True), **kwargs)
-        require_only_the_check(self)
+        check_client(self)

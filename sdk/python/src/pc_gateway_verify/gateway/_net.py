@@ -4,7 +4,6 @@ policy a gateway connection is held to."""
 import hashlib
 import importlib
 import ssl
-import urllib.request
 from urllib.parse import urlsplit
 
 from .domains import DOMAIN_ENVIRONMENTS
@@ -66,25 +65,30 @@ def check_proxy(proxy) -> None:
         raise GatewayRefused(f"proxy {scheme}:// is not supported: only an HTTP CONNECT proxy is")
 
 
-def proxy_for(host: str, proxy, trust_env: bool):
-    """The proxy a connection to host uses: `proxy` if given; else, with trust_env, the
-    environment's (HTTPS_PROXY, ALL_PROXY, NO_PROXY; the system's where those are unset),
-    read as httpx reads them; else none."""
+def proxy_for(host: str, proxy, trust_env: bool, hx):
+    """The proxy a connection to https://host uses: `proxy` if given; else, with
+    trust_env, the one the HTTP library hx (httpx or httpx2) itself takes from the
+    environment for that URL, by its own rules and as its Client picks it (HTTPS_PROXY,
+    ALL_PROXY, NO_PROXY; where those are unset, the system's on macOS and Windows); else
+    none. The verifier's other reads (Intel PCS, the chain) are made by a Client of the
+    same library, so a gateway connection and those reads cannot part ways over it."""
     if proxy is not None:
         check_proxy(proxy)
         return proxy
     if not trust_env:
         return None
-    env = urllib.request.getproxies()
-    if urllib.request.proxy_bypass_environment(host, env):
-        return None
-    p = env.get("https") or env.get("all")
-    if not p:
-        return None
-    if "://" not in p:
-        p = f"http://{p}"  # HTTPS_PROXY=host:port, as httpx takes it
-    check_proxy(p)
-    return p
+    # What the library's Client does with trust_env: its mounts, most specific first.
+    u = getattr(hx, "_utils", None)
+    if not (hasattr(u, "get_environment_proxies") and hasattr(u, "URLPattern")):
+        raise RuntimeError(f"cannot read the environment's proxy as {hx.__name__} {getattr(hx, '__version__', '?')} "
+                           "does: this version is not supported (pass proxy=, or trust_env=False)")
+    url = hx.URL(f"https://{host}")
+    for pattern, p in sorted({u.URLPattern(k): v for k, v in u.get_environment_proxies().items()}.items()):
+        if pattern.matches(url):
+            if p is not None:
+                check_proxy(p)
+            return p
+    return None
 
 
 def proxy_tls_host(proxy) -> str | None:

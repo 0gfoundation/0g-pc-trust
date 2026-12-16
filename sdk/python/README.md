@@ -24,10 +24,25 @@ checking transport, so they go wherever a client takes an `http_client`: OpenAI'
 take the library's client options (`timeout`, `headers`, `http2`, `limits`, `proxy`,
 `verify`, `cert`, `trust_env`, …) except `transport` and `mounts`, which would replace
 or bypass the check, and httpx 0.27's `proxies` (use `proxy`), which mounts an unchecked
-transport; for a client of your own make, use `GatewayTransport` /
-`AsyncGatewayTransport` as its `transport`. Pick the module of the library the client
-is built on: openai 3.x and anthropic 2.x use httpx2 (openai 3.x takes an httpx client
-too; anthropic refuses one), earlier versions httpx.
+transport. Pick the module of the library the client is built on: openai 3.x and
+anthropic 2.x use httpx2 (openai 3.x takes an httpx client too; anthropic refuses one),
+earlier versions httpx.
+
+For a client of your own make, use `GatewayTransport` / `AsyncGatewayTransport` as its
+`transport`, **give the proxy to the transport, not to the client**, and let
+`check_client` confirm it:
+
+```python
+import httpx2
+from pc_gateway_verify.httpx2 import GatewayTransport, check_client
+
+client = check_client(httpx2.Client(transport=GatewayTransport(proxy="http://proxy.corp:3128"), timeout=60))
+```
+
+A client's own `proxy=` (or `mounts=`, or httpx 0.27's `proxies=`) mounts a transport
+of the library's for every URL, and requests take it instead of the checked one:
+unchecked, and without an error. `check_client` raises `TypeError` unless every
+request the client makes goes through the check, and returns the client otherwise.
 
 Each new connection is held after the TLS handshake until the certificate it
 presents is attested. If it is not, the connection is closed before any byte of the
@@ -81,7 +96,7 @@ one certificate share one check.
 
 ```python
 Client(proxy="http://proxy.corp:3128")   # without it: HTTPS_PROXY / ALL_PROXY / NO_PROXY
-                                         # (else the system's), as httpx reads them
+                                         # (else the system's), as httpx or httpx2 reads them
 ```
 
 Through an HTTP CONNECT proxy, or an `https://` proxy, the TLS handshake with the
@@ -94,9 +109,11 @@ domains from inspection. SOCKS proxies are refused.
 
 The verifier reads the gateway (its certificate, `/evidences/`), the chain and Intel
 PCS through the same proxy: the client passes its `proxy`, `verify` and `trust_env`
-to the verifier it makes. A verifier you make yourself (to share its verdicts
-between clients, or to give it `releases`) reads with its own options: give it the
-same `proxy`.
+to the verifier it makes. Without a `proxy`, each of those connections, and the
+gateway connection itself, takes the proxy the library picks for its URL by its own
+reading of the environment, so a `NO_PROXY` entry means the same to all of them. A
+verifier you make yourself (to share its verdicts between clients, or to give it
+`releases`) reads with its own options: give it the same `proxy`.
 
 ## What it checks
 
