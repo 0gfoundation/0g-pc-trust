@@ -11,7 +11,7 @@
 //	    <cert_sha256>/
 //	        cert.der                         the certificate or precertificate, byte for byte
 //	        meta.json                        when it was first seen, where, and what the DER says
-//	        timestamps/<time>.sigstore.json  a Sigstore timestamp over meta.json
+//	        timestamps/<time>.sigstore.json  a Sigstore timestamp over cert.der
 //	    index.json                           every record, regenerated each run
 //
 // A record's directory is the SHA-256 of cert.der and its summary is derived from
@@ -20,7 +20,9 @@
 // that one is genuine, nor that none is missing: both are checked against
 // Certificate Transparency itself, which anyone can read, by looking up the
 // directory names. The timestamps make a record removed after the fact
-// detectable, since its transparency-log entry stays.
+// detectable, since its transparency-log entry stays: they are over cert.der, so
+// an entry's digest is the name of the directory it belongs in, and a record
+// signed again (after a run that could not push it) is signed over the same bytes.
 //
 // A certificate and its precertificate are two records with the same tbs_sha256.
 // cert.der and meta.json are written once and never changed; timestamps are added.
@@ -196,7 +198,7 @@ func (e *RecordError) Unwrap() error { return e.Err }
 
 // Load re-checks every record for domain: its directory is the SHA-256 of its DER,
 // the DER covers the domain, meta.json's summary is what the DER says, and every
-// timestamp is a Sigstore bundle over meta.json. A record that fails any of these
+// timestamp is a Sigstore bundle over cert.der. A record that fails any of these
 // has been changed after it was written: it is left out of entries and returned in
 // bad, and the others load regardless. err is for the domain directory itself.
 func Load(root, domain string) (entries []Entry, bad []*RecordError, err error) {
@@ -260,7 +262,7 @@ func loadOne(dir, name, domain string) (Entry, error) {
 		if err != nil {
 			return Entry{}, err
 		}
-		if err := stamp.Check(b, mb); err != nil {
+		if err := stamp.Check(b, der); err != nil {
 			return Entry{}, fmt.Errorf("%s/%s: %w", TimestampDir, ts, err)
 		}
 		e.Timestamps = append(e.Timestamps, ts)
@@ -289,12 +291,17 @@ func HasTimestamp(dir string) bool {
 	return len(timestampNames(dir)) > 0
 }
 
-// MetaPath is the file a record's timestamps sign.
+// CertPath is a record's cert.der: the file its timestamps sign.
+func CertPath(dir string) string {
+	return filepath.Join(dir, CertName)
+}
+
+// MetaPath is a record's meta.json.
 func MetaPath(dir string) string {
 	return filepath.Join(dir, MetaName)
 }
 
-// AddTimestamp files a timestamp (a Sigstore bundle over the record's meta.json)
+// AddTimestamp files a timestamp (a Sigstore bundle over the record's cert.der)
 // obtained at now, and returns its name. It never replaces a file.
 func AddTimestamp(dir string, b []byte, now time.Time) (string, error) {
 	if err := os.MkdirAll(filepath.Join(dir, TimestampDir), 0o755); err != nil {

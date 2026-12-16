@@ -130,7 +130,7 @@ func recordHistory(ctx context.Context, root, domain string, iss []ct.Issuance, 
 				report(false, "%s: timestamp: not attempted after an earlier failure this run: %v", j.dir, signErr)
 				continue
 			}
-			b, err := stamp.Obtain(ctx, signer, cthistory.MetaPath(j.dir))
+			b, err := stamp.Obtain(ctx, signer, cthistory.CertPath(j.dir))
 			if err != nil && ctx.Err() != nil {
 				report(false, "%s: timestamp: %v; the next run takes it up", j.dir, err)
 			} else if err != nil {
