@@ -44,8 +44,10 @@ class DirStore:
             return None
 
     def list(self, d: str) -> list[Entry]:
+        """A link is listed as what it is, not what it points at, as pcverify's os.DirFS
+        lists it: a linked directory is not a directory; a linked file reads through."""
         try:
             with os.scandir(os.path.join(self.root, d)) as it:
-                return sorted((Entry(e.name, e.is_dir()) for e in it), key=lambda e: e.name)
+                return sorted((Entry(e.name, e.is_dir(follow_symlinks=False)) for e in it), key=lambda e: e.name)
         except OSError:
             return []
