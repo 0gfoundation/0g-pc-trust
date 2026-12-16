@@ -14,12 +14,13 @@
 //	        timestamps/<time>.sigstore.json  a Sigstore timestamp over meta.json
 //	    index.json                           every record, regenerated each run
 //
-// A record holds what a CA signed, so it cannot be made up; its directory is the
-// SHA-256 of cert.der and its summary is derived from cert.der, so Load rejects a
-// record that does not match its own bytes. What the records cannot show is that
-// none is missing: that is checked against Certificate Transparency itself, which
-// anyone can read. The timestamps make a record removed after the fact detectable,
-// since its transparency-log entry stays.
+// A record's directory is the SHA-256 of cert.der and its summary is derived from
+// cert.der, so Load rejects a record that does not match its own bytes. Nothing
+// here checks a CA's signature or a log's inclusion, so the records cannot show
+// that one is genuine, nor that none is missing: both are checked against
+// Certificate Transparency itself, which anyone can read, by looking up the
+// directory names. The timestamps make a record removed after the fact
+// detectable, since its transparency-log entry stays.
 //
 // A certificate and its precertificate are two records with the same tbs_sha256.
 // cert.der and meta.json are written once and never changed; timestamps are added.

@@ -188,3 +188,62 @@ func TestCTCheckHistory(t *testing.T) {
 		t.Fatalf("exit %d with a certificate the history lacks, want 1", code)
 	}
 }
+
+// A DER that is not the certificate Cert Spotter lists under that SHA-256 is not
+// filed, and fails the run: nothing vouches for it. A tbs_sha256 that differs only
+// warns, since the DER is then the certificate Cert Spotter lists.
+func TestRecordHistoryRefusesADERCertSpotterDoesNotList(t *testing.T) {
+	root := t.TempDir()
+	iss := fixtureIssuances(t)
+	iss[0].CertDER = iss[1].CertDER // another real certificate for the domain
+	iss[2].TBSSHA256 = "00" + iss[2].TBSSHA256[2:]
+	if bad := recordHistory(context.Background(), root, domain, iss, nil, historyNow); bad != 1 {
+		t.Fatalf("%d errors, want 1", bad)
+	}
+	entries, err := cthistory.Load(root, domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != len(iss)-1 {
+		t.Fatalf("%d records, want %d", len(entries), len(iss)-1)
+	}
+	for _, e := range entries {
+		if e.Summary.CertSHA256 == iss[0].CertSHA256 {
+			t.Fatalf("filed %s under issuance %s", e.Dir, iss[0].ID)
+		}
+	}
+}
+
+// The history is filed even when the run cannot load what it judges against:
+// otherwise a broken file elsewhere would keep certificates off it until fixed, and
+// one that expires in the meantime would be missing for good.
+func TestCTCheckFilesHistoryWhateverElseFails(t *testing.T) {
+	iss := fixtureIssuances(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("after") != "" {
+			w.Write([]byte("[]"))
+			return
+		}
+		json.NewEncoder(w).Encode(iss)
+	}))
+	defer srv.Close()
+	broken := filepath.Join(t.TempDir(), "broken.json")
+	if err := os.WriteFile(broken, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, extra := range map[string][]string{
+		"known file":    {"-known", broken},
+		"verdicts file": {"-verified", broken},
+	} {
+		t.Run(name, func(t *testing.T) {
+			history := t.TempDir()
+			args := append([]string{"-domain", domain, "-archive", t.TempDir(), "-certspotter", srv.URL, "-history", history}, extra...)
+			if code := runCTCheck(args); code != 1 {
+				t.Fatalf("exit %d, want 1", code)
+			}
+			if entries, err := cthistory.Load(history, domain); err != nil || len(entries) != len(iss) {
+				t.Fatalf("%d records, %v; want %d", len(entries), err, len(iss))
+			}
+		})
+	}
+}

@@ -266,18 +266,25 @@ ct-history/<domain>/                       (on the evidence branch)
 
 What a reader has to take on trust, and what not:
 
-- **A record cannot be made up.** It holds what a CA signed. Its directory is the
-  SHA-256 of `cert.der`, and its summary (names, validity, issuer, serial, public
-  key, `tbs_sha256`, precertificate or not) is derived from `cert.der` alone, not
-  from what Cert Spotter says about it. Every run reloads the history and fails if
-  a record does not match its own bytes.
+- **A record matches its own bytes.** Its directory is the SHA-256 of `cert.der`,
+  and its summary (names, validity, issuer, serial, public key, `tbs_sha256`,
+  precertificate or not) is derived from `cert.der` alone, not from what Cert
+  Spotter says about it. Every run reloads the history and fails if a record does
+  not.
+- **That a record is genuine is not shown here, only checkable.** A DER is filed
+  only when its SHA-256 is the one Cert Spotter lists it under, but the monitor
+  checks no CA signature and no log inclusion itself, and neither does reloading:
+  whoever can write to the evidence branch could add a record no CA issued, and it
+  would load. Look the directory name up in Certificate Transparency instead
+  (`https://crt.sh/?sha256=<cert_sha256>`, or the logs directly). A record CT does
+  not hold would be made up, and stays as visible as a missing one.
+- **That none is missing is not shown here either.** It is checked against
+  Certificate Transparency the same way, at any time: crt.sh when it answers, or
+  the logs directly. A certificate the logs hold and the history lacks is the
+  operator's omission, and stays visible for good.
 - **A record removed later is detectable.** Each record's `meta.json` is
   timestamped like a bundle's quote, keylessly by the records workflow, and the
   transparency-log entry outlives the file.
-- **That none is missing is not shown here.** It is checked against Certificate
-  Transparency itself, which anyone can read, at any time: crt.sh when it answers,
-  or the logs directly. A certificate the logs hold and the history lacks is the
-  operator's omission, and stays visible for good.
 
 A certificate and its precertificate are separate records sharing `tbs_sha256`
 (the TBSCertificate without the SCT-list and poison extensions, as RFC 6962 and
@@ -285,8 +292,11 @@ Cert Spotter define it; a precertificate from a Precertificate Signing
 Certificate, which no CA in use issues, would not match). When Cert Spotter first
 knows only the precertificate and later the certificate, both are filed.
 
-A certificate that cannot be filed (no DER, or one that does not parse) fails the
-run; one that does not cover the domain is not filed and only warns. Timestamps
+The history is filed right after Cert Spotter answers, before the known
+certificates, the archive or the verdicts are loaded, so a file that does not load
+keeps nothing off it. A certificate that cannot be filed (no DER, one that does not
+parse, or one whose SHA-256 is not the one Cert Spotter lists) fails the run; one
+that does not cover the domain is not filed and only warns. Timestamps
 follow the archive's rules: a failure fails the run while the record is less than
 seven days old, the first failure stops signing for the run, and a record the
 deadline (`-history-timeout`, 4 minutes) kept from being timestamped is taken up by
