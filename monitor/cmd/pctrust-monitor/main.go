@@ -391,6 +391,37 @@ func runCTCheck(args []string) int {
 		fs.Usage()
 		return 2
 	}
+	if *verifiedPath != "" && *baselineOut != "" {
+		// A baseline excuses what nothing explains; it must not see verdicts, or
+		// a reader could mistake a failed bundle for one it would excuse.
+		fmt.Fprintln(os.Stderr, "FAIL: -verified and -write-baseline do not go together")
+		return 2
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	c := &ct.Client{HTTP: &http.Client{Timeout: 60 * time.Second}, Endpoint: *endpoint, Token: os.Getenv("CERTSPOTTER_API_TOKEN"),
+		CertDER: *history != ""}
+	iss, err := c.Issuances(ctx, *domain)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
+		return 1
+	}
+	// Filed before anything else is loaded or judged, so that a file that does not
+	// load (the known certificates, a bundle record, the verdicts) keeps no
+	// certificate off the history, and the certificates an alert is about are on
+	// file whatever the rest of the run does.
+	historyBad := 0
+	if *history != "" {
+		var signer stamp.Signer
+		if *cosign != "" {
+			signer = stamp.Cosign{Path: *cosign, Timeout: *cosignTimeout}
+		}
+		hctx, hcancel := context.WithTimeout(context.Background(), *historyTimeout)
+		historyBad = recordHistory(hctx, *history, *domain, iss, signer, time.Now())
+		hcancel()
+	}
+
 	known, err := ct.LoadKnown(*knownPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
@@ -411,39 +442,12 @@ func runCTCheck(args []string) int {
 	}
 	var verdicts ct.Verdicts
 	if *verifiedPath != "" {
-		if *baselineOut != "" {
-			// A baseline excuses what nothing explains; it must not see verdicts, or
-			// a reader could mistake a failed bundle for one it would excuse.
-			fmt.Fprintln(os.Stderr, "FAIL: -verified and -write-baseline do not go together")
-			return 2
-		}
 		if verdicts, err = ct.LoadVerdicts(*verifiedPath); err != nil {
 			fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
 			return 1
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	c := &ct.Client{HTTP: &http.Client{Timeout: 60 * time.Second}, Endpoint: *endpoint, Token: os.Getenv("CERTSPOTTER_API_TOKEN"),
-		CertDER: *history != ""}
-	iss, err := c.Issuances(ctx, *domain)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
-		return 1
-	}
-	// Filed before anything is judged, so that the certificates an alert is about
-	// are on file whatever the rest of the run does.
-	historyBad := 0
-	if *history != "" {
-		var signer stamp.Signer
-		if *cosign != "" {
-			signer = stamp.Cosign{Path: *cosign, Timeout: *cosignTimeout}
-		}
-		hctx, hcancel := context.WithTimeout(context.Background(), *historyTimeout)
-		historyBad = recordHistory(hctx, *history, *domain, iss, signer, time.Now())
-		hcancel()
-	}
 	results := ct.Classify(*domain, iss, idx, known)
 	if verdicts != nil {
 		results = ct.ApplyVerdicts(results, idx, verdicts)

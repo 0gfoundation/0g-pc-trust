@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -24,10 +26,13 @@ const historyStampWindow = 7 * 24 * time.Hour
 //
 // Filing comes first and every issuance is tried, whatever the others do: a
 // certificate a run cannot file is one the history would lack once it expires, so
-// it fails the run. A listed certificate that does not cover the domain is only a
-// warning, since it could not have served the domain. Where the DER disagrees with
-// what Cert Spotter says about it, the DER is filed and the disagreement printed:
-// the record is derived from the DER alone.
+// it fails the run. A DER is filed only when its SHA-256 is the one Cert Spotter
+// lists it under: that listing is all that vouches for it, since nothing here
+// checks a CA's signature. One that is not fails the run and is not filed. A
+// listed certificate that does not cover the domain is only a warning, since it
+// could not have served the domain, and so is a tbs_sha256 that differs from Cert
+// Spotter's (a precertificate from a Precertificate Signing Certificate would): the
+// DER is then the very certificate Cert Spotter lists.
 //
 // Timestamps follow the archive's rules (completeRecords), newest first, and the
 // first signing failure stops signing for the run. A record the deadline kept from
@@ -54,6 +59,10 @@ func recordHistory(ctx context.Context, root, domain string, iss []ct.Issuance, 
 			report(true, "issuance %s (%s): DER: %v", is.ID, is.CertSHA256, err)
 			continue
 		}
+		if sum := sha256.Sum256(der); hex.EncodeToString(sum[:]) != is.CertSHA256 {
+			report(true, "issuance %s: not filed: the DER's SHA-256 is %x, Cert Spotter lists %s", is.ID, sum, is.CertSHA256)
+			continue
+		}
 		s, wrote, err := cthistory.Store(root, domain, der, "certspotter issuance "+is.ID, now)
 		switch {
 		case errors.Is(err, cthistory.ErrNotCovered):
@@ -62,9 +71,6 @@ func recordHistory(ctx context.Context, root, domain string, iss []ct.Issuance, 
 		case err != nil:
 			report(true, "issuance %s (%s): %v", is.ID, is.CertSHA256, err)
 			continue
-		}
-		if s.CertSHA256 != is.CertSHA256 {
-			report(false, "issuance %s: the DER's SHA-256 is %s, Cert Spotter says %s", is.ID, s.CertSHA256, is.CertSHA256)
 		}
 		if s.TBSSHA256 != is.TBSSHA256 {
 			report(false, "issuance %s: the DER's tbs_sha256 is %s, Cert Spotter says %s", is.ID, s.TBSSHA256, is.TBSSHA256)
