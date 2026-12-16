@@ -274,6 +274,16 @@ What a reader has to take on trust, and what not:
   listing in `index.json` marked with a `problem`, so the certificate does not drop
   out of the index, and keeps none of the others from being timestamped and
   indexed.
+  The summary in `meta.json` was derived by the Go release that filed the record,
+  and a later one may read the same bytes differently. So only what a DER fixes
+  whoever reads it is checked strictly: `cert_sha256`, `tbs_sha256`, `precert`,
+  `spki_sha256`, `serial` and the validity. `issuer` and `dns_names` are
+  renderings: a difference there only warns, and `index.json` lists what the
+  running build reads. A `cert.der` the running build cannot parse at all (Go
+  1.23 began refusing negative serial numbers) is listed as its `meta.json` says,
+  with a warning, once its SHA-256, `tbs_sha256` and domain check out. Upgrading
+  Go does not fail records already filed; a certificate it cannot parse can still
+  not be filed anew.
 - **That a record is genuine is not shown here, only checkable.** A DER is filed
   only when its SHA-256 is the one Cert Spotter lists it under, but the monitor
   checks no CA signature and no log inclusion itself, and neither does reloading:

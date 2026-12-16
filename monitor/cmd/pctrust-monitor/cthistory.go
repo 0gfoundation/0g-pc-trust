@@ -72,8 +72,10 @@ func recordHistory(ctx context.Context, root, domain string, iss []ct.Issuance, 
 			report(true, "issuance %s (%s): %v", is.ID, is.CertSHA256, err)
 			continue
 		}
-		if s.TBSSHA256 != is.TBSSHA256 {
-			report(false, "issuance %s: the DER's tbs_sha256 is %s, Cert Spotter says %s", is.ID, s.TBSSHA256, is.TBSSHA256)
+		// From the bytes, not from s: s is nil for a DER on file already that this
+		// build cannot parse.
+		if tbs, err := cthistory.TBSSHA256(der); err == nil && tbs != is.TBSSHA256 {
+			report(false, "issuance %s: the DER's tbs_sha256 is %s, Cert Spotter says %s", is.ID, tbs, is.TBSSHA256)
 		}
 		if wrote {
 			dir := cthistory.Dir(root, domain, s.CertSHA256)
@@ -95,6 +97,22 @@ func recordHistory(ctx context.Context, root, domain string, iss []ct.Issuance, 
 	// and keeps none of the others from being timestamped and indexed.
 	for _, b := range broken {
 		report(true, "%v", b)
+	}
+	// What this build reads differently from the one that filed a record only
+	// warns, once per kind: meta.json is never rewritten, so after a Go upgrade
+	// every older record says the same thing on every run.
+	var kinds []string
+	warned := map[string][]string{}
+	for _, e := range entries {
+		for _, w := range e.Warnings {
+			if warned[w] == nil {
+				kinds = append(kinds, w)
+			}
+			warned[w] = append(warned[w], e.Dir)
+		}
+	}
+	for _, w := range kinds {
+		report(false, "%d record(s), e.g. %s: %s", len(warned[w]), warned[w][0], w)
 	}
 	if signer != nil {
 		type job struct {
