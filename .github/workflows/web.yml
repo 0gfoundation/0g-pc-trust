@@ -134,6 +134,12 @@ jobs:
         # unreachable, say) fails the build, and the last deployment stays up with
         # its own check time: the site's list of certificates is this check's, and a
         # page without it would drop exactly the certificates it exists to show.
+        #
+        # Then the same classification over what is on file, expired or not
+        # (ctcheck -from-history: 0g-pc-records' Certificate Transparency history on
+        # the evidence branch, plus every archived leaf), one per issuance: what
+        # /check/ lists for a time in the past. It asks Cert Spotter nothing. A
+        # domain with a history and no report fails the build, as above.
         working-directory: .
         env:
           CERTSPOTTER_API_TOKEN: ${{ secrets.CERTSPOTTER_API_TOKEN }}
@@ -150,6 +156,12 @@ jobs:
             # ctcheck exits 1 both on an alert and when it could not run; only a run
             # that finished writes the report.
             [ -s "web/reports/$env.ct.json" ] || { echo "no Certificate Transparency report for $domain"; exit 1; }
+            [ -d ".evidence/ct-history/$domain" ] || { echo "no Certificate Transparency history for $domain"; continue; }
+            rc=0
+            "$RUNNER_TEMP/pctrust-monitor" ctcheck -from-history -domain "$domain" -archive .evidence -known "$known" \
+              -verified "web/reports/$env.json" -json "web/reports/$env.history.json" || rc=$?
+            echo "$env ($domain): ctcheck -from-history exit $rc"
+            [ -s "web/reports/$env.history.json" ] || { echo "no report of the certificates on file for $domain"; exit 1; }
           done
           jq --arg kc "$(git -C .records rev-parse HEAD)" '. + {known_commit: $kc}' web/reports/build.json > build.tmp
           mv build.tmp web/reports/build.json

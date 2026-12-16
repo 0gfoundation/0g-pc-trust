@@ -15,7 +15,9 @@ Open source, so that anyone can run an independent copy.
   gateway domain and checks each one against the archive. With `-history` it also
   files each one, so that the certificates valid at a past moment can still be
   listed once they have expired
-  ([Keeping a Certificate Transparency history](#keeping-a-certificate-transparency-history)).
+  ([Keeping a Certificate Transparency history](#keeping-a-certificate-transparency-history)),
+  and with `-from-history` it classifies what is on file instead, expired or not
+  ([Listing what is on file](#listing-what-is-on-file)).
 
 > **Quotes are not verified yet.** Both commands check that a bundle is
 > internally consistent, not that its quote is a genuine TDX quote with approved
@@ -46,6 +48,8 @@ pctrust-monitor ctcheck -domain router-api.0g.ai -archive <records checkout> \
     -known <records checkout>/ct/router-api.0g.ai.json \
     [-verified <pcverify cert -all -json output>] \
     [-history <records checkout> [-cosign <cosign binary>]]
+pctrust-monitor ctcheck -from-history -domain router-api.0g.ai -archive <evidence checkout> \
+    -known <records checkout>/ct/router-api.0g.ai.json [-verified …] [-json …]
 ```
 
 ## Archiving evidence bundles
@@ -333,6 +337,43 @@ timestamped, a few seconds each, so the first runs use that budget up and the re
 follows over the next runs. The job's own time limit has to stay above the sum of
 its steps' bounds (see the example workflow): a job cut off part-way can lose the
 commit of what it filed.
+
+### Listing what is on file
+
+`ctcheck -from-history` answers the question the history is kept for: which
+certificates could have served the domain at a past moment. It asks Cert Spotter
+nothing and files nothing. Its list is every record of the history under
+`-archive`'s `ct-history/<domain>/` that loads, plus every leaf archived with a
+bundle that the history does not hold (archived before the history began and
+expired since, or whose record does not load), expired or not. Each is classified
+exactly as the live check classifies Cert Spotter's answer, `-known` and
+`-verified` included.
+
+A certificate and its precertificate are one issuance, and the list has one entry
+for it, as Cert Spotter's has: the member something explains rather than one
+nothing does, then the certificate rather than its precertificate (only the
+certificate can be archived and matched by its own SHA-256), then the lower
+SHA-256. A failing certificate is never replaced by its precertificate's reason.
+The JSON report adds, per entry:
+
+| field | |
+|---|---|
+| `id` | `ct-history` (from a record) or `archive` (a leaf only the archive holds), in place of a Cert Spotter issuance id |
+| `precert` | what speaks for the issuance is its precertificate, whose SHA-256 is not the fingerprint a browser shows |
+| `also` | the other certificates on file for the issuance |
+| `first_seen` | the earliest `first_seen` of its records; absent for a leaf only the archive holds |
+
+`revoked` is always `false` there: the history does not record revocation.
+
+A history record that does not load fails the run, and the report lists the rest;
+an alert fails it as in the live check, so the exit status alone does not say
+whether the report was written. Neither `-history` nor `-write-baseline` goes with
+it: the history is filed from Cert Spotter's answer, and a baseline excuses what
+is unexplained now, not what once was.
+
+Certificates that had expired before the history began are on file only if the
+archive holds them, so for a moment before the first record a list from here can
+be incomplete. The verification website says so for such a moment.
 
 ### Limits
 
