@@ -51,8 +51,13 @@ function checkQuote(store, dir, raw, quoteJson, notBefore, cfg, r) {
   const fails = [];
   const incompletes = [];
   for (const n of names) {
+    const b = store.read(`${dir}/collateral/${n}`);
+    if (b == null) {
+      incompletes.push(`${n}: could not be read`); // listed but unreadable: pcverify notes it and moves on
+      continue;
+    }
     try {
-      const { time } = verifyArchived(raw, store.read(`${dir}/collateral/${n}`), floor);
+      const { time } = verifyArchived(raw, b, floor);
       r.dcapTime = time;
       r.capture = n;
       if (ts === null) {
@@ -74,8 +79,13 @@ function quoteTimestamp(store, dir, quoteJson, cfg, r) {
   const digest = createHash('sha256').update(quoteJson).digest();
   const why = [];
   for (const n of names) {
+    const b = store.read(`${dir}/timestamps/${n}`);
+    if (b == null) {
+      why.push(`${n}: could not be read`);
+      continue;
+    }
     try {
-      const { time, signer } = cfg.verifyTimestamp(digest, store.read(`${dir}/timestamps/${n}`));
+      const { time, signer } = cfg.verifyTimestamp(digest, b);
       if (r.timestamp === undefined || time < r.timestamp) Object.assign(r, { timestamp: time, timestampFile: n, timestampSigner: signer });
     } catch (e) {
       why.push(`${n}: ${String(e.message).split('\n')[0]}`);
