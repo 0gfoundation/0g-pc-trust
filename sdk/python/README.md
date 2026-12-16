@@ -55,6 +55,23 @@ certificate, not per request. A failed verdict is not kept. Runnable:
 [`examples/openai_chat.py`](examples/openai_chat.py), and behind a proxy
 [`examples/proxy_chat.py`](examples/proxy_chat.py).
 
+The check is part of connecting, so it has the connection's connect timeout (the
+client's `timeout`, or the request's: 5 s in OpenAI's and Anthropic's clients),
+counted from the start of the TLS handshake. A check that takes longer fails the
+request with the library's `ConnectTimeout` (`__cause__`: `GatewayCheckTimeout`), and
+nothing is sent. The check itself goes on and its verdict is kept, so a retry uses it
+(OpenAI's and Anthropic's clients retry twice by default). The first check of a
+certificate reads the evidence, the registry and Intel PCS, which can take seconds; to
+keep that off the first request, run it before:
+
+```python
+from pc_gateway_verify import GatewayVerifier
+
+verifier = GatewayVerifier()
+verifier.ensure("router-api.0g.ai")              # raises unless attested; the verdict is kept
+client = openai.OpenAI(base_url=..., api_key=..., http_client=Client(verifier=verifier))
+```
+
 ```sh
 pc-gateway-verify router-api.0g.ai    # the same check, from a shell (or python -m pc_gateway_verify)
 ```

@@ -8,9 +8,10 @@ before connecting."""
 
 import functools
 import threading
+import time
 
 from .gateway import _hooks, _net
-from .gateway.errors import GatewayError, GatewayRefused
+from .gateway.errors import GatewayCheckTimeout, GatewayError, GatewayRefused
 from .gateway.live import GatewayVerifier
 
 _REFUSED_CLIENT_OPTIONS = {
@@ -101,7 +102,13 @@ class _Base:
         return inner
 
     def _connect_error(self, e: Exception, request):
-        return self._hx.ConnectError(str(e), request=request)
+        cls = self._hx.ConnectTimeout if isinstance(e, GatewayCheckTimeout) else self._hx.ConnectError
+        return cls(str(e), request=request)
+
+
+def _left(deadline):
+    """Seconds the check may take: until the connection's deadline (None: no limit)."""
+    return None if deadline is None else deadline - time.monotonic()
 
 
 def _unexpected(domain: str, e: Exception) -> GatewayRefused:
@@ -114,12 +121,12 @@ class SyncTransportMixin(_Base):
     def _on_tls(self, domain: str, proxy):
         verifier = self._verifier
 
-        def on_tls(ctx, server_hostname, tls):
+        def on_tls(ctx, server_hostname, tls, deadline):
             sha = _net.gateway_handshake(domain, ctx, server_hostname, tls, proxy)
             if sha is None:
                 return
             try:
-                verifier.ensure(domain, sha)
+                verifier.ensure(domain, sha, timeout=_left(deadline))
             except GatewayError:
                 raise
             except Exception as e:
@@ -145,16 +152,19 @@ class AsyncTransportMixin(_Base):
     def _on_tls(self, domain: str, proxy):
         verifier = self._verifier
 
-        async def on_tls(ctx, server_hostname, tls):
+        async def on_tls(ctx, server_hostname, tls, deadline):
             sha = _net.gateway_handshake(domain, ctx, server_hostname, tls, proxy)
             if sha is None:
                 return
             # The verifier blocks (its reads, and other callers' checks of the same
-            # certificate): in a worker thread, so the event loop keeps running.
+            # certificate): in a worker thread, so the event loop keeps running. It
+            # returns by the deadline, so the thread does too.
             import anyio.to_thread
 
             try:
-                await anyio.to_thread.run_sync(functools.partial(verifier.ensure, domain, sha), abandon_on_cancel=True)
+                await anyio.to_thread.run_sync(
+                    functools.partial(verifier.ensure, domain, sha, timeout=_left(deadline)), abandon_on_cancel=True
+                )
             except GatewayError:
                 raise
             except Exception as e:

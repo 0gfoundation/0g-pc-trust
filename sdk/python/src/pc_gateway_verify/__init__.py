@@ -19,13 +19,13 @@ from .dstack.appcompose import Release
 from .dstack.osimages import OS_IMAGES, OsImage
 from .gateway.archive import verify_archived_cert
 from .gateway.domains import DOMAIN_ENVIRONMENTS
-from .gateway.errors import GatewayError, GatewayNotAttested, GatewayRefused
+from .gateway.errors import GatewayCheckTimeout, GatewayError, GatewayNotAttested, GatewayRefused
 from .gateway.live import GatewayVerifier, LiveResult
 from .gateway.record import STEPS, Config, verify_record
 from .gateway.store import DirStore, MapStore
 
 __all__ = [
-    "DEPLOYMENTS", "DOMAIN_ENVIRONMENTS", "OS_IMAGES", "STEPS", "Config", "DirStore", "GatewayError",
+    "DEPLOYMENTS", "DOMAIN_ENVIRONMENTS", "OS_IMAGES", "STEPS", "Config", "DirStore", "GatewayCheckTimeout", "GatewayError",
     "GatewayNotAttested", "GatewayRefused", "GatewayVerifier", "LiveResult", "MapStore", "OsImage", "Registry",
     "Release", "verify_archived_cert", "verify_record",
 ]

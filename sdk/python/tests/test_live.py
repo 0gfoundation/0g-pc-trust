@@ -3,6 +3,7 @@ the evidence is read over connections pinned to the served certificate (one repl
 of several), and a bundle for another certificate fails V1. Plus the verdict cache and
 the environment rules."""
 
+import importlib
 import json
 import threading
 import time
@@ -13,7 +14,7 @@ from servers import CA, Gateway
 from test_vectors import content, load
 
 from pc_gateway_verify.dstack.appcompose import Release
-from pc_gateway_verify.gateway.errors import GatewayNotAttested, GatewayRefused
+from pc_gateway_verify.gateway.errors import GatewayCheckTimeout, GatewayNotAttested, GatewayRefused
 from pc_gateway_verify.gateway.live import GatewayVerifier, LiveResult
 
 DOMAIN = "localhost"
@@ -151,6 +152,73 @@ def test_concurrent_checks_of_one_certificate_share_one_run_and_failures_are_not
     with pytest.raises(GatewayNotAttested):
         v.ensure(DOMAIN, "ab" * 32)
     assert v.runs == 2, "a failed verdict is not reused"
+
+
+# A check outlasting the wait is not cut short: the next caller joins it.
+def test_a_wait_that_times_out_leaves_the_check_to_the_next_caller():
+    v = CountingVerifier("attested", delay=0.5)
+    t0 = time.monotonic()
+    with pytest.raises(GatewayCheckTimeout):
+        v.ensure(DOMAIN, "ab" * 32, timeout=0.1)
+    assert time.monotonic() - t0 < 0.4
+    assert v.ensure(DOMAIN, "ab" * 32).status == "attested"
+    assert v.runs == 1, "the second call waited for the first one's check"
+    with pytest.raises(GatewayCheckTimeout):
+        CountingVerifier("attested", delay=0.5).ensure(DOMAIN, "ab" * 32, timeout=-1)
+
+
+def slow_evidence_gateway(ca, tmp_path, seconds):
+    served = ca.issue(DOMAIN)
+    gw = Gateway([served.context(tmp_path, "a")], delays={"/evidences/sha256sum.txt": seconds}).start()
+    v = verifier(ca, gw)
+    v.__class__ = PortVerifier
+    v.port = gw.port
+    return gw, v
+
+
+def slow_check_failed(ei, took, gw, lib):
+    assert isinstance(ei.value, lib.ConnectTimeout), ei.value
+    assert isinstance(ei.value.__cause__, GatewayCheckTimeout)
+    assert took < 2.5, f"the request took {took:.1f} s with a 1 s connect timeout"
+    time.sleep(0.2)
+    assert ("GET", "/v1/models") not in gw.requests, "the request was not sent"
+
+
+# The evidence takes 4 s to arrive, and the verifier would wait 10 s for each read, but
+# the client gives connections 1 s: the request fails within it, not after the check.
+@pytest.mark.parametrize("lib_name", ["httpx", "httpx2"])
+def test_a_slow_evidence_server_fails_the_request_within_the_connect_timeout(ca, tmp_path, lib_name):
+    mod, lib = importlib.import_module(f"pc_gateway_verify.{lib_name}"), importlib.import_module(lib_name)
+    gw, v = slow_evidence_gateway(ca, tmp_path, 4)
+    try:
+        with mod.Client(domains=[DOMAIN], verifier=v, verify=ca.client_context(), trust_env=False,
+                        timeout=lib.Timeout(30, connect=1)) as c:
+            t0 = time.monotonic()
+            with pytest.raises(lib.TransportError) as ei:
+                c.get(f"https://{DOMAIN}:{gw.port}/v1/models")
+            slow_check_failed(ei, time.monotonic() - t0, gw, lib)
+    finally:
+        gw.stop()
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("lib_name", ["httpx", "httpx2"])
+async def test_async_a_slow_evidence_server_fails_the_request_within_the_connect_timeout(ca, tmp_path, lib_name):
+    mod, lib = importlib.import_module(f"pc_gateway_verify.{lib_name}"), importlib.import_module(lib_name)
+    gw, v = slow_evidence_gateway(ca, tmp_path, 4)
+    try:
+        async with mod.AsyncClient(domains=[DOMAIN], verifier=v, verify=ca.client_context(), trust_env=False) as c:
+            t0 = time.monotonic()
+            with pytest.raises(lib.TransportError) as ei:
+                await c.get(f"https://{DOMAIN}:{gw.port}/v1/models", timeout=lib.Timeout(30, connect=1))
+            slow_check_failed(ei, time.monotonic() - t0, gw, lib)
+    finally:
+        gw.stop()
 
 
 def test_which_registry_judges_a_domain():

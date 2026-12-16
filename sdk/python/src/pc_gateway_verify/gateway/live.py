@@ -14,6 +14,7 @@ OS_IMAGE record). Other runtimes (tapp) need their own evidence adapter."""
 import threading
 import time
 from concurrent.futures import Future
+from concurrent.futures import TimeoutError as _WaitTimeout
 from dataclasses import dataclass, field
 from urllib.parse import quote
 
@@ -25,7 +26,7 @@ from ..dstack.evidence import parse_manifest
 from ..dstack.osimages import OS_IMAGES, OsImage
 from . import _hooks, _net
 from .domains import DOMAIN_ENVIRONMENTS
-from .errors import GatewayNotAttested, GatewayRefused
+from .errors import GatewayCheckTimeout, GatewayNotAttested, GatewayRefused
 from .record import Config, RecordResult, Step, fail, incomplete, pass_, verify_record
 
 MAX_FILE = 1 << 20
@@ -81,7 +82,8 @@ class GatewayVerifier:
                  without this, such a check comes out incomplete.
     ttl          seconds an attested verdict is reused (default 600; never past the
                  certificate's notAfter). A failed verdict is not cached.
-    timeout      seconds for each part of a check (default 30)
+    timeout      seconds for each part of a check (default 30). A connection waits for
+                 a check only until its own connect timeout (see ensure's timeout)
     verify       trust roots for the WebPKI check, as httpx takes them (default: its own)
     proxy        an HTTP CONNECT proxy for every read the verifier makes (the gateway,
                  the chain, Intel PCS). Default, with trust_env: for each, the one the
@@ -120,10 +122,16 @@ class GatewayVerifier:
                 del self._cache[key]
         return None
 
-    def ensure(self, domain: str, cert_sha256: str | None = None) -> LiveResult:
+    def ensure(self, domain: str, cert_sha256: str | None = None, *, timeout: float | None = None) -> LiveResult:
         """Verifies the certificate with SHA-256 cert_sha256 that domain serves (or,
         without one, whichever it serves now). Raises GatewayNotAttested unless it is
-        attested. Concurrent calls for one certificate share one check."""
+        attested. Concurrent calls for one certificate share one check.
+
+        timeout bounds the wait for the verdict, in seconds (None: as long as the check
+        takes). Past it, ensure raises GatewayCheckTimeout, but the check is not cut
+        short: it is shared with other callers, it goes on in a thread of its own, and
+        an attested verdict is kept for the next call. (Without the handshake that
+        cert_sha256 saves, timeout covers only the wait.)"""
         domain = domain.lower()
         if cert_sha256 is None:
             self._env(domain)  # a configuration error before any connection
@@ -138,17 +146,28 @@ class GatewayVerifier:
             if owner:
                 fut = self._inflight[key] = Future()
         if owner:
-            try:
-                fut.set_result(self.verify(domain, cert_sha256))
-            except BaseException as e:
-                fut.set_exception(e)
-            finally:
-                with self._lock:
-                    self._inflight.pop(key, None)
-        result = fut.result()
+            if timeout is None:
+                self._run(key, fut)
+            else:
+                threading.Thread(target=self._run, args=(key, fut), name=f"pc-gateway-verify {domain}", daemon=True).start()
+        try:
+            result = fut.result(None if timeout is None else max(timeout, 0))
+        except _WaitTimeout:
+            if not fut.done():
+                raise GatewayCheckTimeout(domain, timeout) from None
+            result = fut.result()  # it finished as the wait ended
         if result.status != "attested":
             raise GatewayNotAttested(domain, result)
         return result
+
+    def _run(self, key: tuple[str, str], fut: Future) -> None:
+        try:
+            fut.set_result(self.verify(*key))
+        except BaseException as e:
+            fut.set_exception(e)
+        finally:
+            with self._lock:
+                self._inflight.pop(key, None)
 
     def verify(self, domain: str, cert_sha256: str) -> LiveResult:
         """One full check of the certificate cert_sha256 that domain serves. Returns the
@@ -262,7 +281,9 @@ class GatewayVerifier:
         proxy = _net.proxy_for(domain, self.proxy, self.trust_env, hx)
         kw = {"proxy": proxy} if proxy is not None else {}
 
-        def hook(ctx, server_hostname, tls):
+        def hook(ctx, server_hostname, tls, _deadline):
+            # These connections carry the verifier's own reads, each bounded by its own
+            # timeout (timeout=): they check the certificate, not wait for a verdict.
             return on_tls(ctx, server_hostname, tls, proxy)
 
         t = _hooks.install(hx.HTTPTransport(verify=self.tls_verify, trust_env=self.trust_env, **kw), hook, is_async=False)

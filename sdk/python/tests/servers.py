@@ -9,6 +9,7 @@ import socket
 import socketserver
 import ssl
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -96,6 +97,7 @@ class Gateway:
 
     contexts: list
     routes: dict = field(default_factory=dict)  # path -> (status, body)
+    delays: dict = field(default_factory=dict)  # path -> seconds to wait before answering
     requests: list = field(default_factory=list)
     silent: list = field(default_factory=list)  # connections that sent no request
 
@@ -141,6 +143,7 @@ class Gateway:
                     if length:
                         self.rfile.read(length)
                     gw.requests.append((method, path))
+                    time.sleep(gw.delays.get(path, 0))
                     status, body = gw.routes.get(path, (200, b'{"object":"list","data":[]}'))
                     self.wfile.write(
                         f"HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {len(body)}\r\n\r\n".encode() + body

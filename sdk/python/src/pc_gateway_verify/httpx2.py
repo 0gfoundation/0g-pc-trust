@@ -8,7 +8,8 @@
 Client and AsyncClient are httpx2.Client and httpx2.AsyncClient whose every connection
 is held after the TLS handshake until the certificate it presents is attested;
 otherwise it is closed before a byte of the request is written and the request fails
-with httpx2.ConnectError, whose __cause__ is GatewayNotAttested. GatewayTransport and
+with httpx2.ConnectError, whose __cause__ is GatewayNotAttested (httpx2.ConnectTimeout and
+GatewayCheckTimeout when the check outlasts the connect timeout). GatewayTransport and
 AsyncGatewayTransport are the same check, for a client of your own (give them the
 proxy, not the client); check_client says whether such a client sends everything
 through them."""
@@ -17,11 +18,11 @@ import httpx2 as _hx
 
 from ._transport import AsyncTransportMixin, SyncTransportMixin, refuse_client_options
 from ._transport import check_client as _check_client
-from .gateway.errors import GatewayError, GatewayNotAttested, GatewayRefused
+from .gateway.errors import GatewayCheckTimeout, GatewayError, GatewayNotAttested, GatewayRefused
 from .gateway.live import GatewayVerifier
 
 __all__ = ["Client", "AsyncClient", "GatewayTransport", "AsyncGatewayTransport", "check_client", "GatewayVerifier",
-           "GatewayError", "GatewayNotAttested", "GatewayRefused"]
+           "GatewayCheckTimeout", "GatewayError", "GatewayNotAttested", "GatewayRefused"]
 
 _TRANSPORT_OPTIONS = ("domains", "verifier", "proxy", "verify", "cert", "trust_env", "http1", "http2", "limits")
 

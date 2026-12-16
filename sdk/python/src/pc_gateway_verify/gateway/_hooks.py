@@ -5,8 +5,14 @@ before the pool writes a byte of the request on it, and can close the connection
 instead: directly, through a CONNECT tunnel (TLS inside the tunnel), or through an https
 proxy (TLS inside TLS).
 
-on_tls(ssl_context, server_hostname, tls_stream) runs after each handshake; whatever it
-raises closes the connection and fails the request. The async form awaits it."""
+on_tls(ssl_context, server_hostname, tls_stream, deadline) runs after each handshake;
+whatever it raises closes the connection and fails the request. The async form awaits
+it. deadline is the time.monotonic() by which the connection must be ready: the start
+of the handshake plus the connect timeout httpcore gave it (the client's, or the
+request's), or None without one. httpcore's timeout covers the handshake and nothing
+after it, so on_tls must keep to the deadline itself."""
+
+import time
 
 
 def _tls_args(args, kwargs):
@@ -15,6 +21,11 @@ def _tls_args(args, kwargs):
     if isinstance(host, bytes):
         host = host.decode("ascii", "replace")
     return ctx, host
+
+
+def _deadline(started: float, args, kwargs):
+    timeout = kwargs["timeout"] if "timeout" in kwargs else (args[2] if len(args) > 2 else None)
+    return None if timeout is None else started + timeout
 
 
 class _SyncStream:
@@ -35,10 +46,11 @@ class _SyncStream:
         return self._inner.get_extra_info(info)
 
     def start_tls(self, *args, **kwargs):
+        started = time.monotonic()
         tls = self._inner.start_tls(*args, **kwargs)
         ctx, host = _tls_args(args, kwargs)
         try:
-            self._on_tls(ctx, host, tls)
+            self._on_tls(ctx, host, tls, _deadline(started, args, kwargs))
         except BaseException:
             try:
                 tls.close()
@@ -87,10 +99,11 @@ class _AsyncStream:
         return self._inner.get_extra_info(info)
 
     async def start_tls(self, *args, **kwargs):
+        started = time.monotonic()
         tls = await self._inner.start_tls(*args, **kwargs)
         ctx, host = _tls_args(args, kwargs)
         try:
-            await self._on_tls(ctx, host, tls)
+            await self._on_tls(ctx, host, tls, _deadline(started, args, kwargs))
         except BaseException:
             try:
                 await tls.aclose()

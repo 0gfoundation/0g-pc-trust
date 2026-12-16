@@ -1,5 +1,6 @@
 """What a refused gateway connection raises. A checked transport raises its HTTP
-library's ConnectError instead, with one of these as its __cause__."""
+library's ConnectError instead (ConnectTimeout for GatewayCheckTimeout), with one of
+these as its __cause__."""
 
 
 class GatewayError(Exception):
@@ -20,3 +21,14 @@ class GatewayNotAttested(GatewayError):
         why = "; ".join(f"V{i + 1} {s.outcome}: {s.detail}" for i, s in bad) or result.error or "unknown"
         super().__init__(f"{domain}: the certificate it serves ({result.cert_sha256 or '?'}) is not attested ({result.status}): {why}")
         self.result = result
+
+
+class GatewayCheckTimeout(GatewayError):
+    """The check did not finish within the time the connection had: the client's
+    connect timeout, counted from the start of the TLS handshake. The check goes on
+    without the connection, and an attested verdict is kept, so a retry can use it."""
+
+    def __init__(self, domain: str, timeout: float):
+        super().__init__(f"{domain}: the check of its certificate did not finish within the connect timeout "
+                         f"({timeout:.3g} s); it goes on, and a retry uses its verdict")
+        self.domain, self.timeout = domain, timeout
