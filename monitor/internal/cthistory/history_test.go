@@ -224,7 +224,7 @@ func TestStoreLoadIndex(t *testing.T) {
 	if err != nil || string(got) != string(cert) {
 		t.Fatalf("cert.der is not the DER byte for byte (%v)", err)
 	}
-	entries, err := Load(root, domain)
+	entries, _, err := Load(root, domain)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,15 +311,37 @@ func TestLoadRejectsChangedRecords(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := Load(root, domain); err != nil {
-				t.Fatalf("before the change: %v", err)
+			kept, _, err := Store(root, domain, other, "test", now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if entries, bad, err := Load(root, domain); err != nil || len(bad) != 0 || len(entries) != 2 {
+				t.Fatalf("before the change: %d records, bad %v, %v", len(entries), bad, err)
+			}
+			if _, err := WriteIndex(root, domain); err != nil {
+				t.Fatal(err)
 			}
 			change(t, root, Dir(root, domain, s.CertSHA256))
-			if _, err := Load(root, domain); err == nil {
-				t.Fatal("Load accepted a changed record")
+			entries, bad, err := Load(root, domain)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if _, err := WriteIndex(root, domain); err == nil {
-				t.Fatal("WriteIndex wrote over a changed record")
+			if len(bad) != 1 {
+				t.Fatalf("Load accepted a changed record: bad %v", bad)
+			}
+			// The record that was not changed still loads, and is all the index lists.
+			if len(entries) != 1 || entries[0].Summary.CertSHA256 != kept.CertSHA256 {
+				t.Fatalf("the unchanged record did not load: %+v", entries)
+			}
+			if changed, err := WriteIndex(root, domain); err != nil || !changed {
+				t.Fatalf("WriteIndex: changed %v, %v", changed, err)
+			}
+			idx, err := BuildIndex(root, domain)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(idx.Records) != 1 || idx.Records[0].CertSHA256 != kept.CertSHA256 {
+				t.Fatalf("index: %+v", idx.Records)
 			}
 		})
 	}
@@ -366,7 +388,7 @@ func TestTimestamps(t *testing.T) {
 	if !HasTimestamp(dir) {
 		t.Fatal("HasTimestamp after AddTimestamp")
 	}
-	entries, err := Load(root, domain)
+	entries, _, err := Load(root, domain)
 	if err != nil {
 		t.Fatal(err)
 	}

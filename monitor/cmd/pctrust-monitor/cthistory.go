@@ -86,10 +86,15 @@ func recordHistory(ctx context.Context, root, domain string, iss []ct.Issuance, 
 		}
 	}
 
-	entries, err := cthistory.Load(root, domain)
+	entries, broken, err := cthistory.Load(root, domain)
 	if err != nil {
 		report(true, "%v", err)
 		return bad
+	}
+	// A record that no longer checks fails the run, every run until it is repaired,
+	// and keeps none of the others from being timestamped and indexed.
+	for _, b := range broken {
+		report(true, "%v", b)
 	}
 	if signer != nil {
 		type job struct {
