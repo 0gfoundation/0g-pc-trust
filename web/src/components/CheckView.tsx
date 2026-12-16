@@ -13,9 +13,9 @@ import {
   type CertSummary,
   type CheckData,
   type NotFoundAnswer,
+  type Notice,
   type OnFileAnswer,
   type OnFileCert,
-  type Outside,
 } from '@/lib/check'
 import { CT_GROUPS, groupOf } from '@/lib/ct'
 import { fmtUTC, normalizeFingerprint } from '@/lib/verdict'
@@ -182,13 +182,16 @@ function Result({ answer, certs, generatedAt }: { answer: NonNullable<ReturnType
   }
 }
 
-/** A notice when t falls outside a certificate's validity: the request cannot have used it. */
-function OutsideValidity({ outside, notBefore, notAfter }: { outside: Outside; notBefore: string; notAfter: string }) {
-  if (!outside) return null
-  return outside === 'before' ? (
-    <div className="notice warn">That time is before this certificate became valid ({fmtUTC(notBefore)}), so the request cannot have used it. Check the time or the fingerprint.</div>
-  ) : (
-    <div className="notice warn">That time is after this certificate expired ({fmtUTC(notAfter)}), so the request cannot have used it. Check the time or the fingerprint.</div>
+/** What the lookup says above an answer: another service's certificate, a time outside its validity. */
+function Notices({ list }: { list: Notice[] }) {
+  return (
+    <>
+      {list.map((n) => (
+        <div key={n.text} className={`notice ${n.tone}`}>
+          {n.text}
+        </div>
+      ))}
+    </>
   )
 }
 
@@ -198,8 +201,7 @@ function ArchivedHit({ a }: { a: ArchivedAnswer }) {
   return (
     <section className="result">
       <h2>Result</h2>
-      {hit.env !== a.env ? <div className="notice info">This certificate is for {hit.domain} ({hit.env}), not the service you chose.</div> : null}
-      <OutsideValidity outside={a.outside} notBefore={hit.notBefore} notAfter={hit.notAfter} />
+      <Notices list={a.notices} />
       <div className={`answer tone-${hit.tone}`}>
         <StatusIcon tone={hit.tone} size={28} />
         <div>
@@ -220,8 +222,7 @@ function OnFileHit({ a }: { a: OnFileAnswer }) {
   return (
     <section className="result">
       <h2>Result</h2>
-      {a.foundIn !== a.env ? <div className="notice info">This certificate is on file for the {a.foundIn} service, not the one you chose.</div> : null}
-      <OutsideValidity outside={a.outside} notBefore={c.not_before} notAfter={c.not_after} />
+      <Notices list={a.notices} />
       <div className={`answer tone-${a.tone}`}>
         <StatusIcon tone={a.tone} size={28} />
         <div>

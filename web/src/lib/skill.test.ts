@@ -8,8 +8,10 @@ import path from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { MODULES, OUT, transpile } from '../../scripts/build-skill.mjs'
 import { CHECK_DATA_FORMAT, lookup, type CertSummary, type CheckData, type OnFileCert } from './check'
+import { CT_GROUPS } from './ct'
 
 const SCRIPT = path.join(OUT, '..', 'check.mjs')
+const SKILL_MD = path.join(OUT, '..', '..', 'SKILL.md')
 
 describe('the lookup the skill carries', () => {
   it.each(MODULES)('is src/lib/%s.ts as it is now (pnpm skill)', (name) => {
@@ -31,9 +33,9 @@ describe('the skill', () => {
     first_seen: '2026-12-10T00:00:00Z',
     ...extra,
   })
-  const summary = (sha: string, code: string, nb: string, na: string): CertSummary => ({
-    env: 'mainnet',
-    domain: 'router-api.0g.ai',
+  const summary = (sha: string, code: string, nb: string, na: string, env = 'mainnet'): CertSummary => ({
+    env,
+    domain: env === 'mainnet' ? 'router-api.0g.ai' : 'router-api-staging.0g.ai',
     sha,
     status: 'attested',
     label: 'Verified',
@@ -51,6 +53,7 @@ describe('the skill', () => {
   const blue = 'b'.repeat(64)
   const green = 'a'.repeat(64)
   const wild = 'c'.repeat(64)
+  const sblue = 'd'.repeat(64)
   const data: CheckData = {
     format: CHECK_DATA_FORMAT,
     generated_at: '2026-12-16T10:41:00Z',
@@ -59,7 +62,9 @@ describe('the skill', () => {
       { env: 'mainnet', domain: 'router-api.0g.ai', internal: false },
       { env: 'staging', domain: 'router-api-staging.0g.ai', internal: true },
     ],
-    certs: [summary(blue, 'release-1', '2026-12-01T00:00:00Z', '2027-03-01T00:00:00Z'), summary(green, 'release-2', '2026-12-03T00:00:00Z', '2027-03-03T00:00:00Z')],
+    certs: [summary(blue, 'release-1', '2026-12-01T00:00:00Z', '2027-03-01T00:00:00Z'), summary(green, 'release-2', '2026-12-03T00:00:00Z', '2027-03-03T00:00:00Z'),
+      summary(sblue, 'release-3', '2026-12-01T00:00:00Z', '2027-03-01T00:00:00Z', 'staging'),
+    ],
     history: {
       mainnet: [
         cert(blue, '2026-12-01T00:00:00Z', '2027-03-01T00:00:00Z'),
@@ -105,11 +110,21 @@ describe('the skill', () => {
     expect(r.code).toBe(0)
     expect(r.out.answer).toEqual(JSON.parse(JSON.stringify(lookup(data, { env: 'mainnet', t: new Date('2027-04-01T00:00:00Z'), fp: blue }))))
     expect([r.out.answer.kind, r.out.answer.outside, r.out.answer.cert.code]).toEqual(['archived', 'after', 'release-1'])
-    expect(r.out.notes).toEqual(['The request time is after these results were built (2026-12-16 10:41 UTC): a certificate issued since is not in them. They are rebuilt every hour.'])
+    // Every notice the page shows, then what the skill adds.
+    expect(r.out.notes).toEqual([
+      'That time is after this certificate expired (2027-03-01 00:00 UTC), so the request cannot have used it. Check the time or the fingerprint.',
+      'The request time is after these results were built (2026-12-16 10:41 UTC): a certificate issued since is not in them. They are rebuilt every hour.',
+    ])
+  })
+
+  it("says, as the page does, when a fingerprint is another service's certificate", () => {
+    const r = run('--fp', sblue)
+    expect([r.code, r.out.query.domain, r.out.answer.kind, r.out.answer.cert.domain]).toEqual([0, 'router-api.0g.ai', 'archived', 'router-api-staging.0g.ai'])
+    expect(r.out.notes).toEqual(['This certificate is for router-api-staging.0g.ai (staging), not the service you chose.'])
   })
 
   it('refuses a time without a zone, and anything else it cannot read, rather than guess', () => {
-    for (const args of [['--time', '2026-12-12T08:00'], ['--time', 'yesterday'], ['--fp', 'abc'], [], ['--env', 'testnet', '--time', 'now'], ['--bogus']]) {
+    for (const args of [['--time', '2026-12-12T08:00'], ['--time', '2026-02-31T00:00:00Z'], ['--time', '2026-02-30T08:00+08:00'], ['--time', '2026-12-12T24:00:00Z'], ['--time', 'yesterday'], ['--fp', 'abc'], [], ['--env', 'testnet', '--time', 'now'], ['--bogus']]) {
       const r = run(...args)
       expect(r.code, args.join(' ')).toBe(2)
       expect(r.out).toBeNull()
@@ -122,5 +137,18 @@ describe('the skill', () => {
       expect(r.status).toBe(1)
       expect(r.stderr).toContain(`this skill reads format ${CHECK_DATA_FORMAT}`)
     }
+  })
+})
+
+describe('SKILL.md', () => {
+  // The assistant explains each certificate valid at a time by its status: the
+  // groups must be the page's, or it calls a failing certificate harmless.
+  it.each(CT_GROUPS.map((g) => [g.title, g.statuses] as const))('names the statuses the page shows under "%s"', (title, statuses) => {
+    const line = readFileSync(SKILL_MD, 'utf8')
+      .split('\n')
+      .find((l) => l.startsWith(`- **${title}**`))
+    expect(line, `a "- **${title}**" line`).toBeDefined()
+    const named = /^- \*\*[^*]+\*\* \(([^)]*)\)/.exec(line!)?.[1] ?? ''
+    expect(new Set(named.match(/`[a-z_]+`/g)?.map((s) => s.slice(1, -1)))).toEqual(new Set(statuses))
   })
 })

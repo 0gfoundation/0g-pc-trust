@@ -57,7 +57,12 @@ function parseTime(s) {
   if (!m) fail(2, `--time ${JSON.stringify(s)}: give a date, a time and a zone, as 2026-12-12T08:30:00+08:00 or 2026-12-12T00:30:00Z`)
   const zone = m[3].toUpperCase() === 'Z' ? 'Z' : m[3].replace(/^([+-]\d{2})(\d{2})$/, '$1:$2')
   const t = new Date(`${m[1]}T${m[2]}${zone}`)
-  if (Number.isNaN(t.getTime())) fail(2, `--time ${JSON.stringify(s)} is not a valid time`)
+  // Date rolls a day or an hour past the end over (31 February is 3 March): read the
+  // instant back in the zone given, and refuse it unless it is what was written.
+  const offset = zone === 'Z' ? 0 : (zone[0] === '-' ? -1 : 1) * (Number(zone.slice(1, 3)) * 60 + Number(zone.slice(4, 6)))
+  const back = Number.isNaN(t.getTime()) ? '' : new Date(t.getTime() + offset * 60_000).toISOString()
+  if (back.slice(0, 10) !== m[1] || back.slice(11, 11 + Math.min(m[2].length, 8)) !== m[2].slice(0, 8))
+    fail(2, `--time ${JSON.stringify(s)} is not a valid time`)
   return t
 }
 
@@ -102,7 +107,9 @@ const answer = lookup(data, { env: env.env, t, fp })
 const page = new URL(/^https?:\/\/.*\/check\/data\.json$/i.test(args.data) ? args.data.replace(/data\.json$/i, '') : `${SITE}check/`)
 page.search = new URLSearchParams({ env: env.env, ...(t ? { t: t.toISOString() } : {}), ...(fp ? { fp } : {}) }).toString()
 
-const notes = []
+// What the page shows above the answer (another service's certificate, a time
+// outside its validity), then what only a reader of this output needs.
+const notes = (answer.notices ?? []).map((n) => n.text)
 if (t && data.generated_at && t > new Date(data.generated_at))
   notes.push(
     `The request time is after these results were built (${fmtUTC(data.generated_at)}): a certificate issued since is not in them. They are rebuilt every hour.`,

@@ -52,7 +52,9 @@ It prints one JSON document:
 - `data`: when the results were built (`generated_at`), and the commits they were
   computed from (`inputs`).
 - `page`: the same lookup on the website. Give it to the user.
-- `notes`: caveats about this query, such as a time later than the results.
+- `notes`: the notices the page shows above the answer, such as a certificate of the
+  other service or a time outside its validity, and caveats about this query, such
+  as a time later than the results. Report every one.
 - `answer`: what the page shows.
 
 Exit 1 means the data could not be read. Without network access, download
@@ -66,7 +68,7 @@ Exit 1 means the data could not be read. Without network access, download
 | kind | What it means |
 |---|---|
 | `at_time` | A lookup by time, with no fingerprint. `gateway` lists the certificates obtained inside gateway machines that were valid then, each with the version it ran (`code`), its verdict (`label`, `status`) and the CVM (`appId`, `instanceId`). `versions` lists the versions the gateway could have run then; `""` means a version that is not known. `others` lists every other certificate valid then, not obtained inside a gateway machine, each with a `status` and a `reason`. |
-| `archived` | The fingerprint is of a certificate obtained inside a gateway machine. `cert` is that machine: the version it ran (`code`), whether that was approved (`label`, `headline`, `status`), and the CVM. If `outside` is set, the time is `before` or `after` the certificate's validity, so the time or the fingerprint is wrong. |
+| `archived` | The fingerprint is of a certificate obtained inside a gateway machine. `cert` is that machine: the service it served (`domain`, `env`), the version it ran (`code`), whether that was approved (`label`, `headline`, `status`), and the CVM. `cert.domain` may not be the service asked about; `notes` then says so. If `outside` is set, the time is `before` or `after` the certificate's validity, so the time or the fingerprint is wrong. |
 | `on_file` | The fingerprint is of a certificate that was **not** obtained inside a gateway machine. `headline` and `text` say what accounts for it. `foundIn` is the environment it is on file for. |
 | `not_found` | No certificate on file has that fingerprint. If a time was given, `atTime` is the `at_time` answer for it. |
 | `archived_at_time` | The rare fallback when the build has no Certificate Transparency history: the archived certificates valid at the time, and nothing else. |
@@ -90,14 +92,19 @@ A server holding one of them could have answered for the domain. Say so whenever
   failure, and not a pass either.
 - `no_record`: there is no evidence for the certificate in the archive.
 
-Among `others`, these are the statuses:
+Among `others`, the statuses fall in the groups the page shows, in this order:
 
-- `unexplained`: nothing accounts for it. This is the alert the site exists to raise.
-  Tell the user to report it at https://github.com/0gfoundation/0g-pc-trust/issues.
-- `known`: listed in 0g-pc-records with a public reason.
-- `wildcard_gap`: a wildcard. This is a known gap, reported but not closable.
-- `attested` and the other `bundle_*` statuses: the key of a gateway certificate,
-  but not the archived certificate itself.
+- **Needs attention** (`unexplained`, `bundle_failed`, `bundle_incomplete`): nothing
+  accounts for the certificate, or it is archived with evidence that fails or is
+  incomplete. This is the alert the site exists to raise. Tell the user to report
+  an unexplained one at https://github.com/0gfoundation/0g-pc-trust/issues.
+- **Verified in a gateway machine** (`attested`, `bundle_unverified`): the key of a
+  certificate obtained inside a gateway machine, on a certificate not archived
+  itself.
+- **Listed with a reason** (`known`): listed in 0g-pc-records with a public
+  reason (`reason`), mostly certificates issued before archiving began.
+- **Wildcard certificates** (`wildcard_gap`): a wildcard for the parent domain. This
+  is a known gap, reported but not closable.
 
 ## 4. Answer the user
 

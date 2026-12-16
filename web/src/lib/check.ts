@@ -193,13 +193,30 @@ function outside(t: Date | null, notBefore: string, notAfter: string): Outside {
   return t < new Date(notBefore) ? 'before' : 'after'
 }
 
+/** A notice the page shows above an answer, in its words. */
+export interface Notice {
+  tone: 'info' | 'warn'
+  text: string
+}
+
+function outsideNotice(o: Outside, notBefore: string, notAfter: string): Notice[] {
+  if (!o) return []
+  const why =
+    o === 'before'
+      ? `That time is before this certificate became valid (${fmtUTC(notBefore)})`
+      : `That time is after this certificate expired (${fmtUTC(notAfter)})`
+  return [{ tone: 'warn', text: `${why}, so the request cannot have used it. Check the time or the fingerprint.` }]
+}
+
 /** The fingerprint is of a certificate archived from a gateway machine: its verdict speaks. */
 export interface ArchivedAnswer {
   kind: 'archived'
   env: string
   domain: string
+  /** The certificate, whose env and domain may not be the ones asked about: notices says so. */
   cert: CertSummary
   outside: Outside
+  notices: Notice[]
 }
 
 /** The fingerprint is of a certificate on file that no gateway machine's archive holds. */
@@ -211,6 +228,7 @@ export interface OnFileAnswer {
   foundIn: string
   cert: OnFileCert
   outside: Outside
+  notices: Notice[]
   tone: Tone
   headline: string
   text: string
@@ -277,7 +295,11 @@ export function lookup(data: CheckData, q: CheckQuery): Answer | null {
     const found = findInHistory(data.history, q.env, fp)
     const hit =
       data.certs.find((c) => c.sha === fp) ?? (found ? data.certs.find((c) => c.env === found.env && shasOf(found.c).includes(c.sha)) : undefined)
-    if (hit) return { kind: 'archived', env: q.env, domain, cert: hit, outside: outside(q.t, hit.notBefore, hit.notAfter) }
+    if (hit) {
+      const o = outside(q.t, hit.notBefore, hit.notAfter)
+      const other: Notice[] = hit.env !== q.env ? [{ tone: 'info', text: `This certificate is for ${hit.domain} (${hit.env}), not the service you chose.` }] : []
+      return { kind: 'archived', env: q.env, domain, cert: hit, outside: o, notices: [...other, ...outsideNotice(o, hit.notBefore, hit.notAfter)] }
+    }
     if (found) return onFileAnswer(q, domain, found)
     return {
       kind: 'not_found',
@@ -320,13 +342,16 @@ function onFileAnswer(q: CheckQuery, domain: string, found: { env: string; c: On
           ? `It is logged in Certificate Transparency for ${names}, but it was neither obtained inside a gateway machine nor listed with a reason. If your connection used it, report it.`
           : c.reason || ''
   }
+  const o = outside(q.t, c.not_before, c.not_after)
+  const other: Notice[] = found.env !== q.env ? [{ tone: 'info', text: `This certificate is on file for the ${found.env} service, not the one you chose.` }] : []
   return {
     kind: 'on_file',
     env: q.env,
     domain,
     foundIn: found.env,
     cert: c,
-    outside: outside(q.t, c.not_before, c.not_after),
+    outside: o,
+    notices: [...other, ...outsideNotice(o, c.not_before, c.not_after)],
     tone: st.tone || 'warn',
     headline,
     text,
