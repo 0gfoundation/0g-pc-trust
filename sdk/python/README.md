@@ -1,9 +1,186 @@
-# sdk/python
+# sdk/python: pc-gateway-verify (prototype)
 
-Local verification SDK for Python. See [`../README.md`](../README.md) for what it
-does.
+Verify **before sending** that a TLS connection to a 0G Private Computer gateway ends
+inside an attested CVM running an approved OS image and an approved compose. The
+trust site and `pcverify` answer "was this gateway attested?" after the fact; this
+answers it on the connection a request is about to use, and refuses the connection
+otherwise. The Python counterpart of [`../node`](../node), with the same checks.
 
-Not implemented yet. The OpenAI Python SDK uses `httpx`, and Python's `ssl` module
-has no handshake verification callback, so the planned approach is a custom
-`httpx` transport that inspects the peer certificate before the request is
-written, with `httpx`'s default certificate verification left on.
+```python
+import openai
+from pc_gateway_verify.httpx2 import Client      # openai 3.x, anthropic 2.x
+# from pc_gateway_verify.httpx import Client     # older clients, on httpx
+
+client = openai.OpenAI(
+    base_url="https://router-api.0g.ai/v1",
+    api_key=os.environ["ZG_API_KEY"],
+    http_client=Client(),                        # accepts the known gateway domains
+)
+```
+
+`Client` and `AsyncClient` are the library's own `Client` / `AsyncClient` with a
+checking transport, so they go wherever a client takes an `http_client`: OpenAI's
+(`OpenAI`, `AsyncOpenAI`), Anthropic's, or your own calls (`Client().get(...)`). They
+take the library's client options (`timeout`, `headers`, `http2`, `limits`, `proxy`,
+`verify`, `cert`, `trust_env`, …) except `transport` and `mounts`, which would replace
+or bypass the check; for a client of your own make, use `GatewayTransport` /
+`AsyncGatewayTransport` as its `transport`. Pick the module of the library the client
+is built on: openai 3.x and anthropic 2.x use httpx2 (openai 3.x takes an httpx client
+too; anthropic refuses one), earlier versions httpx.
+
+Each new connection is held after the TLS handshake until the certificate it
+presents is attested. If it is not, the connection is closed before any byte of the
+request is written, and the call fails with the library's `ConnectError` (OpenAI's and
+Anthropic's `APIConnectionError` around it) whose `__cause__` is a
+`GatewayNotAttested` naming the step that did not pass, or a `GatewayRefused` for a
+request refused by policy. The verdict is kept per certificate (10 minutes by
+default, never past `notAfter`), so the check costs one round of fetches per
+certificate, not per request. A failed verdict is not kept. Runnable:
+[`examples/openai_chat.py`](examples/openai_chat.py), and behind a proxy
+[`examples/proxy_chat.py`](examples/proxy_chat.py).
+
+```sh
+pc-gateway-verify router-api.0g.ai    # the same check, from a shell (or python -m pc_gateway_verify)
+```
+
+`domains` sets the hosts the client accepts (default: every domain in
+`DOMAIN_ENVIRONMENTS`, each judged by its own registry; another domain needs a
+verifier given its `env`). Any other host, plain `http`, and an `sni_hostname`
+extension naming another host are refused before connecting.
+
+**Mainnet needs `releases` for now.** Until mainnet has a registry, V6 compares the
+gateway's compose with the published releases, and this prototype does not read that
+list (from GitHub) itself. Give the verifier the approved composes, or every mainnet
+check is incomplete and every request refused:
+
+```python
+from pc_gateway_verify import GatewayVerifier, Release
+
+verifier = GatewayVerifier(releases=[Release("release-2026.12.03.1", open("docker-compose.release.yml", "rb").read())])
+client = openai.OpenAI(base_url=..., api_key=..., http_client=Client(verifier=verifier))
+```
+
+(`pc-gateway-verify --release LABEL=FILE` is the same.) Where the registry decides V6,
+it is not needed.
+
+### Async
+
+```python
+from pc_gateway_verify.httpx2 import AsyncClient
+
+client = openai.AsyncOpenAI(base_url=..., api_key=..., http_client=AsyncClient())
+```
+
+The check runs in a worker thread (`anyio.to_thread`), so the event loop is not held
+while evidence, Intel PCS and the chain are read. Concurrent connections presenting
+one certificate share one check.
+
+### Proxies, and your own verifier
+
+```python
+Client(proxy="http://proxy.corp:3128")   # without it: HTTPS_PROXY / ALL_PROXY / NO_PROXY, as httpx reads them
+```
+
+Through an HTTP CONNECT proxy, or an `https://` proxy, the TLS handshake with the
+gateway still runs between this client and the CVM, inside the tunnel: the proxy
+relays ciphertext and learns the host name, as any network hop does. A proxy that
+**opens** TLS (corporate TLS inspection) presents its own certificate, which is not
+the attested one, so the connection is refused before the request is written, even
+when the machine trusts the proxy's CA. Such a network has to exempt the gateway
+domains from inspection. SOCKS proxies are refused.
+
+The verifier reads the gateway (its certificate, `/evidences/`), the chain and Intel
+PCS through the same proxy: the client passes its `proxy`, `verify` and `trust_env`
+to the verifier it makes. A verifier you make yourself (to share its verdicts
+between clients, or to give it `releases`) reads with its own options: give it the
+same `proxy`.
+
+## What it checks
+
+V1–V6 of 0g-pc-e2ee's
+[`protocol/GATEWAY-EVIDENCE.md`](https://github.com/0gfoundation/0g-pc-e2ee/blob/main/protocol/GATEWAY-EVIDENCE.md),
+on the bundle the gateway serves at `/evidences/`, fetched over connections that
+present the same certificate:
+
+| Step | Live |
+|---|---|
+| V1 | The bundle's leaf **is** the certificate this connection presented; the manifest's files match; the leaf names the domain. |
+| V2 | DCAP: Intel signature chain, QE identity, TDX module, TCB `UpToDate` — with collateral fetched from Intel PCS now. A PCK revoked since fails here. |
+| V3 | `report_data = SHA-256(sha256sum.txt) ‖ 0×32`. |
+| V4 | The OS image (MRTD, RTMR1, RTMR2) is approved: by the registry where one is deployed, else by the pinned `osimages.json`. |
+| V5 | The event log replays to RTMR3. |
+| V6 | The compose hash (from `mr_config_id`, rebuilt for v3) is approved: by the registry for a certificate issued when it was (SCT time), else it equals one of the given releases' `docker-compose.release.yml`. |
+
+Why that is enough: the certificate's key is generated inside the CVM and never
+leaves it, and the quote binds the bundle that names the certificate. A handshake
+with that certificate ends in that CVM, whatever DNS, a CDN or the network did. A
+TLS-intercepting proxy is refused at V1 even when the machine trusts its CA.
+
+The attested check is added to the library's normal certificate verification, never
+in place of it: `verify=False`, or an `SSLContext` that does not verify the chain and
+the host name, is refused.
+
+The same code verifies archived records offline (`verify_archived_cert`) and passes
+every vector in 0g-pc-e2ee's `protocol/testdata/gateway-evidence`. Paths such as
+`client/…` and `protocol/…` in the source comments are in
+[0g-pc-e2ee](https://github.com/0gfoundation/0g-pc-e2ee), whose Go verifier
+(`pcverify`) this ports.
+
+## What it is pinned to
+
+A verifier never takes these from the party it is verifying, so the package carries
+them:
+
+| Copy | Source | Kept equal by |
+|---|---|---|
+| `src/pc_gateway_verify/attest/pins/deployments.json` | [`contracts/deployments.json`](../../contracts/deployments.json) | `python scripts/sync_pins.py`; `tests/test_pins.py` |
+| `src/pc_gateway_verify/dstack/pins/osimages.json` | 0g-pc-e2ee `client/evidence/osimages.json` at web.yml's `PCVERIFY_REF` | `python scripts/sync_pins.py`; `tests/test_pins.py` |
+| `DOMAIN_ENVIRONMENTS` (`src/pc_gateway_verify/gateway/domains.py`) | [`web/src/lib/domains.json`](../../web/src/lib/domains.json) | `tests/test_pins.py` |
+
+`osimages.json` is the stand-in for mainnet, which has no registry yet; it goes away
+when mainnet gets one.
+
+## Tests
+
+```sh
+git clone https://github.com/0gfoundation/0g-pc-e2ee ../../.e2ee   # once
+git -C ../../.e2ee checkout <PCVERIFY_REF from .github/workflows/web.yml>
+uv sync --group test --all-extras && uv run pytest
+```
+
+or `PC_E2EE_DIR=/path/to/a/checkout uv run pytest`. Without a checkout, the vector and
+`osimages.json` tests are skipped; under CI they fail instead
+([`sdk-python.yml`](../../.github/workflows/sdk-python.yml) checks it out at that
+commit). The transport tests run local TLS servers and proxies, for httpx and httpx2,
+sync and async; the client tests drive the OpenAI and Anthropic clients through them.
+
+## Platforms
+
+The evidence format is dstack's. dstack on Phala Cloud today and dstack on GCP later
+are the same code; GCP's firmware gives a different MRTD/RTMR1/RTMR2, so it needs its
+OS_IMAGE record (or `osimages.json` entry), and nothing else. tapp has a different
+evidence format and needs its own adapter.
+
+## Prototype limits
+
+- **The mainnet release list is not read** (see above): pass `releases`. The Node
+  SDK reads it from GitHub; this one will not before mainnet has a registry, which
+  makes the list unnecessary.
+- **Timestamps** (§5.4, archive mode only) are not cryptographically verified: the
+  vector test reads a Sigstore bundle's `integratedTime` once its digest matches. Live
+  checks do not use timestamps.
+- **TCB policy is strict** (`UpToDate`, as §6.2 requires). After an Intel TCB recovery,
+  gateways fail V2 until their hosts are updated — clients then refuse them.
+- **First connection per certificate** waits for evidence, Intel PCS and the chain:
+  about 1–3 s. A refused gateway costs that on every attempt, retries included
+  (OpenAI's client retries a connection error twice by default).
+- **It hooks httpcore's connection pool** (`transport._pool._network_backend`), which
+  is not public API. A pool it does not recognise is refused with an error rather than
+  left unchecked. The extras bound the versions; CI runs the tests at both ends (httpx
+  0.27 and httpx2 2.12, and the locked ones).
+- **Evidence is fetched over separate connections** pinned to the same certificate,
+  not over the connection being verified; with several replicas behind one name it
+  retries until one presents that certificate.
+- **Python 3.11 or later** (httpx2 needs it).
+- **Size**: about 2,600 lines; a 52 kB wheel; 26 MB installed with its dependencies,
+  most of it `cryptography` (15 MB) and `dcap-qvl` (6 MB, Phala's Rust verifier).
