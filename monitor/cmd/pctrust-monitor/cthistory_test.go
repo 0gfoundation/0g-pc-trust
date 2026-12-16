@@ -1,0 +1,190 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/0gfoundation/0g-pc-trust/monitor/internal/ct"
+	"github.com/0gfoundation/0g-pc-trust/monitor/internal/cthistory"
+)
+
+var historyNow = time.Date(2026, 12, 16, 8, 0, 0, 0, time.UTC)
+
+// fixtureIssuances is Cert Spotter's answer for router-api.0g.ai on 2026-12-16,
+// with every certificate's DER.
+func fixtureIssuances(t *testing.T) []ct.Issuance {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "internal", "cthistory", "testdata", "certspotter-router-api.0g.ai.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var iss []ct.Issuance
+	if err := json.Unmarshal(b, &iss); err != nil {
+		t.Fatal(err)
+	}
+	if len(iss) < 3 {
+		t.Fatalf("fixture has %d issuances", len(iss))
+	}
+	return iss
+}
+
+func TestRecordHistoryFilesAndTimestampsEveryIssuance(t *testing.T) {
+	root := t.TempDir()
+	iss := fixtureIssuances(t)
+	s := &fakeSigner{}
+	if bad := recordHistory(context.Background(), root, domain, iss, s, historyNow); bad != 0 {
+		t.Fatalf("%d errors", bad)
+	}
+	entries, err := cthistory.Load(root, domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != len(iss) {
+		t.Fatalf("%d records for %d issuances", len(entries), len(iss))
+	}
+	for _, e := range entries {
+		if len(e.Timestamps) != 1 {
+			t.Errorf("%s: %d timestamps", e.Dir, len(e.Timestamps))
+		}
+	}
+	if s.calls != len(iss) {
+		t.Fatalf("%d signings for %d records", s.calls, len(iss))
+	}
+	if _, err := os.Stat(filepath.Join(cthistory.DomainDir(root, domain), cthistory.IndexName)); err != nil {
+		t.Fatalf("no index: %v", err)
+	}
+
+	// The next run files nothing new, signs nothing, and keeps the first sighting.
+	if bad := recordHistory(context.Background(), root, domain, iss, s, historyNow.Add(15*time.Minute)); bad != 0 {
+		t.Fatalf("second run: %d errors", bad)
+	}
+	if s.calls != len(iss) {
+		t.Fatalf("second run signed again: %d calls", s.calls)
+	}
+	again, err := cthistory.Load(root, domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range again {
+		if !e.FirstSeen.Equal(historyNow) {
+			t.Fatalf("%s: first seen moved to %s", e.Dir, e.FirstSeen)
+		}
+	}
+}
+
+// An issuance that cannot be filed fails the run, and does not keep the others
+// from being filed.
+func TestRecordHistoryFailsOnWhatItCannotFile(t *testing.T) {
+	root := t.TempDir()
+	iss := fixtureIssuances(t)
+	iss[0].CertDER = ""
+	iss[1].CertDER = "not base64!"
+	if bad := recordHistory(context.Background(), root, domain, iss, nil, historyNow); bad != 2 {
+		t.Fatalf("%d errors, want 2", bad)
+	}
+	entries, err := cthistory.Load(root, domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != len(iss)-2 {
+		t.Fatalf("%d records, want %d", len(entries), len(iss)-2)
+	}
+}
+
+// A certificate that does not cover the domain is not filed, and only warns.
+func TestRecordHistorySkipsWhatDoesNotCoverTheDomain(t *testing.T) {
+	root := t.TempDir()
+	if bad := recordHistory(context.Background(), root, "other.example.com", fixtureIssuances(t), nil, historyNow); bad != 0 {
+		t.Fatalf("%d errors", bad)
+	}
+	if entries, err := cthistory.Load(root, "other.example.com"); err != nil || len(entries) != 0 {
+		t.Fatalf("%d records, %v", len(entries), err)
+	}
+}
+
+// A signing failure fails the run for a new record, and stops signing for the run.
+func TestRecordHistorySigningFailure(t *testing.T) {
+	root := t.TempDir()
+	s := &fakeSigner{fail: true}
+	if bad := recordHistory(context.Background(), root, domain, fixtureIssuances(t), s, historyNow); bad != 1 {
+		t.Fatalf("%d errors, want 1", bad)
+	}
+	if s.calls != 1 {
+		t.Fatalf("%d signing attempts after a failure, want 1", s.calls)
+	}
+	// Past the window, the same failure only warns.
+	if bad := recordHistory(context.Background(), root, domain, fixtureIssuances(t), s, historyNow.Add(historyStampWindow+time.Hour)); bad != 0 {
+		t.Fatalf("old records: %d errors, want 0", bad)
+	}
+}
+
+// A deadline that comes before signing leaves the records for the next run and
+// does not fail this one.
+func TestRecordHistoryDeadlineOnlyWarns(t *testing.T) {
+	root := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s := &fakeSigner{}
+	if bad := recordHistory(ctx, root, domain, fixtureIssuances(t), s, historyNow); bad != 0 {
+		t.Fatalf("%d errors", bad)
+	}
+	if s.calls != 0 {
+		t.Fatalf("%d signing attempts after the deadline", s.calls)
+	}
+	entries, err := cthistory.Load(root, domain)
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("records were not filed before signing: %d, %v", len(entries), err)
+	}
+}
+
+// ctcheck -history files the certificates even when the check raises an alert, and
+// fails a run that raises none when the history could not be filed.
+func TestCTCheckHistory(t *testing.T) {
+	iss := fixtureIssuances(t)
+	var answer []ct.Issuance
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("after") != "" {
+			w.Write([]byte("[]"))
+			return
+		}
+		json.NewEncoder(w).Encode(answer)
+	}))
+	defer srv.Close()
+
+	// Nothing explains these certificates: an alert, and every one is filed.
+	answer = iss
+	root, history := t.TempDir(), t.TempDir()
+	if code := runCTCheck([]string{"-domain", domain, "-archive", root, "-certspotter", srv.URL, "-history", history}); code != 1 {
+		t.Fatalf("exit %d, want 1 (unexplained certificates)", code)
+	}
+	if entries, err := cthistory.Load(history, domain); err != nil || len(entries) != len(iss) {
+		t.Fatalf("%d records, %v; want %d", len(entries), err, len(iss))
+	}
+
+	// Every certificate explained: green, unless one could not be filed.
+	known := ct.KnownFile{}
+	for _, is := range iss {
+		known.Certs = append(known.Certs, ct.KnownCert{CertSHA256: is.CertSHA256, Label: "test"})
+	}
+	kb, _ := json.Marshal(known)
+	knownPath := filepath.Join(t.TempDir(), "known.json")
+	if err := os.WriteFile(knownPath, kb, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-domain", domain, "-archive", root, "-certspotter", srv.URL, "-known", knownPath, "-history", t.TempDir()}
+	if code := runCTCheck(args); code != 0 {
+		t.Fatalf("exit %d, want 0", code)
+	}
+	answer = append([]ct.Issuance{}, iss...)
+	answer[0].CertDER = ""
+	args[len(args)-1] = t.TempDir()
+	if code := runCTCheck(args); code != 1 {
+		t.Fatalf("exit %d with a certificate the history lacks, want 1", code)
+	}
+}

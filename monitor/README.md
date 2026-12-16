@@ -12,7 +12,10 @@ Open source, so that anyone can run an independent copy.
   also keeps a per-domain `index.json`
   listing every record, for readers that cannot list directories.
 - **`ctcheck`** lists every certificate Certificate Transparency knows for the
-  gateway domain and checks each one against the archive.
+  gateway domain and checks each one against the archive. With `-history` it also
+  files each one, so that the certificates valid at a past moment can still be
+  listed once they have expired
+  ([Keeping a Certificate Transparency history](#keeping-a-certificate-transparency-history)).
 
 > **Quotes are not verified yet.** Both commands check that a bundle is
 > internally consistent, not that its quote is a genuine TDX quote with approved
@@ -41,7 +44,8 @@ pctrust-monitor archive -domain router-api.0g.ai -out <records checkout> \
     -dstack-zone integratenetwork.work
 pctrust-monitor ctcheck -domain router-api.0g.ai -archive <records checkout> \
     -known <records checkout>/ct/router-api.0g.ai.json \
-    [-verified <pcverify cert -all -json output>]
+    [-verified <pcverify cert -all -json output>] \
+    [-history <records checkout> [-cosign <cosign binary>]]
 ```
 
 ## Archiving evidence bundles
@@ -168,6 +172,8 @@ evidence/<platform>/<domain>/              (on the evidence branch)
         meta.json                          first seen, source URL, and a summary of the bundle
     app-compose/<compose_hash>.json        manifests, named by their SHA-256
     index.json                             every record, derived (see below)
+ct-history/<domain>/                       (on the evidence branch) every certificate CT has shown,
+                                           see Keeping a Certificate Transparency history
 ct/<domain>.json                           certificates explained by hand (see below), on main
 ```
 
@@ -235,6 +241,56 @@ reviewed pull requests.
 
 For notification independent of this workflow, enable Cert Spotter's own email
 monitoring for the domain as well.
+
+### Keeping a Certificate Transparency history
+
+Cert Spotter lists only unexpired certificates, so the check above can say which
+certificates are valid *now* but not which were valid at a past moment: once a
+certificate expires it drops out of every answer, including the non-TEE ones a
+reader of the past most needs to see. crt.sh keeps expired certificates but is too
+often unavailable to depend on.
+
+`-history <root>` files every certificate a run lists, under
+`<root>/ct-history/<domain>/`, before anything is judged. A certificate is
+unexpired for its whole life, so a run every 15 minutes files every certificate
+issued after filing began. Certificates that expired before then are not on file.
+
+```
+ct-history/<domain>/                       (on the evidence branch)
+    <cert_sha256>/                         one certificate or precertificate
+        cert.der                           its DER, byte for byte, as Cert Spotter served it (cert_der)
+        meta.json                          first seen, source (the Cert Spotter issuance), and what the DER says
+        timestamps/<time>.sigstore.json    Sigstore timestamp over meta.json
+    index.json                             every record, derived, for readers that cannot list directories
+```
+
+What a reader has to take on trust, and what not:
+
+- **A record cannot be made up.** It holds what a CA signed. Its directory is the
+  SHA-256 of `cert.der`, and its summary (names, validity, issuer, serial, public
+  key, `tbs_sha256`, precertificate or not) is derived from `cert.der` alone, not
+  from what Cert Spotter says about it. Every run reloads the history and fails if
+  a record does not match its own bytes.
+- **A record removed later is detectable.** Each record's `meta.json` is
+  timestamped like a bundle's quote, keylessly by the records workflow, and the
+  transparency-log entry outlives the file.
+- **That none is missing is not shown here.** It is checked against Certificate
+  Transparency itself, which anyone can read, at any time: crt.sh when it answers,
+  or the logs directly. A certificate the logs hold and the history lacks is the
+  operator's omission, and stays visible for good.
+
+A certificate and its precertificate are separate records sharing `tbs_sha256`
+(the TBSCertificate without the SCT-list and poison extensions, as RFC 6962 and
+Cert Spotter define it; a precertificate from a Precertificate Signing
+Certificate, which no CA in use issues, would not match). When Cert Spotter first
+knows only the precertificate and later the certificate, both are filed.
+
+A certificate that cannot be filed (no DER, or one that does not parse) fails the
+run; one that does not cover the domain is not filed and only warns. Timestamps
+follow the archive's rules: a failure fails the run while the record is less than
+seven days old, the first failure stops signing for the run, and a record the
+deadline (`-history-timeout`, 4 minutes) kept from being timestamped is taken up by
+the next run.
 
 ### Limits
 
