@@ -89,6 +89,7 @@ func Classify(domain string, iss []Issuance, idx Index, known []KnownCert) []Res
 	out := make([]Result, 0, len(iss))
 	for _, is := range iss {
 		r := Result{Issuance: is}
+		r.CertDER = "" // the report is the same whether or not the DERs were asked for
 		switch n := idx.Certs[is.CertSHA256]; {
 		case n == 1:
 			r.Status = BundleUnverified

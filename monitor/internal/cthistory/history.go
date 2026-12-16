@@ -15,7 +15,8 @@
 //	    index.json                           every record, regenerated each run
 //
 // A record's directory is the SHA-256 of cert.der and its summary is derived from
-// cert.der, so Load rejects a record that does not match its own bytes. Nothing
+// cert.der, so Load rejects a record that does not match its own bytes (as far as
+// they fix it whoever reads them: see Load). Nothing
 // here checks a CA's signature or a log's inclusion, so the records cannot show
 // that one is genuine, nor that none is missing: both are checked against
 // Certificate Transparency itself, which anyone can read, by looking up the
@@ -139,18 +140,24 @@ func Dir(root, domain, certSHA256 string) string {
 // wrote anything. A DER that does not cover the domain is refused with
 // ErrNotCovered. The record is written to a temporary directory and renamed into
 // place, so a crash never leaves a partial one.
+//
+// A DER on file already is found by its SHA-256 alone and not parsed again: Load
+// checks it, and a Go release that parses it differently must not fail its
+// filing. s is then nil if this build cannot parse it.
 func Store(root, domain string, der []byte, source string, now time.Time) (s *Summary, wrote bool, err error) {
+	sum := sha256.Sum256(der)
+	dir := Dir(root, domain, hex.EncodeToString(sum[:]))
+	if _, err := os.Stat(dir); err == nil {
+		s, _ = Summarize(der)
+		return s, false, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, false, err
+	}
 	if s, err = Summarize(der); err != nil {
 		return nil, false, err
 	}
 	if !Covers(s.DNSNames, domain) {
 		return s, false, fmt.Errorf("%w: %s names %s", ErrNotCovered, s.CertSHA256, strings.Join(s.DNSNames, ", "))
-	}
-	dir := Dir(root, domain, s.CertSHA256)
-	if _, err := os.Stat(dir); err == nil {
-		return s, false, nil
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return s, false, err
 	}
 	parent := filepath.Dir(dir)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
@@ -184,6 +191,9 @@ type Entry struct {
 	FirstSeen time.Time
 	// Timestamps names the files in timestamps/, oldest first.
 	Timestamps []string
+	// Warnings are what Load could not check against this build's reading of
+	// cert.der, and passed (see Load).
+	Warnings []string
 }
 
 // RecordError is a record Load does not accept.
@@ -201,6 +211,14 @@ func (e *RecordError) Unwrap() error { return e.Err }
 // timestamp is a Sigstore bundle over cert.der. A record that fails any of these
 // has been changed after it was written: it is left out of entries and returned in
 // bad, and the others load regardless. err is for the domain directory itself.
+//
+// What meta.json says was derived by the Go release that filed the record, so only
+// what a DER fixes whoever reads it is checked strictly: cert_sha256, tbs_sha256,
+// precert, spki_sha256, serial and the validity. issuer and dns_names are
+// renderings a later release may produce differently: a difference there is only
+// a warning, and the entry lists this build's. A DER this build cannot parse at
+// all (Go 1.23 began refusing negative serial numbers) is listed as its meta.json
+// says, with a warning, once cert_sha256, tbs_sha256 and the domain check out.
 func Load(root, domain string) (entries []Entry, bad []*RecordError, err error) {
 	base := DomainDir(root, domain)
 	ents, err := os.ReadDir(base)
@@ -230,15 +248,12 @@ func loadOne(dir, name, domain string) (Entry, error) {
 	if err != nil {
 		return Entry{}, err
 	}
-	s, err := Summarize(der)
+	if sum := sha256.Sum256(der); hex.EncodeToString(sum[:]) != name {
+		return Entry{}, fmt.Errorf("holds a DER with SHA-256 %x", sum)
+	}
+	tbs, err := TBSSHA256(der)
 	if err != nil {
 		return Entry{}, fmt.Errorf("%s: %w", CertName, err)
-	}
-	if s.CertSHA256 != name {
-		return Entry{}, fmt.Errorf("holds a DER with SHA-256 %s", s.CertSHA256)
-	}
-	if !Covers(s.DNSNames, domain) {
-		return Entry{}, ErrNotCovered
 	}
 	mb, err := os.ReadFile(filepath.Join(dir, MetaName))
 	if err != nil {
@@ -251,12 +266,29 @@ func loadOne(dir, name, domain string) (Entry, error) {
 	if m.Summary == nil || m.FirstSeen.IsZero() {
 		return Entry{}, fmt.Errorf("%s: no summary or first_seen", MetaName)
 	}
-	got, _ := json.Marshal(m.Summary)
-	want, _ := json.Marshal(s)
-	if !bytes.Equal(got, want) {
-		return Entry{}, fmt.Errorf("%s: summary is not what %s says", MetaName, CertName)
+	var warnings []string
+	s, err := Summarize(der)
+	if err != nil {
+		// Parsed when it was filed (Store parses every DER it writes), so this
+		// build is stricter than that one. What the bytes alone fix is checked;
+		// the rest is meta.json's word.
+		if m.Summary.CertSHA256 != name || m.Summary.TBSSHA256 != tbs {
+			return Entry{}, fmt.Errorf("%s: summary is not what %s says", MetaName, CertName)
+		}
+		warnings = append(warnings, fmt.Sprintf("%s does not parse with this build (%v); listed as %s describes it", CertName, err, MetaName))
+		s = m.Summary
+	} else {
+		if f := strictMismatch(m.Summary, s); f != "" {
+			return Entry{}, fmt.Errorf("%s: %s is not what %s says", MetaName, f, CertName)
+		}
+		if m.Summary.Issuer != s.Issuer || strings.Join(m.Summary.DNSNames, "\n") != strings.Join(s.DNSNames, "\n") {
+			warnings = append(warnings, fmt.Sprintf("%s's issuer or dns_names are not what this build reads in %s (another Go release renders them differently?); listed as this build reads them", MetaName, CertName))
+		}
 	}
-	e := Entry{Dir: dir, Summary: s, FirstSeen: m.FirstSeen.UTC()}
+	if !Covers(s.DNSNames, domain) {
+		return Entry{}, ErrNotCovered
+	}
+	e := Entry{Dir: dir, Summary: s, FirstSeen: m.FirstSeen.UTC(), Warnings: warnings}
 	for _, ts := range timestampNames(dir) {
 		b, err := os.ReadFile(filepath.Join(dir, TimestampDir, ts))
 		if err != nil {
@@ -268,6 +300,28 @@ func loadOne(dir, name, domain string) (Entry, error) {
 		e.Timestamps = append(e.Timestamps, ts)
 	}
 	return e, nil
+}
+
+// strictMismatch names the first field a DER fixes whoever reads it on which got
+// and want differ, or returns "".
+func strictMismatch(got, want *Summary) string {
+	switch {
+	case got.CertSHA256 != want.CertSHA256:
+		return "cert_sha256"
+	case got.TBSSHA256 != want.TBSSHA256:
+		return "tbs_sha256"
+	case got.Precert != want.Precert:
+		return "precert"
+	case got.SPKISHA256 != want.SPKISHA256:
+		return "spki_sha256"
+	case got.Serial != want.Serial:
+		return "serial"
+	case !got.NotBefore.Equal(want.NotBefore):
+		return "not_before"
+	case !got.NotAfter.Equal(want.NotAfter):
+		return "not_after"
+	}
+	return ""
 }
 
 // timestampNames lists a record's timestamp files, oldest first (by name).

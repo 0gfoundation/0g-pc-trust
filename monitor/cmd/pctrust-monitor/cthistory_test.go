@@ -319,3 +319,82 @@ func TestRecordHistoryGoesOnPastABadRecord(t *testing.T) {
 		t.Fatalf("index: %d records, %d marked, %d with a timestamp; want %d, 1, %d", len(idx.Records), marked, stamped, len(iss), len(iss)-1)
 	}
 }
+
+// -history asks Cert Spotter for every DER, for the history; the -json report is
+// the same with or without it, and carries none.
+func TestCTCheckJSONReportCarriesNoDER(t *testing.T) {
+	iss := fixtureIssuances(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("after") != "" {
+			w.Write([]byte("[]"))
+			return
+		}
+		json.NewEncoder(w).Encode(iss)
+	}))
+	defer srv.Close()
+	report := filepath.Join(t.TempDir(), "report.json")
+	runCTCheck([]string{"-domain", domain, "-archive", t.TempDir(), "-certspotter", srv.URL,
+		"-history", t.TempDir(), "-json", report})
+	b, err := os.ReadFile(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var results []map[string]any
+	if err := json.Unmarshal(b, &results); err != nil || len(results) != len(iss) {
+		t.Fatalf("%d results, %v", len(results), err)
+	}
+	for _, r := range results {
+		if _, ok := r["cert_der"]; ok {
+			t.Fatalf("the report carries %s's DER", r["cert_sha256"])
+		}
+	}
+}
+
+// After a Go upgrade that renders an issuer differently, every record filed before
+// it reads differently from its meta.json. That is not damage: the run passes, and
+// no record in the index is marked.
+func TestRecordHistoryPassesWhenAnotherGoRendersRecordsDifferently(t *testing.T) {
+	root := t.TempDir()
+	iss := fixtureIssuances(t)
+	if bad := recordHistory(context.Background(), root, domain, iss, nil, historyNow); bad != 0 {
+		t.Fatalf("%d errors filing", bad)
+	}
+	entries, err := loadHistory(t, root, domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		b, err := os.ReadFile(cthistory.MetaPath(e.Dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m cthistory.Meta
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		m.Summary.Issuer = "an older rendering of " + m.Summary.Issuer
+		b, _ = json.MarshalIndent(m, "", "  ")
+		if err := os.WriteFile(cthistory.MetaPath(e.Dir), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if bad := recordHistory(context.Background(), root, domain, iss, nil, historyNow.Add(time.Hour)); bad != 0 {
+		t.Fatalf("%d errors after an issuer rendered otherwise, want 0", bad)
+	}
+	b, err := os.ReadFile(filepath.Join(cthistory.DomainDir(root, domain), cthistory.IndexName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var idx cthistory.Index
+	if err := json.Unmarshal(b, &idx); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range idx.Records {
+		if r.Problem != "" || strings.HasPrefix(r.Issuer, "an older rendering") {
+			t.Fatalf("index lists %s with problem %q, issuer %q", r.CertSHA256, r.Problem, r.Issuer)
+		}
+	}
+	if len(idx.Records) != len(entries) {
+		t.Fatalf("%d records in the index, want %d", len(idx.Records), len(entries))
+	}
+}
