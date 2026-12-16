@@ -1,0 +1,80 @@
+// Generated from web/src/lib/ct.ts by web/scripts/build-skill.mjs (pnpm skill). Do not edit.
+// Certificate Transparency, as `pctrust-monitor ctcheck -verified -json` reports it:
+// every unexpired certificate for the domain from any CA, wildcards that cover it
+// included, each sorted by what explains it. The same check 0g-pc-records runs on
+// its archive; CI (.github/workflows/web.yml) runs it at build time. Pure, so client
+// components can import it.
+import { STATUS } from './verdict.mjs';
+export const CT_STATUS = {
+    attested: { label: 'Archived, verified', tone: 'ok' },
+    bundle_failed: { label: 'Archived, failed', tone: 'bad' },
+    bundle_incomplete: { label: 'Archived, incomplete', tone: 'warn' },
+    bundle_unverified: { label: 'Archived', tone: '' },
+    known: { label: 'Listed', tone: '' },
+    wildcard_gap: { label: 'Wildcard', tone: '' },
+    unexplained: { label: 'Unexplained', tone: 'bad' },
+};
+/** The groups a page shows, in this order. Attention first: it is why the check exists. */
+export const CT_GROUPS = [
+    {
+        key: 'attention',
+        title: 'Needs attention',
+        statuses: ['unexplained', 'bundle_failed', 'bundle_incomplete'],
+        text: 'Not explained by anything below, or archived with evidence that does not verify.',
+    },
+    {
+        key: 'verified',
+        title: 'Verified in a gateway machine',
+        statuses: ['attested', 'bundle_unverified'],
+        text: 'Obtained inside a gateway machine running approved code, as its archived evidence shows link by link.',
+    },
+    {
+        key: 'listed',
+        title: 'Listed with a reason',
+        statuses: ['known'],
+        text: 'Legitimately not from a gateway machine, each named with a public reason in the records repository: mostly certificates issued before archiving began. Some may still be usable, such as a rollback target outside a TEE: its reason says so.',
+    },
+    {
+        key: 'wildcard',
+        title: 'Wildcard certificates',
+        statuses: ['wildcard_gap'],
+        text: 'Certificates for *.0g.ai, not obtained inside a gateway machine. Whoever holds one could serve this domain without a new certificate appearing: a known gap, which this check reports but cannot close.',
+    },
+];
+export function groupOf(s) {
+    return CT_GROUPS.find((g) => g.statuses.includes(s)).key;
+}
+/** What a summary line needs: totals, the certificates to flag, and the tone. */
+export function tallyCT(certs) {
+    const by = { attention: 0, verified: 0, listed: 0, wildcard: 0 };
+    for (const c of certs)
+        by[groupOf(c.status)]++;
+    const alerts = certs.filter((c) => groupOf(c.status) === 'attention');
+    const tone = alerts.some((c) => CT_STATUS[c.status].tone === 'bad') ? 'bad' : alerts.length ? 'warn' : 'ok';
+    return { total: certs.length, by, alerts, tone };
+}
+/** The latest not_after among certs: when the last of them stops being valid. */
+export function lastExpiry(certs) {
+    return certs.reduce((m, c) => (c.not_after > m ? c.not_after : m), '');
+}
+/** Splits the archive against the CT report, as of `now` (the build's time, not the reader's). */
+export function certView(ct, archived, now) {
+    const t = tallyCT(ct);
+    const inCT = new Set(ct.map((c) => c.cert_sha256));
+    const at = Date.parse(now);
+    // No expiry known (no record to read it from): not shown as expired.
+    const expired = (c) => !!c.notAfter && Date.parse(c.notAfter) <= at;
+    const outside = archived.filter((c) => !inCT.has(c.sha));
+    const pending = outside.filter((c) => !expired(c));
+    const pendingBad = pending.filter((c) => c.status !== 'attested');
+    const tones = [t.tone, ...pendingBad.map((c) => STATUS[c.status].tone)];
+    return {
+        ct: t,
+        pending,
+        earlier: outside.filter(expired),
+        total: t.total + pending.length,
+        verified: t.by.verified + pending.length - pendingBad.length,
+        attention: t.alerts.length + pendingBad.length,
+        tone: tones.includes('bad') ? 'bad' : tones.includes('warn') ? 'warn' : 'ok',
+    };
+}

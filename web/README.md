@@ -14,6 +14,7 @@ Its pages:
 | --- | --- |
 | `/` | The state of each environment at a glance: counts, one card per environment, the trust chain of the newest certificate link by link, a certificate timeline (one lane per gateway machine), and the command to rerun it. |
 | `/check/` | **Check a connection**: a time, and optionally a certificate's SHA-256 fingerprint. A time gives every certificate on file that was valid then, expired or not: those obtained inside a gateway machine, with the CVM that held each (app and instance id), the version it ran, whether that was approved, and the versions the gateway could have run then; and every other certificate that could have served the domain (listed, wildcard, unexplained), with what accounts for it. A fingerprint names one of them. It runs over the reports built into the page; nothing typed leaves the browser. |
+| `/check/data.json` | What `/check/` looks up, as JSON: every archived certificate with its verdict, and every certificate on file per environment. The [`pc-trust-check` skill](../skills/pc-trust-check/) reads it. |
 | `/certificates/` | Every valid certificate of the environment's domain, as Certificate Transparency lists them (see below), grouped by what accounts for each: needing attention, verified in a gateway machine (each with its five links), listed with a reason, wildcard. Counts, the timeline of archived certificates, and archived certificates no longer valid, folded at the end. |
 | `/cert/<sha256>/` | One certificate (its fingerprint names the environment): the verdict in a sentence, the trust chain with the link that failed and why, fact tiles (issued, expires, machine, code version, OS image and what approved them), the six steps (GATEWAY-EVIDENCE.md §6), grouped by link, with pcverify's own detail, and the commands that reproduce it. The approvals are also read again from the chain in the browser, so a revocation since the report shows at once. |
 | `/versions/` | The registry, read in the browser: every record on chain with its state, its original fetched and hashed here, compared with `records.json`; every event of the contract. `?rpc=<url>` reads through another endpoint. |
@@ -98,6 +99,16 @@ build, or before the history began) `/check/` falls back to the archived
 certificates alone and says so. For a time before the history's first record it
 says the list may be incomplete: a certificate that had expired by then is on file
 only if the archive holds it.
+
+The lookup itself is `lookup()` in [`src/lib/check.ts`](src/lib/check.ts): the page
+renders its answer, and the build publishes the data it runs over at
+`/check/data.json` (`checkData()` in [`src/lib/reports.ts`](src/lib/reports.ts)), so
+the [`pc-trust-check` skill](../skills/pc-trust-check/) can run the same function
+over the same data and give the same answer. The skill carries a transpiled copy of
+`check.ts` and the modules it imports; after changing them, run `pnpm skill`
+([`scripts/build-skill.mjs`](scripts/build-skill.mjs)). A test fails while the copy
+is stale. `format` in the data (`CHECK_DATA_FORMAT`) changes when an older copy
+would misread it.
 
 To build with reports locally, run the same command into `web/reports/` (or point
 `REPORTS_DIR` elsewhere). Without them every page still builds and says there is no
