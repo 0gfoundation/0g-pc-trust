@@ -27,9 +27,11 @@ class FakeVerifier:
     def __init__(self, approve=()):
         self.approve = set(approve)
         self.calls = []
+        self.timeouts = []
 
-    def ensure(self, domain, sha):
+    def ensure(self, domain, sha, *, timeout=None):
         self.calls.append((domain, sha))
+        self.timeouts.append(timeout)
         if sha in self.approve:
             return LiveResult(domain, sha, 0, "attested")
         raise GatewayNotAttested(domain, LiveResult(domain, sha, 0, "attestation_failed", error="not on the fake list"))
@@ -86,6 +88,23 @@ def test_an_attested_connection_is_used_and_checked_once(flavor, ca, certs, gate
         assert c.get(url(gateway)).status_code == 200
     assert v.calls == [(DOMAIN, certs["gw"].sha256)], "one check per connection, and the connection is reused"
     assert len(gateway.requests) == 2
+
+
+# httpcore's connect timeout ends with the TLS handshake; the check after it is given
+# what is left of it, measured from the start of the handshake.
+def test_the_check_is_given_what_is_left_of_the_connect_timeout(flavor, ca, certs, gateway):
+    mod, lib = flavor
+    v = FakeVerifier({certs["gw"].sha256})
+    with client(mod, ca, v, timeout=lib.Timeout(30, connect=4)) as c:
+        assert c.get(url(gateway)).status_code == 200
+    with client(mod, ca, v, timeout=lib.Timeout(30, connect=None)) as c:
+        assert c.get(url(gateway)).status_code == 200
+    with client(mod, ca, v, timeout=lib.Timeout(30, connect=None)) as c:
+        assert c.get(url(gateway), timeout=lib.Timeout(30, connect=2)).status_code == 200
+    first, unbounded, per_request = v.timeouts
+    assert 3 < first <= 4, first
+    assert unbounded is None
+    assert 1 < per_request <= 2, per_request
 
 
 def test_an_unattested_connection_is_closed_before_the_request(flavor, ca, certs, gateway):
