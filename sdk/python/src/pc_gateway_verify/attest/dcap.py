@@ -38,6 +38,40 @@ def iso(s: float) -> str:
     return f"{out}.{ms:03d}Z" if ms else f"{out}Z"
 
 
+class RepeatedSignedMember(ValueError):
+    """A TCB Info or QE Identity body holds its Intel-signed member more than once: a
+    verification error, wherever the body came from (GATEWAY-EVIDENCE.md §5.2)."""
+
+
+# The member Intel signs in a response, by the URL it answers (0g-pc-e2ee
+# client/dcap/collateral.go signedMember); the CRLs are DER, signed whole.
+_SIGNED_MEMBERS = (("/tdx/certification/v4/tcb?", "tcbInfo"), ("/tdx/certification/v4/qe/identity", "enclaveIdentity"))
+
+
+def check_signed_member(url: str, body: bytes) -> None:
+    """pcverify's signedMemberGetter: raises RepeatedSignedMember when the response for
+    url holds its signed member ("tcbInfo", "enclaveIdentity") more than once, under
+    that exact name or another that encoding/json reads into the same field (letter
+    case; names compared unescaped). Intel sends it once. go-tdx-guest checks the
+    signature over the last member of the exact name but evaluates every member it
+    reads, so a copy would be judged without being signed.
+
+    A body that is not a JSON object is let through: it fails where it is read."""
+    name = next((m for part, m in _SIGNED_MEMBERS if part in url), None)
+    if name is None:
+        return
+    try:
+        doc = _go.loads(body)
+    except _go.Bad:
+        return
+    if not isinstance(doc, _go.Obj):
+        return
+    key = _go.fold(name)
+    n = sum(1 for k, _ in doc if _go.fold(k) == key)
+    if n > 1:
+        raise RepeatedSignedMember(f"the response for {url} holds {n} members named {name!r} in some letter case; Intel signs one")
+
+
 def verify_quote(raw: bytes, collateral, now_secs: int):
     """Verifies raw against dcap-qvl collateral at now_secs. Returns the VerifiedReport;
     raises on a verification failure, including a TCB status other than UpToDate."""
@@ -86,6 +120,7 @@ def fetch_collateral(raw: bytes, get: Getter, pccs_url: str = INTEL_PCS_URL):
         status, headers, body = get(url)
         if status != 200:
             raise RuntimeError(f"{what}: HTTP {status} from {url}")
+        check_signed_member(url, body)
         return headers, body
 
     def header(headers, *names):
@@ -354,7 +389,8 @@ def _signed_doc(r: _Response, member: str) -> tuple[str, str]:
 
 def _capture_collateral(raw: bytes, responses: list[_Response]):
     """go-tdx-guest's obtainCollateral, served by the capture as archived.go's
-    captureGetter serves it. Raises CannotVerify for an item it lacks."""
+    captureGetter serves it, through the signed-member check pcverify puts over it.
+    Raises CannotVerify for an item it lacks."""
     q = dcap_qvl.Quote.parse(bytes(raw))
     by_url = {r.url: r for r in responses}  # a repeated URL: the last one
 
@@ -362,6 +398,7 @@ def _capture_collateral(raw: bytes, responses: list[_Response]):
         r = by_url.get(url)
         if r is None or r.status != 200:
             raise CannotVerify(f"the capture lacks {url}")
+        check_signed_member(url, r.bytes())
         return r
 
     r = get(f"{INTEL_PCS_URL}/tdx/certification/v4/tcb?fmspc={q.fmspc().lower()}")

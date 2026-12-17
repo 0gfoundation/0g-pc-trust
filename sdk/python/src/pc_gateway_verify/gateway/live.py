@@ -18,7 +18,7 @@ from concurrent.futures import TimeoutError as _WaitTimeout
 from dataclasses import dataclass, field
 from urllib.parse import quote
 
-from ..attest.dcap import INTEL_PCS_URL, CannotVerify, fetch_collateral, iso, verify_quote
+from ..attest.dcap import INTEL_PCS_URL, CannotVerify, RepeatedSignedMember, fetch_collateral, iso, verify_quote
 from ..attest.registry import DEFAULT_RPC, DEPLOYMENTS, Registry, Rpc
 from ..attest.x509 import not_after_secs, pem_certificates, sha256hex
 from ..dstack.appcompose import Release
@@ -263,6 +263,8 @@ class GatewayVerifier:
 
         try:
             collateral = fetch_collateral(raw, get, self.pccs_url)
+        except RepeatedSignedMember as e:
+            return fail(str(e))  # served, but not as Intel signed it (§5.2)
         except Exception as e:
             return incomplete(f"current collateral could not be fetched: {e}")
         now = int(time.time())

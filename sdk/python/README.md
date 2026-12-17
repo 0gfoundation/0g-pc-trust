@@ -191,7 +191,7 @@ or `PC_E2EE_DIR=/path/to/a/checkout uv run pytest`. Without a checkout, the vect
 commit). The transport tests run local TLS servers and proxies, for httpx and httpx2,
 sync and async; the client tests drive the OpenAI and Anthropic clients through them.
 
-`tests/test_capture_parity.py` holds pcverify's verdict on about 150 damaged or
+`tests/test_capture_parity.py` holds pcverify's verdict on about 165 damaged or
 doctored versions of a vector's collateral capture, the one unsigned input of the
 offline check, and requires this verifier to give the same.
 `tests/test_appcompose_parity.py` does the same for about 110 versions of its
@@ -215,12 +215,11 @@ evidence format and needs its own adapter.
 - **Timestamps** (§5.4, archive mode only) are not cryptographically verified: the
   vector test reads a Sigstore bundle's `integratedTime` once its digest matches. Live
   checks do not use timestamps.
-- **Archived captures are read as pcverify reads them**, with two known gaps.
-  Certificates and CRLs are parsed by `cryptography`, not Go's `crypto/x509`, so a
+- **Archived captures are read as pcverify reads them**, with one known gap:
+  certificates and CRLs are parsed by `cryptography`, not Go's `crypto/x509`, so a
   malformed one that only one of the two parsers accepts can get a different verdict.
-  And a TCB Info or QE Identity response that repeats its signed member under another
-  letter case is judged here on the signed member, where pcverify evaluates the
-  unsigned copy (`DIVERGES` in the parity test).
+  A TCB Info or QE Identity that repeats its Intel-signed member (`tcbInfo`,
+  `enclaveIdentity`, in any letter case) fails V2 in both, archived or live (§5.2).
 - **TCB policy is strict** (`UpToDate`, as §6.2 requires). After an Intel TCB recovery,
   gateways fail V2 until their hosts are updated — clients then refuse them.
 - **First connection per certificate** waits for evidence, Intel PCS and the chain:
