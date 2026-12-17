@@ -6,6 +6,8 @@ import hashlib
 import json
 import re
 
+from ..attest import _go
+
 _LINE = re.compile(r"([0-9a-fA-F]{64}) ([ *])(.*)")
 _HEX = re.compile(r"(?:[0-9a-fA-F]{2})*")
 
@@ -58,13 +60,20 @@ def check_required_names(manifest: dict[str, str], domain: str) -> None:
 
 
 def decode_quote_json(data: bytes) -> bytes:
-    """The raw quote in a quote.json; raises ValueError saying why there is none."""
+    """The raw quote in a quote.json, read as pcverify's attest.DecodeQuoteResponse reads
+    it: encoding/json into a struct with one string field, quote (attest/_go.py). Raises
+    ValueError saying why there is none."""
     try:
-        j = json.loads(bytes(data).decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as e:
-        raise ValueError(f"quote.json is not JSON: {e}") from e
-    q = j.get("quote") if isinstance(j, dict) else None
-    if not isinstance(q, str) or q == "":
+        j = _go.loads(data)
+        q = ""
+        if j is not None:
+            if not isinstance(j, _go.Obj):
+                raise _go.Bad("not an object")
+            for _, x in _go.members(j, "quote"):
+                q = _go.string(x, q, "quote")
+    except _go.Bad as e:
+        raise ValueError(f"quote.json does not decode: {e}") from None
+    if q == "":
         raise ValueError('quote.json has no "quote" field')
     if not _HEX.fullmatch(q):
         raise ValueError("quote.json's quote is not hex")

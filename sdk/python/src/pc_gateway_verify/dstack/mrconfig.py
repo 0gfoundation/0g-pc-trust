@@ -11,6 +11,8 @@ import json
 import re
 from dataclasses import dataclass, field
 
+from ..attest import _go
+
 
 class UnsupportedMrConfig(Exception):
     pass
@@ -27,34 +29,106 @@ _KEY_PROVIDER_KINDS = {"none": "none", "kms": "kms", "local-sgx": "local", "tpm"
 _HEX = re.compile(r"(?:[0-9a-fA-F]{2})*")
 
 
-def _absent(v) -> bool:
-    return v is None or v == ""
-
-
-def _unwrap(v):
-    """A JSON value that may itself be a JSON document encoded as a string."""
-    return json.loads(v) if isinstance(v, str) and v != "" else v
-
-
 @dataclass(frozen=True)
 class Event:
     event: str
     payload: bytes
 
 
-def event_log_of(quote_json: bytes) -> list:
-    """The event log entries in a quote.json, from event_log or tcb_info.event_log."""
-    outer = json.loads(bytes(quote_json).decode("utf-8"))
-    log = _unwrap(outer.get("event_log")) if isinstance(outer, dict) else None
-    if _absent(log) and isinstance(outer, dict):
-        tcb = _unwrap(outer.get("tcb_info"))
-        if not _absent(tcb):
-            log = _unwrap(tcb.get("event_log")) if isinstance(tcb, dict) else None
-    if _absent(log):
+@dataclass
+class LogEntry:
+    """One event log entry as pcverify decodes it (rtmr3.go eventEntry): the payload is
+    still hex, and the digest member is not read."""
+
+    imr: int = 0
+    event_type: int = 0
+    event: str = ""
+    payload: str = ""
+
+
+_NIL = object()  # a json.RawMessage no member was read into
+
+
+def _raw(v):
+    """A json.RawMessage member read through attest.UnwrapJSONString and isAbsent: None
+    when it is absent (no member, null, or a string that trims to "", "null" or '""'),
+    otherwise the value json.Unmarshal goes on to decode: a string is JSON text, parsed
+    here. Raises _go.Bad where that parse fails."""
+    if v is _NIL or v is None:
+        return None
+    if isinstance(v, str):
+        if _go.trim_space(v) in ("", "null", '""'):
+            return None
+        return _go.loads(v.encode("utf-8"))
+    return v
+
+
+def _decode_entry(i: int, v) -> LogEntry:
+    e = LogEntry()
+    if v is None:
+        return e
+    if not isinstance(v, _go.Obj):
+        raise _go.Bad(f"entry {i} is not an object")
+    for f, x in _go.members(v, "imr", "event_type", "event", "event_payload"):
+        what = f"entry {i}'s {f}"
+        if f == "imr":
+            e.imr = _go.integer(x, e.imr, -(2**63), 2**63 - 1, what)
+        elif f == "event_type":
+            e.event_type = _go.integer(x, e.event_type, 0, 0xFFFFFFFF, what)
+        elif f == "event":
+            e.event = _go.string(x, e.event, what)
+        else:
+            e.payload = _go.string(x, e.payload, what)
+    return e
+
+
+def event_log_of(quote_json: bytes) -> list[LogEntry]:
+    """The event log of a quote.json, read as pcverify's eventLogOf reads it: the
+    top-level event_log, or tcb_info's when there is none; either may be a JSON array or
+    a string holding one. encoding/json does the reading (attest/_go.py): member names
+    match case-insensitively, the last of a repeated one counts, and a value of the
+    wrong type anywhere in the log is an error. Raises NoEventLog when there is no log,
+    ValueError when one does not decode."""
+    try:
+        outer = _go.loads(quote_json)
+    except _go.Bad as e:
+        raise ValueError(f"the /v1/quote reply is not JSON: {e}") from None
+    if outer is not None and not isinstance(outer, _go.Obj):
+        raise ValueError("the /v1/quote reply is not JSON: not an object")
+    log = tcb = _NIL
+    for f, x in _go.members(outer or _go.Obj(), "event_log", "tcb_info"):
+        if f == "event_log":
+            log = x
+        else:
+            tcb = x
+    try:
+        raw = _raw(log)
+    except _go.Bad as e:
+        raise ValueError(f"the event log does not decode: {e}") from None
+    if raw is None:
+        try:
+            t = _raw(tcb)
+            if t is not None:
+                if not isinstance(t, _go.Obj):
+                    raise _go.Bad("not an object")
+                log = _NIL
+                for _, x in _go.members(t, "event_log"):
+                    log = x
+        except _go.Bad as e:
+            raise ValueError(f"the reply's tcb_info does not decode: {e}") from None
+        if t is not None:
+            try:
+                raw = _raw(log)
+            except _go.Bad as e:
+                raise ValueError(f"the event log does not decode: {e}") from None
+    if raw is None:
         raise NoEventLog("quote.json carries no event log")
-    if not isinstance(log, list):
-        raise ValueError("the event log is not a list")
-    return log
+    try:
+        if not isinstance(raw, list) or isinstance(raw, _go.Obj):
+            raise _go.Bad("not an array")
+        return [_decode_entry(i, v) for i, v in enumerate(raw)]
+    except _go.Bad as e:
+        raise ValueError(f"the event log does not decode: {e}") from None
 
 
 def event_digest(event_type: int, event: str, payload: bytes) -> bytes:
@@ -63,30 +137,26 @@ def event_digest(event_type: int, event: str, payload: bytes) -> bytes:
     return hashlib.sha384(ty + b":" + event.encode("utf-8") + b":" + payload).digest()
 
 
-def replay_rtmr3(quote_json: bytes, rtmr3: bytes) -> list[Event]:
-    """V5: replays the log's RTMR3 entries and requires the result to equal rtmr3.
-    Returns those entries with their payloads decoded."""
-    entries = event_log_of(quote_json)
+def replay_entries(entries: list[LogEntry]) -> tuple[bytes, list[Event]]:
+    """What the log's RTMR3 entries replay to, and those entries with their payloads
+    decoded. The firmware's registers are compared as the boot chain, not replayed."""
     mr = bytes(48)
     out = []
     for i, e in enumerate(entries):
-        if not isinstance(e, dict) or e.get("imr") != 3 or isinstance(e.get("imr"), bool):
-            continue  # the firmware's registers: compared as the boot chain, not replayed
-        p = e.get("event_payload")
-        if not isinstance(p, str) or not _HEX.fullmatch(p):
-            raise ValueError(f"event log entry {i} ({json.dumps(e.get('event'))}): the payload is not hex")
-        payload = bytes.fromhex(p)
-        # As Go's json decodes them into uint32 and string: absent is zero, another type an error.
-        ty = e.get("event_type")
-        ty = 0 if ty is None else ty
-        if isinstance(ty, bool) or not isinstance(ty, int) or not 0 <= ty <= 0xFFFFFFFF:
-            raise ValueError(f"event log entry {i} ({json.dumps(e.get('event'))}): event_type is not a uint32")
-        name = e.get("event")
-        name = "" if name is None else name
-        if not isinstance(name, str):
-            raise ValueError(f"event log entry {i}: the event name is not a string")
-        mr = hashlib.sha384(mr + event_digest(ty, name, payload)).digest()
-        out.append(Event(name, payload))
+        if e.imr != 3:
+            continue
+        if not _HEX.fullmatch(e.payload):
+            raise ValueError(f"event log entry {i} ({json.dumps(e.event)}): the payload is not hex")
+        payload = bytes.fromhex(e.payload)
+        mr = hashlib.sha384(mr + event_digest(e.event_type, e.event, payload)).digest()
+        out.append(Event(e.event, payload))
+    return mr, out
+
+
+def replay_rtmr3(quote_json: bytes, rtmr3: bytes) -> list[Event]:
+    """V5: replays the log's RTMR3 entries and requires the result to equal rtmr3.
+    Returns those entries with their payloads decoded."""
+    mr, out = replay_entries(event_log_of(quote_json))
     if mr != bytes(rtmr3):
         raise ValueError(f"the event log does not replay to the quote's RTMR3 (replayed {mr.hex()}, quote {bytes(rtmr3).hex()})")
     return out
@@ -138,17 +208,25 @@ def boot_events(log: list[Event]) -> BootEvents:
 
 
 def _parse_key_provider(payload: bytes) -> tuple[str, str]:
+    """A key-provider event's payload, read as pcverify's parseKeyProvider reads it:
+    encoding/json into a struct of two strings, name and id (attest/_go.py)."""
+    name = kid = ""
     try:
-        kp = json.loads(payload.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as e:
-        raise ValueError(f"the key-provider event is not JSON: {e}") from e
-    name = kp.get("name") if isinstance(kp, dict) else None
-    kind = _KEY_PROVIDER_KINDS.get(name) if isinstance(name, str) else None
-    if not kind:
+        kp = _go.loads(payload)
+        if kp is not None:
+            if not isinstance(kp, _go.Obj):
+                raise _go.Bad("not an object")
+            for f, x in _go.members(kp, "name", "id"):
+                if f == "name":
+                    name = _go.string(x, name, "name")
+                else:
+                    kid = _go.string(x, kid, "id")
+    except _go.Bad as e:
+        raise ValueError(f"the key-provider event is not JSON: {e}") from None
+    kind = _KEY_PROVIDER_KINDS.get(name)
+    if kind is None:
         raise ValueError(f"the key-provider event names {json.dumps(name)}, a provider this reader does not know")
-    kid = kp.get("id")
-    kid = "" if kid is None else kid
-    if not isinstance(kid, str) or not _HEX.fullmatch(kid):
+    if not _HEX.fullmatch(kid):
         raise ValueError("the key-provider event's id is not hex")
     # The document carries the id exactly as logged, case included.
     return kind, kid
