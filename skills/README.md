@@ -17,9 +17,14 @@ git clone --depth 1 https://github.com/0gfoundation/0g-pc-trust
 cp -r 0g-pc-trust/skills/pc-trust-check ~/.claude/skills/
 ```
 
-An app that takes skills as uploads takes the folder zipped. The scripts need
-Node.js 18 or later, and network access to the site, or a downloaded copy of its
-data (`--data`).
+An app that takes skills as uploads takes the folder zipped. The site publishes it
+that way at every build, from the same commit as its data:
+[`pc-trust-check.zip`](https://0gfoundation.github.io/0g-pc-trust/skills/pc-trust-check.zip),
+linked from [`/check/`](https://0gfoundation.github.io/0g-pc-trust/check/#assistant)
+with how to install it (for Claude Code, `unzip pc-trust-check.zip -d ~/.claude/skills/`).
+
+The scripts need Node.js 18 or later, and network access to the site, or a
+downloaded copy of its data (`--data`).
 
 Update the copy when the site's data format changes: the script refuses data in a
 format it was not built for, and says so.
