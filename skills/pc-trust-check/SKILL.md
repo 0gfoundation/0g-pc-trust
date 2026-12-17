@@ -137,5 +137,9 @@ In the user's language:
 
 The team also runs a staging service, router-api-staging.0g.ai. The website does not
 link it, and this skill does not offer it either: do not ask users which service they
-mean, and do not bring staging up. Check it only when someone names it or its domain,
-with `--env staging`. Its answers read the same way.
+mean, and do not suggest checking staging. Check it only when someone names it or its
+domain, with `--env staging`. Its answers read the same way.
+
+This is about what you offer, not what you report. A note in `notes` that names
+staging, such as one saying the fingerprint is of a staging certificate, is still
+reported like every other note: it changes what the answer means.

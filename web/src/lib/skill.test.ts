@@ -151,4 +151,16 @@ describe('SKILL.md', () => {
     const named = /^- \*\*[^*]+\*\* \(([^)]*)\)/.exec(line!)?.[1] ?? ''
     expect(new Set(named.match(/`[a-z_]+`/g)?.map((s) => s.slice(1, -1)))).toEqual(new Set(statuses))
   })
+
+  // Staging is not offered to users, but a note that names it is part of the answer
+  // (a fingerprint of a staging certificate, checked against mainnet). Keeping staging
+  // out of the conversation must not keep that note out with it.
+  it('still reports the notes that name staging', () => {
+    const md = readFileSync(SKILL_MD, 'utf8')
+    const at = md.indexOf('## Internal environments')
+    expect(at, 'an "## Internal environments" section').toBeGreaterThan(-1)
+    const section = md.slice(at).replace(/\s+/g, ' ') // prose wraps anywhere
+    expect(section).toContain('`notes`')
+    expect(section).toMatch(/still reported/)
+  })
 })
