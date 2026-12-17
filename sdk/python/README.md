@@ -22,7 +22,8 @@ client = openai.OpenAI(
 checking transport, so they go wherever a client takes an `http_client`: OpenAI's
 (`OpenAI`, `AsyncOpenAI`), Anthropic's, or your own calls (`Client().get(...)`). They
 take the library's client options (`timeout`, `headers`, `http2`, `limits`, `proxy`,
-`verify`, `cert`, `trust_env`, …) except `transport` and `mounts`, which would replace
+`verify`, `cert`, `trust_env`, …) and its transport's (`retries`, `local_address`,
+`socket_options`), except `transport` and `mounts`, which would replace
 or bypass the check, and httpx 0.27's `proxies` (use `proxy`), which mounts an unchecked
 transport. Pick the module of the library the client is built on: openai 3.x and
 anthropic 2.x use httpx2 (openai 3.x takes an httpx client too; anthropic refuses one),

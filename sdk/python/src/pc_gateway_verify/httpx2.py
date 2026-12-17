@@ -24,7 +24,11 @@ from .gateway.live import GatewayVerifier
 __all__ = ["Client", "AsyncClient", "GatewayTransport", "AsyncGatewayTransport", "check_client", "GatewayVerifier",
            "GatewayCheckTimeout", "GatewayError", "GatewayNotAttested", "GatewayRefused"]
 
-_TRANSPORT_OPTIONS = ("domains", "verifier", "proxy", "verify", "cert", "trust_env", "http1", "http2", "limits")
+# Every option GatewayTransport takes: given to Client, they go to the transport, the
+# rest to the library's client. retries, local_address and socket_options are the
+# transport's alone (the library's client has no such parameter).
+_TRANSPORT_OPTIONS = ("domains", "verifier", "proxy", "verify", "cert", "trust_env", "http1", "http2", "limits",
+                      "retries", "local_address", "socket_options")
 
 
 class GatewayTransport(SyncTransportMixin, _hx.BaseTransport):
@@ -56,8 +60,9 @@ def _split(kwargs):
 
 class Client(_hx.Client):
     """httpx2.Client, checked. Takes GatewayTransport's options (domains, verifier, proxy,
-    verify, cert, trust_env, http1, http2, limits) and the client's other options;
-    transport, mounts and proxies are refused."""
+    verify, cert, trust_env, http1, http2, limits, retries, local_address,
+    socket_options) and the client's other options; transport, mounts and proxies are
+    refused."""
 
     def __init__(self, **kwargs):
         t = _split(kwargs)
