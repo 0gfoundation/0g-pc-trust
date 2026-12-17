@@ -12,7 +12,12 @@ Open source, so that anyone can run an independent copy.
   also keeps a per-domain `index.json`
   listing every record, for readers that cannot list directories.
 - **`ctcheck`** lists every certificate Certificate Transparency knows for the
-  gateway domain and checks each one against the archive.
+  gateway domain and checks each one against the archive. With `-history` it also
+  files each one, so that the certificates valid at a past moment can still be
+  listed once they have expired
+  ([Keeping a Certificate Transparency history](#keeping-a-certificate-transparency-history)),
+  and with `-from-history` it classifies what is on file instead, expired or not
+  ([Listing what is on file](#listing-what-is-on-file)).
 
 > **Quotes are not verified yet.** Both commands check that a bundle is
 > internally consistent, not that its quote is a genuine TDX quote with approved
@@ -41,7 +46,10 @@ pctrust-monitor archive -domain router-api.0g.ai -out <records checkout> \
     -dstack-zone integratenetwork.work
 pctrust-monitor ctcheck -domain router-api.0g.ai -archive <records checkout> \
     -known <records checkout>/ct/router-api.0g.ai.json \
-    [-verified <pcverify cert -all -json output>]
+    [-verified <pcverify cert -all -json output>] \
+    [-history <records checkout> [-cosign <cosign binary>]]
+pctrust-monitor ctcheck -from-history -domain router-api.0g.ai -archive <evidence checkout> \
+    -known <records checkout>/ct/router-api.0g.ai.json [-verified …] [-json …]
 ```
 
 ## Archiving evidence bundles
@@ -168,6 +176,8 @@ evidence/<platform>/<domain>/              (on the evidence branch)
         meta.json                          first seen, source URL, and a summary of the bundle
     app-compose/<compose_hash>.json        manifests, named by their SHA-256
     index.json                             every record, derived (see below)
+ct-history/<domain>/                       (on the evidence branch) every certificate CT has shown,
+                                           see Keeping a Certificate Transparency history
 ct/<domain>.json                           certificates explained by hand (see below), on main
 ```
 
@@ -235,6 +245,135 @@ reviewed pull requests.
 
 For notification independent of this workflow, enable Cert Spotter's own email
 monitoring for the domain as well.
+
+### Keeping a Certificate Transparency history
+
+Cert Spotter lists only unexpired certificates, so the check above can say which
+certificates are valid *now* but not which were valid at a past moment: once a
+certificate expires it drops out of every answer, including the non-TEE ones a
+reader of the past most needs to see. crt.sh keeps expired certificates but is too
+often unavailable to depend on.
+
+`-history <root>` files every certificate a run lists, under
+`<root>/ct-history/<domain>/`, before anything is judged. A certificate is
+unexpired for its whole life, so a run every 15 minutes files every certificate
+issued after filing began. Certificates that expired before then are not on file.
+
+```
+ct-history/<domain>/                       (on the evidence branch)
+    <cert_sha256>/                         one certificate or precertificate
+        cert.der                           its DER, byte for byte, as Cert Spotter served it (cert_der)
+        meta.json                          first seen, source (the Cert Spotter issuance), and what the DER says
+        timestamps/<time>.sigstore.json    Sigstore timestamp over cert.der
+    index.json                             every record, derived, for readers that cannot list directories
+```
+
+What a reader has to take on trust, and what not:
+
+- **A record matches its own bytes.** Its directory is the SHA-256 of `cert.der`,
+  and its summary (names, validity, issuer, serial, public key, `tbs_sha256`,
+  precertificate or not) is derived from `cert.der` alone, not from what Cert
+  Spotter says about it. Every run reloads the history and fails if a record does
+  not. Such a record is reported on every run until it is repaired, keeps its last
+  listing in `index.json` marked with a `problem`, so the certificate does not drop
+  out of the index, and keeps none of the others from being timestamped and
+  indexed.
+  The summary in `meta.json` was derived by the Go release that filed the record,
+  and a later one may read the same bytes differently. So only what a DER fixes
+  whoever reads it is checked strictly: `cert_sha256`, `tbs_sha256`, `precert`,
+  `spki_sha256`, `serial` and the validity. `issuer` and `dns_names` are
+  renderings: a difference there only warns, and `index.json` lists what the
+  running build reads. A `cert.der` the running build cannot parse at all (Go
+  1.23 began refusing negative serial numbers) is listed as its `meta.json` says,
+  with a warning, once its SHA-256, `tbs_sha256` and domain check out. Upgrading
+  Go does not fail records already filed; a certificate it cannot parse can still
+  not be filed anew.
+- **That a record is genuine is not shown here, only checkable.** A DER is filed
+  only when its SHA-256 is the one Cert Spotter lists it under, but the monitor
+  checks no CA signature and no log inclusion itself, and neither does reloading:
+  whoever can write to the evidence branch could add a record no CA issued, and it
+  would load. Look the directory name up in Certificate Transparency instead
+  (`https://crt.sh/?sha256=<cert_sha256>`, or the logs directly). A record CT does
+  not hold would be made up, and stays as visible as a missing one.
+- **That none is missing is not shown here either.** It is checked against
+  Certificate Transparency the same way, at any time: crt.sh when it answers, or
+  the logs directly. A certificate the logs hold and the history lacks is the
+  operator's omission, and stays visible for good.
+- **A record removed later is detectable.** Each record's `cert.der` is
+  timestamped like a bundle's quote, keylessly by the same records workflow, and
+  the transparency-log entry outlives the file. An entry's digest is the SHA-256
+  of the file it signs, and the workflow signs two kinds of file, each filed under
+  its digest: a bundle's `quote.json`, as an archive record's `<quote_sha256>`,
+  and a `cert.der`, as `ct-history/<domain>/<cert_sha256>` (under any domain: a
+  wildcard certificate is filed under each domain it covers). An entry of the
+  workflow's that names a directory in neither place is a record removed, with
+  one exception. A run that signed a record but could not push it normally leaves
+  no such entry: Cert Spotter keeps listing the certificate, so the next run files
+  the same `cert.der` and signs the same bytes. But if, before that next run,
+  Cert Spotter replaced a precertificate with its certificate, or the certificate
+  expired, the entry is left without a directory. Looking the digest up in
+  Certificate Transparency tells that apart from a removal: the precertificate's
+  certificate (same `tbs_sha256`) is on file, or the certificate expired minutes
+  after the entry's time.
+  `first_seen` and the source in `meta.json` are not timestamped: they are the
+  operator's word, and the entry's own time is the bound that counts.
+
+A certificate and its precertificate are separate records sharing `tbs_sha256`
+(the TBSCertificate without the SCT-list and poison extensions, as RFC 6962 and
+Cert Spotter define it; a precertificate from a Precertificate Signing
+Certificate, which no CA in use issues, would not match). When Cert Spotter first
+knows only the precertificate and later the certificate, both are filed.
+
+The history is filed right after Cert Spotter answers, before the known
+certificates, the archive or the verdicts are loaded, so a file that does not load
+keeps nothing off it. A certificate that cannot be filed (no DER, one that does not
+parse, or one whose SHA-256 is not the one Cert Spotter lists) fails the run; one
+that does not cover the domain is not filed and only warns. Timestamps
+follow the archive's rules: a failure fails the run while the record is less than
+seven days old, the first failure stops signing for the run, and a record the
+deadline (`-history-timeout`, 3 minutes) kept from being timestamped is taken up by
+the next run. When the history is first switched on, every unexpired certificate is
+timestamped, a few seconds each, so the first runs use that budget up and the rest
+follows over the next runs. The job's own time limit has to stay above the sum of
+its steps' bounds (see the example workflow): a job cut off part-way can lose the
+commit of what it filed.
+
+### Listing what is on file
+
+`ctcheck -from-history` answers the question the history is kept for: which
+certificates could have served the domain at a past moment. It asks Cert Spotter
+nothing and files nothing. Its list is every record of the history under
+`-archive`'s `ct-history/<domain>/` that loads, plus every leaf archived with a
+bundle that the history does not hold (archived before the history began and
+expired since, or whose record does not load), expired or not. Each is classified
+exactly as the live check classifies Cert Spotter's answer, `-known` and
+`-verified` included.
+
+A certificate and its precertificate are one issuance, and the list has one entry
+for it, as Cert Spotter's has: the member something explains rather than one
+nothing does, then the certificate rather than its precertificate (only the
+certificate can be archived and matched by its own SHA-256), then the lower
+SHA-256. A failing certificate is never replaced by its precertificate's reason.
+The JSON report adds, per entry:
+
+| field | |
+|---|---|
+| `id` | `ct-history` (from a record) or `archive` (a leaf only the archive holds), in place of a Cert Spotter issuance id |
+| `precert` | what speaks for the issuance is its precertificate, whose SHA-256 is not the fingerprint a browser shows |
+| `also` | the other certificates on file for the issuance |
+| `first_seen` | the earliest `first_seen` of its records; absent for a leaf only the archive holds |
+
+`revoked` is always `false` there: the history does not record revocation.
+
+A history record that does not load fails the run, and the report lists the rest;
+an alert fails it as in the live check, so the exit status alone does not say
+whether the report was written. Neither `-history` nor `-write-baseline` goes with
+it: the history is filed from Cert Spotter's answer, and a baseline excuses what
+is unexplained now, not what once was.
+
+Certificates that had expired before the history began are on file only if the
+archive holds them, so for a moment before the first record a list from here can
+be incomplete. The verification website says so for such a moment.
 
 ### Limits
 

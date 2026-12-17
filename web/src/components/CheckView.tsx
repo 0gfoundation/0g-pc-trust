@@ -5,23 +5,28 @@
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useMemo, useState } from 'react'
 import Link from 'next/link'
-import type { CertSummary } from '@/lib/reports'
+import {
+  lookup,
+  type ArchivedAnswer,
+  type ArchivedAtAnswer,
+  type AtTimeAnswer,
+  type CertSummary,
+  type CheckData,
+  type NotFoundAnswer,
+  type Notice,
+  type OnFileAnswer,
+  type OnFileCert,
+} from '@/lib/check'
+import { CT_GROUPS, groupOf } from '@/lib/ct'
 import { fmtUTC, normalizeFingerprint } from '@/lib/verdict'
 import { Lock, Search } from 'lucide-react'
 import { CertRow } from './CertRow'
 import { CertTimeline } from './CertTimeline'
+import { CTRow } from './CTSection'
 import { useEnv } from './Internal'
 import { Terminal } from './Terminal'
 import { StatusIcon } from './ui'
 import { NEW_TAB } from '@/lib/links'
-
-interface EnvOption {
-  env: string
-  domain: string
-  hasReport: boolean
-  /** Listed only on browsers that show internal environments, or when the link names it. */
-  internal: boolean
-}
 
 /** A datetime-local value in the visitor's zone, or in UTC → a Date. */
 function parseLocal(v: string, utc: boolean): Date | null {
@@ -36,7 +41,12 @@ function toLocalInput(d: Date, utc: boolean): string {
   return new Date(d.getTime() - off).toISOString().slice(0, 16)
 }
 
-export function CheckView({ envs, certs, generatedAt }: { envs: EnvOption[]; certs: CertSummary[]; generatedAt: string }) {
+/**
+ * The lookup is lib/check's: the same data and the same answer as /check/data.json
+ * and the pc-trust-check skill. This only lays the answer out.
+ */
+export function CheckView({ data }: { data: CheckData }) {
+  const { envs, certs, generated_at: generatedAt } = data
   const router = useRouter()
   const q = useSearchParams()
   const zone = typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : ''
@@ -56,11 +66,11 @@ export function CheckView({ envs, certs, generatedAt }: { envs: EnvOption[]; cer
   const [fp, setFp] = useState(qFp)
   const [error, setError] = useState('')
 
-  const submitted = useMemo(() => {
+  const answer = useMemo(() => {
     if (!q.get('t') && !q.get('fp')) return null
     const t = qT && !Number.isNaN(qT.getTime()) ? qT : null
-    return { env: qEnv, t, fp: qFp ? normalizeFingerprint(qFp) : null, fpRaw: qFp }
-  }, [q, qEnv, qT, qFp])
+    return lookup(data, { env: qEnv, t, fp: qFp ? normalizeFingerprint(qFp) : null })
+  }, [data, q, qEnv, qT, qFp])
 
   function submit(e: React.FormEvent) {
     e.preventDefault()
@@ -125,7 +135,7 @@ export function CheckView({ envs, certs, generatedAt }: { envs: EnvOption[]; cer
         </div>
       </form>
 
-      {submitted ? <Result env={submitted.env} domain={envs.find((x) => x.env === submitted.env)?.domain ?? domain ?? ''} t={submitted.t} fp={submitted.fp} certs={certs} generatedAt={generatedAt} /> : null}
+      {answer ? <Result answer={answer} certs={certs} generatedAt={generatedAt} /> : null}
 
       <section id="fingerprint">
         <h2>Getting the fingerprint</h2>
@@ -144,90 +154,221 @@ export function CheckView({ envs, certs, generatedAt }: { envs: EnvOption[]; cer
           </div>
         </div>
         <p className="muted small">
-          A past request needs the fingerprint from that connection. Without it, a lookup by time lists every archived
-          certificate valid then.
+          A past request needs the fingerprint from that connection. Without it, a lookup by time lists every
+          certificate on file that was valid then, and the versions the gateway machines among them ran.
         </p>
       </section>
     </>
   )
 }
 
-function Result({ env, domain, t, fp, certs, generatedAt }: { env: string; domain: string; t: Date | null; fp: string | null; certs: CertSummary[]; generatedAt: string }) {
-  if (fp) {
-    const hit = certs.find((c) => c.sha === fp)
-    if (!hit) return <NotFound fp={fp} domain={domain} generatedAt={generatedAt} />
-    const when = t ? (t < new Date(hit.notBefore) ? 'before' : t > new Date(hit.notAfter) ? 'after' : 'valid') : null
-    return (
-      <section className="result">
-        <h2>Result</h2>
-        {hit.env !== env ? <div className="notice info">This certificate is for {hit.domain} ({hit.env}), not the service you chose.</div> : null}
-        {when === 'before' ? <div className="notice warn">That time is before this certificate became valid ({fmtUTC(hit.notBefore)}), so the request cannot have used it. Check the time or the fingerprint.</div> : null}
-        {when === 'after' ? <div className="notice warn">That time is after this certificate expired ({fmtUTC(hit.notAfter)}), so the request cannot have used it. Check the time or the fingerprint.</div> : null}
-        <div className={`answer tone-${hit.tone}`}>
-          <StatusIcon tone={hit.tone} size={28} />
-          <div>
-            <strong>{hit.label}</strong>
-            <p>{hit.headline}</p>
-          </div>
-        </div>
-        <div className="cert-list">
-          <CertRow c={hit} />
-        </div>
-      </section>
-    )
+function Result({ answer, certs, generatedAt }: { answer: NonNullable<ReturnType<typeof lookup>>; certs: CertSummary[]; generatedAt: string }) {
+  switch (answer.kind) {
+    case 'archived':
+      return <ArchivedHit a={answer} />
+    case 'on_file':
+      return <OnFileHit a={answer} />
+    case 'at_time':
+      return <OnFileAt a={answer} certs={certs} generatedAt={generatedAt} />
+    case 'archived_at_time':
+      return <ArchivedAt a={answer} certs={certs} generatedAt={generatedAt} />
+    case 'not_found':
+      return (
+        <>
+          <NotFound a={answer} generatedAt={generatedAt} />
+          {answer.atTime ? <OnFileAt a={answer.atTime} certs={certs} generatedAt={generatedAt} /> : null}
+        </>
+      )
   }
-  if (!t) return null
-  const valid = certs.filter((c) => c.env === env && c.notBefore && new Date(c.notBefore) <= t && t <= new Date(c.notAfter))
-  const allOk = valid.length > 0 && valid.every((c) => c.status === 'attested')
+}
+
+/** What the lookup says above an answer: another service's certificate, a time outside its validity. */
+function Notices({ list }: { list: Notice[] }) {
+  return (
+    <>
+      {list.map((n) => (
+        <div key={n.text} className={`notice ${n.tone}`}>
+          {n.text}
+        </div>
+      ))}
+    </>
+  )
+}
+
+/** The fingerprint is of a certificate archived from a gateway machine. */
+function ArchivedHit({ a }: { a: ArchivedAnswer }) {
+  const hit = a.cert
   return (
     <section className="result">
       <h2>Result</h2>
-      {valid.length === 0 ? (
+      <Notices list={a.notices} />
+      <div className={`answer tone-${hit.tone}`}>
+        <StatusIcon tone={hit.tone} size={28} />
+        <div>
+          <strong>{hit.label}</strong>
+          <p>{hit.headline}</p>
+        </div>
+      </div>
+      <div className="cert-list">
+        <CertRow c={hit} />
+      </div>
+    </section>
+  )
+}
+
+/** The fingerprint is of a certificate on file that no gateway machine's archive holds. */
+function OnFileHit({ a }: { a: OnFileAnswer }) {
+  const c = a.cert
+  return (
+    <section className="result">
+      <h2>Result</h2>
+      <Notices list={a.notices} />
+      <div className={`answer tone-${a.tone}`}>
+        <StatusIcon tone={a.tone} size={28} />
+        <div>
+          <strong>{a.headline}</strong>
+          <p>{a.text}</p>
+        </div>
+      </div>
+      <div className="ct-list">
+        <CTRow c={c} note={rowNote(c)} />
+      </div>
+      {c.status === 'unexplained' ? (
+        <p className="muted small">
+          <a {...NEW_TAB} href="https://github.com/0gfoundation/0g-pc-trust/issues">Report it on GitHub</a>.
+        </p>
+      ) : null}
+    </section>
+  )
+}
+
+/** What a row adds about how an issuance is on file. */
+function rowNote(c: OnFileCert): string | undefined {
+  return c.precert ? 'on file as its precertificate' : undefined
+}
+
+/** A lookup by time, over everything on file. */
+function OnFileAt({ a, certs, generatedAt }: { a: AtTimeAnswer; certs: CertSummary[]; generatedAt: string }) {
+  const start = a.historyStart
+  return (
+    <section className="result">
+      <h2>Result</h2>
+      {a.beforeHistory && start ? (
+        <div className="notice info">
+          The Certificate Transparency history began on {fmtUTC(start)}. A certificate that had expired by then is listed here only
+          if a gateway machine&apos;s archive holds it, so others valid at {fmtUTC(a.t)} may be missing: every one ever logged is on{' '}
+          <a {...NEW_TAB} href={`https://crt.sh/?q=${a.domain}`}>crt.sh</a>.
+        </div>
+      ) : null}
+      {a.valid === 0 ? (
         <div className="notice warn">
-          No archived certificate for {domain} was valid at {fmtUTC(t.toISOString())}. If that is within the last hour, it may
-          not have been checked yet (results as of {fmtUTC(generatedAt)}).
+          {a.headline} {a.text}
         </div>
       ) : (
-        <div className={`answer tone-${allOk ? 'ok' : 'warn'}`}>
-          <StatusIcon tone={allOk ? 'ok' : 'warn'} size={28} />
+        <div className={`answer tone-${a.tone}`}>
+          <StatusIcon tone={a.tone} size={28} />
           <div>
-            <strong>
-              {allOk
-                ? `Whichever machine served it, it verified.`
-                : 'Not every certificate valid then verified. A fingerprint tells which one you had.'}
-            </strong>
-            <p>
-              At {fmtUTC(t.toISOString())}, {valid.length} certificate{valid.length === 1 ? ' was' : 's were'} valid for {domain}.
-              The gateway runs blue and green sides, each with its own certificate; your connection used one of them.
-            </p>
+            <strong>{a.headline}</strong>
+            <p>{a.text}</p>
+          </div>
+        </div>
+      )}
+      {a.gateway.length ? (
+        <div className="panel">
+          <span className="kicker">{a.versions.length === 1 ? 'The version the gateway ran then' : 'The versions the gateway could have run then'}</span>
+          <div className="timelocks">
+            {a.versions.map((v) => (
+              <span key={v} className="chip mono">
+                {v || 'not known'}
+              </span>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      <div className="panel">
+        <CertTimeline env={a.env} certs={certs.filter((c) => c.env === a.env)} now={generatedAt || new Date().toISOString()} mark={a.t} />
+      </div>
+      <div className="cert-list">
+        {a.gateway.map((c) => (
+          <CertRow key={c.sha} c={c} />
+        ))}
+      </div>
+      {a.others.length ? (
+        <>
+          <h3>Other certificates valid then</h3>
+          <p className="muted small">Not obtained inside a gateway machine; each with what accounts for it. What needs attention is open.</p>
+          {CT_GROUPS.map((g) => {
+            const list = a.others.filter((c) => groupOf(c.status) === g.key)
+            if (!list.length) return null
+            return (
+              <details key={g.key} className="ct-group" open={g.key === 'attention'}>
+                <summary>
+                  {g.title} ({list.length})
+                </summary>
+                <p className="muted small">{g.text}</p>
+                <div className="ct-list">
+                  {list.map((c) => (
+                    <CTRow key={c.cert_sha256} c={c} note={rowNote(c)} />
+                  ))}
+                </div>
+              </details>
+            )
+          })}
+        </>
+      ) : null}
+      <p className="muted small">
+        Listed: every certificate for this domain on file, from the Certificate Transparency history 0g-pc-records keeps
+        {start ? ` (since ${fmtUTC(start)})` : ''} and the archive of gateway machines, expired or not. What accounts for each is
+        decided as on <Link href="/certificates/#ct">Certificates</Link>.
+      </p>
+    </section>
+  )
+}
+
+/** A lookup by time where this build has no history: the archived certificates alone. */
+function ArchivedAt({ a, certs, generatedAt }: { a: ArchivedAtAnswer; certs: CertSummary[]; generatedAt: string }) {
+  return (
+    <section className="result">
+      <h2>Result</h2>
+      {a.valid.length === 0 ? (
+        <div className="notice warn">
+          {a.headline} {a.text}
+        </div>
+      ) : (
+        <div className={`answer tone-${a.tone}`}>
+          <StatusIcon tone={a.tone} size={28} />
+          <div>
+            <strong>{a.headline}</strong>
+            <p>{a.text}</p>
           </div>
         </div>
       )}
       <div className="panel">
-        <CertTimeline env={env} certs={certs.filter((c) => c.env === env)} now={generatedAt || new Date().toISOString()} mark={t.toISOString()} />
+        <CertTimeline env={a.env} certs={certs.filter((c) => c.env === a.env)} now={generatedAt || new Date().toISOString()} mark={a.t} />
       </div>
       <div className="cert-list">
-        {valid.map((c) => (
+        {a.valid.map((c) => (
           <CertRow key={c.sha} c={c} />
         ))}
       </div>
       <p className="muted small">
         Only archived certificates, obtained inside a gateway machine, are listed here. Every certificate valid now for
         this domain, and what accounts for each, is on <Link href="/certificates/#ct">Certificates</Link>; every one ever
-        logged is on <a {...NEW_TAB} href={`https://crt.sh/?q=${domain}`}>crt.sh</a>.
+        logged is on <a {...NEW_TAB} href={`https://crt.sh/?q=${a.domain}`}>crt.sh</a>.
       </p>
     </section>
   )
 }
 
-function NotFound({ fp, domain, generatedAt }: { fp: string; domain: string; generatedAt: string }) {
+function NotFound({ a, generatedAt }: { a: NotFoundAnswer; generatedAt: string }) {
+  const { fp, domain } = a
   return (
     <section className="result">
       <h2>Result</h2>
       <div className="answer tone-bad">
         <StatusIcon tone="bad" size={28} />
         <div>
-          <strong>The archive holds no certificate with this fingerprint.</strong>
+          <strong>{a.history ? 'No certificate on file has this fingerprint.' : 'The archive holds no certificate with this fingerprint.'}</strong>
           <p className="mono">{fp}</p>
         </div>
       </div>

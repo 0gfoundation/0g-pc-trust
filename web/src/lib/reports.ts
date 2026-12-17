@@ -4,9 +4,11 @@
 // build) the site says there is no result yet.
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
+import { CHECK_DATA_FORMAT, covers, type CertSummary, type CheckData, type OnFileCert } from './check'
 import type { CTCert } from './ct'
 import domains from './domains.json'
 import { environments } from './site'
+import { isInternal } from './visibility'
 import {
   CHAIN,
   codeLabel,
@@ -39,25 +41,7 @@ export interface BuildInputs {
   built_at: string
 }
 
-/** A certificate, reduced to what a list or the lookup shows. Serializable. */
-export interface CertSummary {
-  env: string
-  domain: string
-  sha: string
-  status: CertStatus
-  label: string
-  tone: Tone
-  headline: string
-  notBefore: string
-  notAfter: string
-  issued: string
-  code: string
-  os: string
-  appId: string
-  instanceId: string
-  /** The outcome of each link of the trust chain, in CHAIN's order. */
-  links: StepOutcome[]
-}
+export type { CertSummary }
 
 export interface EnvReport {
   env: string
@@ -128,6 +112,39 @@ export function ctReport(env: string): CTCert[] | null {
   if (!existsSync(p)) return null
   const certs = JSON.parse(readFileSync(p, 'utf8')) as CTCert[]
   return [...certs].sort((a, b) => (a.not_before < b.not_before ? 1 : -1))
+}
+
+/**
+ * What is on file for env, expired or not, one per issuance (<env>.history.json, from
+ * `ctcheck -from-history`; newest first), or null when this build has none: a local
+ * build, or an environment whose history has not begun.
+ */
+export function historyReport(env: string): OnFileCert[] | null {
+  const p = path.join(DIR, `${env}.history.json`)
+  if (!existsSync(p)) return null
+  const certs = JSON.parse(readFileSync(p, 'utf8')) as OnFileCert[]
+  const domain = domainOf(env)
+  for (const c of certs) if (!covers(c.dns_names, domain)) throw new Error(`${p} lists ${c.cert_sha256}, which is not for ${domain}`)
+  return [...certs].sort((a, b) => (a.not_before < b.not_before ? 1 : -1))
+}
+
+/** What /check/ looks up, for the page and for /check/data.json alike. */
+export function checkData(): CheckData {
+  const reports = allReports()
+  const build = buildInputs()
+  return {
+    format: CHECK_DATA_FORMAT,
+    generated_at: build?.built_at ?? reports.find((r) => r.doc)?.doc?.generated_at ?? '',
+    inputs: {
+      evidence_commit: build?.evidence_commit,
+      pcverify_commit: build?.pcverify_commit,
+      known_commit: build?.known_commit,
+      run_url: build?.run_url,
+    },
+    envs: reports.map((r) => ({ env: r.env, domain: r.domain, internal: isInternal(r.env) })),
+    certs: reports.flatMap((r) => r.certs),
+    history: Object.fromEntries(reports.map((r) => [r.env, historyReport(r.env)])),
+  }
 }
 
 export function allReports(): EnvReport[] {

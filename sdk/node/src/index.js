@@ -13,14 +13,17 @@
 //
 // Every connection the client opens is held after the TLS handshake until the
 // certificate it presents is attested; otherwise the connection is closed and the
-// request fails with GatewayNotAttested. Nothing of the request is sent before.
+// request fails with GatewayNotAttested. Nothing of the request is sent before. The
+// check keeps to the connection's connect timeout (undici's connectTimeout, 10 s by
+// default): past it the request fails with GatewayCheckTimeout, and the check goes on,
+// so a retry finds its verdict.
 // verifiedConnect / verifiedFactory put the same check into a dispatcher of your own.
 //
 // Layers: attest/ (TDX quotes, DCAP, the registry, X.509: no runtime, nothing
 // gateway-specific), dstack/ (the runtime's evidence format; tapp would sit beside
 // it), gateway/ (this SDK: the V1–V6 record check, live and archived).
 
-export { GatewayVerifier, GatewayNotAttested, createGatewayDispatcher, createGatewayFetch, verifiedConnect, verifiedFactory } from './gateway/live.js';
+export { GatewayVerifier, GatewayNotAttested, GatewayCheckTimeout, createGatewayDispatcher, createGatewayFetch, verifiedConnect, verifiedFactory } from './gateway/live.js';
 export { verifyRecord, STEPS } from './gateway/record.js';
 export { verifyArchivedCert } from './gateway/archive.js';
 export { MapStore, DirStore } from './gateway/store.js';

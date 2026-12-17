@@ -13,7 +13,7 @@
 # `evidence` branch with its app-compose.json, Intel's DCAP collateral and a
 # Sigstore timestamp over its quote, then
 # lists every certificate CT knows for the domain and fails on any it cannot
-# explain.
+# explain, filing each one under ct-history/ on the same branch.
 #
 # Bundles go to the `evidence` branch, not main: main takes changes only through
 # pull requests, and the bot writes without review.
@@ -59,7 +59,13 @@ env:
 jobs:
   archive:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The steps' own bounds add up to about 9 minutes: installing the tools (about a
+    # minute, uncached), archive (its -timeout, 2m), the Cert Spotter query (2m)
+    # and the history (-history-timeout, 3m), then the commits. The job's bound
+    # stays well above that sum, so a slow run ends inside a step's bound and the
+    # commit steps still run; a job cut off by this bound could lose what it filed.
+    # Keep the two in step when changing either.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -113,8 +119,29 @@ jobs:
             push origin "HEAD:refs/heads/$EVIDENCE_BRANCH"
 
       - name: Check Certificate Transparency
+        # Also files every certificate it lists under store/ct-history/, so that the
+        # ones valid at a past moment can be listed after they expire.
         if: always()
         env:
           CERTSPOTTER_API_TOKEN: ${{ secrets.CERTSPOTTER_API_TOKEN }}
         run: |
-          pctrust-monitor ctcheck -domain "$DOMAIN" -archive store -known "ct/$DOMAIN.json"
+          pctrust-monitor ctcheck -domain "$DOMAIN" -archive store -known "ct/$DOMAIN.json" \
+            -history store -cosign "$RUNNER_TEMP/cosign" -history-timeout 3m
+
+      - name: Commit the Certificate Transparency history
+        # A step of its own, after the check, so the bundles above are never held
+        # back by it.
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -d store/ct-history ] || exit 0
+          git -C store add ct-history
+          if git -C store diff --cached --quiet; then exit 0; fi
+          git -C store -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "ct-history: file new certificates for $DOMAIN"
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git -C store -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            push origin "HEAD:refs/heads/$EVIDENCE_BRANCH"

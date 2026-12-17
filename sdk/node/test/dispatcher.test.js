@@ -14,9 +14,9 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, X509Certificate } from 'node:crypto';
-import { fetch, Agent, Pool, EnvHttpProxyAgent, Request, buildConnector } from 'undici';
+import { fetch, Agent, Pool, EnvHttpProxyAgent, Request, buildConnector, errors } from 'undici';
 import OpenAI from 'openai';
-import { createGatewayDispatcher, createGatewayFetch, verifiedConnect, verifiedFactory, GatewayVerifier, GatewayNotAttested } from '../src/gateway/live.js';
+import { createGatewayDispatcher, createGatewayFetch, verifiedConnect, verifiedFactory, GatewayVerifier, GatewayNotAttested, GatewayCheckTimeout } from '../src/gateway/live.js';
 import { DOMAIN_ENVIRONMENTS } from '../src/gateway/domains.js';
 
 // Two self-signed certificates for localhost, made per run (no key is checked in).
@@ -176,6 +176,105 @@ test('domains are compared case-insensitively', async () => {
   v.verify = async (domain, sha) => (seen.push(domain), { domain, certSha256: sha, status: 'attested', steps: [] });
   await v.ensure('Router-API-Staging.0g.ai', 'aa');
   assert.deepEqual(seen, ['router-api-staging.0g.ai']);
+});
+
+// ---- the check keeps to the connect timeout ----
+
+// undici's connect timeout ends with the TLS handshake; the check after it is given what
+// is left of it, from the start of the connection.
+function timingVerifier(allowed) {
+  const v = stubVerifier(allowed);
+  v.timeouts = [];
+  const ensure = v.ensure;
+  v.ensure = (domain, sha, { timeoutMs } = {}) => (v.timeouts.push(timeoutMs), ensure(domain, sha));
+  return v;
+}
+
+test('the check is given what is left of the connect timeout, however the dispatcher is built', async () => {
+  const { url } = await server(GOOD);
+  const port = new URL(url).port;
+  const { url: proxy } = await tunnelProxy();
+  const verifier = timingVerifier(certSha(GOOD.cert));
+  const get = async (dispatcher, u = url) => {
+    const res = await fetch(`${u}/v1/models`, { dispatcher });
+    await res.text();
+    await dispatcher.close();
+  };
+  await get(createGatewayDispatcher({ domains: ['localhost'], verifier, ca, connectTimeout: 4000 }));
+  await get(createGatewayDispatcher({ domains: ['localhost'], verifier, ca }));
+  await get(createGatewayDispatcher({ domains: ['localhost'], verifier, ca, connectTimeout: 0 }));
+  await get(createGatewayDispatcher({ domains: ['localhost'], verifier, ca, connectTimeout: 3000, proxy }), `https://localhost:${port}`);
+  await get(new Agent({ connectTimeout: 2000, connect: { ca, maxCachedSessions: 0 }, factory: verifiedFactory({ domains: ['localhost'], verifier }) }));
+  await get(new Pool(url, { connect: verifiedConnect({ ca, maxCachedSessions: 0, timeout: 5000 }, { domains: ['localhost'], verifier }) }));
+  const own = buildConnector({ ca, maxCachedSessions: 0 });
+  await get(new Pool(url, { connect: verifiedConnect(own, { domains: ['localhost'], verifier, connectTimeout: 6000 }) }));
+  const [t4, t10, none, t3, t2, t5, t6] = verifier.timeouts;
+  const near = (t, ms) => assert.ok(t > ms - 1000 && t <= ms, `${t} for a ${ms} ms connect timeout`);
+  near(t4, 4000);
+  near(t10, 10_000);
+  assert.equal(none, undefined);
+  near(t3, 3000);
+  near(t2, 2000);
+  near(t5, 5000);
+  near(t6, 6000);
+});
+
+function slowVerifier(ms) {
+  const v = new GatewayVerifier({ env: 'staging' });
+  v.runs = 0;
+  v.verify = async (domain, sha) => {
+    v.runs++;
+    await new Promise((r) => setTimeout(r, ms));
+    const result = { domain, certSha256: sha, status: 'attested', steps: [] };
+    v.cache.set(`${domain} ${sha}`, { result, until: Date.now() + 60_000 });
+    return result;
+  };
+  return v;
+}
+
+test('a check slower than the connect timeout fails the request within it, sends nothing, and a retry uses its verdict', async () => {
+  const { s, url } = await server(GOOD);
+  const verifier = slowVerifier(1500);
+  const dispatcher = createGatewayDispatcher({ domains: ['localhost'], verifier, ca, connectTimeout: 500 });
+  const t0 = performance.now();
+  await assert.rejects(fetch(`${url}/v1/chat/completions`, { dispatcher, method: 'POST', body: 'secret prompt' }), (e) => {
+    assert.ok(e.cause instanceof GatewayCheckTimeout, String(e.cause));
+    assert.ok(e.cause instanceof errors.ConnectTimeoutError);
+    assert.equal(e.cause.code, 'UND_ERR_CONNECT_TIMEOUT');
+    return true;
+  });
+  const took = performance.now() - t0;
+  assert.ok(took < 1200, `the request took ${took} ms with a 500 ms connect timeout`);
+  assert.equal(Buffer.concat(s.received).length, 0);
+  await new Promise((r) => setTimeout(r, 1500));
+  const res = await fetch(`${url}/v1/models`, { dispatcher });
+  assert.equal(res.status, 200);
+  await res.text();
+  assert.equal(verifier.runs, 1, 'the retry used the verdict of the check that went on');
+  await dispatcher.close();
+});
+
+test('a handshake timeout of undici\'s own is not a GatewayCheckTimeout', () => {
+  const plain = new errors.ConnectTimeoutError('Connect Timeout Error');
+  assert.ok(!(plain instanceof GatewayCheckTimeout));
+  assert.ok(plain instanceof errors.ConnectTimeoutError);
+  const ours = new GatewayCheckTimeout('d', 5);
+  assert.ok(ours instanceof GatewayCheckTimeout);
+  assert.ok(ours instanceof errors.ConnectTimeoutError);
+  assert.ok(ours instanceof Error);
+  class Sub extends GatewayCheckTimeout {}
+  assert.ok(new Sub('d', 5) instanceof GatewayCheckTimeout);
+  assert.ok(!(ours instanceof Sub));
+});
+
+test('GatewayVerifier: a wait that times out leaves the check to the next caller', async () => {
+  const v = slowVerifier(300);
+  const t0 = performance.now();
+  await assert.rejects(v.ensure('d', 'aa', { timeoutMs: 50 }), GatewayCheckTimeout);
+  assert.ok(performance.now() - t0 < 250);
+  assert.equal((await v.ensure('d', 'aa')).status, 'attested');
+  assert.equal(v.runs, 1, 'the second call waited for the first one\'s check');
+  await assert.rejects(slowVerifier(100).ensure('d', 'aa', { timeoutMs: -5 }), GatewayCheckTimeout);
 });
 
 // ---- your own dispatcher, and proxies ----

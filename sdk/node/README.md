@@ -42,6 +42,15 @@ round of fetches per certificate, not per request. A failed verdict is not kept.
 Runnable: [`examples/openai.mjs`](examples/openai.mjs), and behind a proxy
 [`examples/proxy.mjs`](examples/proxy.mjs).
 
+The check is part of connecting, so it has the connection's connect timeout (undici's
+`connectTimeout`, 10 s unless you pass another to `createGatewayFetch`), counted from
+the start of the connection. A check that takes longer fails the request with a
+`GatewayCheckTimeout`, which is undici's `ConnectTimeoutError`, and nothing is sent. The
+check itself goes on and its verdict is kept, so a retry uses it (the OpenAI client
+retries a connection error twice by default). To keep the first check off the first
+request, run it before: `await verifier.ensure('router-api.0g.ai')`, with that
+`verifier` passed to `createGatewayFetch({ verifier })`.
+
 ```sh
 npx pc-gateway-verify router-api.0g.ai    # the same check, from a shell
 ```
@@ -156,6 +165,20 @@ or `PC_E2EE_DIR=/path/to/a/checkout npm test`. Without a checkout, the vector an
 ([`sdk-node.yml`](../../.github/workflows/sdk-node.yml) checks it out at that
 commit). The dispatcher tests need `openssl` on the path.
 
+`test/capture-parity.test.js` holds pcverify's verdict on about 165 damaged or
+doctored versions of a vector's collateral capture, the one unsigned input of the
+offline check, and requires this verifier to give the same; the table is the same as
+the Python SDK's. After changing a case or moving `PCVERIFY_REF`, re-record them with
+`node scripts/capture-parity.mjs` (needs Go and a checkout in `PC_E2EE_DIR`; it runs
+pcverify's own code from it, and prints the table to paste into
+`test/capture-cases.js`). `test/appcompose-parity.test.js` does the same for about
+110 versions of its app-compose.json, which only its digest authenticates (the
+gateway's operator writes it): `node scripts/appcompose-parity.mjs`, into
+`test/appcompose-cases.js`. `test/evidence-parity.test.js` holds what pcverify reads in
+about 165 versions of the other two files the gateway writes, its certificate file and
+the JSON around its quote (the quote, the event log, a key-provider event):
+`node scripts/evidence-parity.mjs`, into `test/evidence-cases.js`.
+
 ## Platforms
 
 The evidence format is dstack's. dstack on Phala Cloud today and dstack on GCP later
@@ -168,6 +191,18 @@ evidence format and needs its own adapter.
 - **Timestamps** (§5.4, archive mode only) are not cryptographically verified: the
   vector test reads a Sigstore bundle's `integratedTime` once its digest matches. Live
   checks do not use timestamps.
+- **Archived captures, certificate files and quote.json are read as pcverify reads
+  them**, with one known gap: certificates and CRLs are parsed by `node:crypto` and
+  `@peculiar/asn1-x509`, not Go's `crypto/x509` (a CRL's dates and the checks pcverify
+  relies on are ported), so a malformed one that only one of the two parsers accepts
+  can get a different verdict. A TCB Info or QE Identity that repeats its Intel-signed
+  member (`tcbInfo`, `enclaveIdentity`, in any letter case) fails V2 in both, archived
+  or live (§5.2).
+- **The quote's PCK certificate chain** is read by dcap-qvl, which takes layouts
+  go-tdx-guest refuses: bytes after the root (other than one NUL), or a chain without
+  its root. Such a quote passes here, live and archived, and fails pcverify and the Go
+  client; with a capture that also lacks an item it is *incomplete* here, *failed*
+  there. The certificates are still verified up to Intel's root, which dcap-qvl pins.
 - **TCB policy is strict** (`UpToDate`, as §6.2 requires). After an Intel TCB recovery,
   gateways fail V2 until their hosts are updated — clients then refuse them.
 - **First connection per certificate** waits for evidence, Intel PCS and the chain:
@@ -186,7 +221,7 @@ evidence format and needs its own adapter.
 - **Evidence is fetched over separate connections** pinned to the same certificate,
   not over the connection being verified; with several replicas behind one name it
   retries until one presents that certificate.
-- **Size**: about 1,900 lines; 41 kB packed; 7 MB of dependencies installed, most
+- **Size**: about 2,800 lines; 52 kB packed; 7 MB of dependencies installed, most
   of it `undici` (2.8 MB), which the dispatcher needs.
 - **DCAP library**: `@phala/dcap-qvl` 0.7.5 (pure JS). Not `@phala/dcap-qvl-node` ≤0.3.3,
   which skips QE identity verification (GHSA-796p-j2gh-9m2q). `npm audit` reports a

@@ -4,7 +4,7 @@
 //	pctrust-monitor archive -domain router-api.0g.ai -out <records checkout> \
 //	    -dstack-zone integratenetwork.work -dstack-labels a,b,c [-cosign cosign]
 //	pctrust-monitor ctcheck -domain router-api.0g.ai -archive <records checkout> \
-//	    -known <records checkout>/ct/known.json
+//	    -known <records checkout>/ct/known.json [-history <records checkout> -cosign cosign]
 //
 // Exit status: 0 nothing to report, 1 something needs a human (a bundle that
 // fails its checks, a second bundle for a certificate, nothing reachable, or an
@@ -34,6 +34,7 @@ import (
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/bundle"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/collateral"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/ct"
+	"github.com/0gfoundation/0g-pc-trust/monitor/internal/cthistory"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/discover"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/stamp"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/tdx"
@@ -381,11 +382,56 @@ func runCTCheck(args []string) int {
 	jsonOut := fs.String("json", "", "also write the full report as JSON to this file")
 	verifiedPath := fs.String("verified", "", "the report of `pcverify cert -all -json` over the same archive: a bundle on file then counts only if its quote verifies")
 	endpoint := fs.String("certspotter", ct.DefaultEndpoint, "Cert Spotter issuances endpoint")
+	history := fs.String("history", "", "also file every certificate Cert Spotter lists, by its DER, under this root's "+cthistory.TopDir+"/<domain>/ (normally the records checkout), so it can still be listed once it has expired; a certificate that cannot be filed fails the run")
+	cosign := fs.String("cosign", "", "with -history, timestamp each record's cert.der with this cosign binary (keyless; only in GitHub Actions, with id-token: write); empty skips timestamps")
+	cosignTimeout := fs.Duration("cosign-timeout", stamp.DefaultTimeout, "bound on one cosign signing")
+	historyTimeout := fs.Duration("history-timeout", 3*time.Minute, "bound on filing the history, timestamps included; records left without one are taken up by the next run. Keep the job's own bound above the sum of every step's")
+	fromHistory := fs.Bool("from-history", false, "classify what is on file instead of what Cert Spotter lists: every record of the history under -archive's "+cthistory.TopDir+"/<domain>/ and every leaf archived with a bundle, expired or not, one per issuance (a certificate and its precertificate are one). Asks Cert Spotter nothing and files nothing; a history record that does not load fails the run, and the report lists the rest")
 	fs.Parse(args)
 	if *domain == "" || *root == "" {
 		fs.Usage()
 		return 2
 	}
+	if *verifiedPath != "" && *baselineOut != "" {
+		// A baseline excuses what nothing explains; it must not see verdicts, or
+		// a reader could mistake a failed bundle for one it would excuse.
+		fmt.Fprintln(os.Stderr, "FAIL: -verified and -write-baseline do not go together")
+		return 2
+	}
+	if *fromHistory && (*history != "" || *baselineOut != "") {
+		// The history is filed from what Cert Spotter lists, and a baseline excuses
+		// what is unexplained now, not what was once.
+		fmt.Fprintln(os.Stderr, "FAIL: -from-history goes with neither -history nor -write-baseline")
+		return 2
+	}
+
+	var iss []ct.Issuance
+	historyBad := 0
+	if !*fromHistory {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		c := &ct.Client{HTTP: &http.Client{Timeout: 60 * time.Second}, Endpoint: *endpoint, Token: os.Getenv("CERTSPOTTER_API_TOKEN"),
+			CertDER: *history != ""}
+		var err error
+		if iss, err = c.Issuances(ctx, *domain); err != nil {
+			fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
+			return 1
+		}
+	}
+	// Filed before anything else is loaded or judged, so that a file that does not
+	// load (the known certificates, a bundle record, the verdicts) keeps no
+	// certificate off the history, and the certificates an alert is about are on
+	// file whatever the rest of the run does.
+	if *history != "" {
+		var signer stamp.Signer
+		if *cosign != "" {
+			signer = stamp.Cosign{Path: *cosign, Timeout: *cosignTimeout}
+		}
+		hctx, hcancel := context.WithTimeout(context.Background(), *historyTimeout)
+		historyBad = recordHistory(hctx, *history, *domain, iss, signer, time.Now())
+		hcancel()
+	}
+
 	known, err := ct.LoadKnown(*knownPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
@@ -404,31 +450,30 @@ func runCTCheck(args []string) int {
 		idx.Certs[e.Summary.CertSHA256]++
 		idx.SPKIs[e.Summary.SPKISHA256] = true
 	}
+	var files *onFile
+	if *fromHistory {
+		if files, err = loadOnFile(*root, *domain, entries); err != nil {
+			fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
+			return 1
+		}
+		reportLoad(historyReporter(*domain, &historyBad), files.entries, files.broken)
+		iss = files.iss
+	}
 	var verdicts ct.Verdicts
 	if *verifiedPath != "" {
-		if *baselineOut != "" {
-			// A baseline excuses what nothing explains; it must not see verdicts, or
-			// a reader could mistake a failed bundle for one it would excuse.
-			fmt.Fprintln(os.Stderr, "FAIL: -verified and -write-baseline do not go together")
-			return 2
-		}
 		if verdicts, err = ct.LoadVerdicts(*verifiedPath); err != nil {
 			fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
 			return 1
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	c := &ct.Client{HTTP: &http.Client{Timeout: 60 * time.Second}, Endpoint: *endpoint, Token: os.Getenv("CERTSPOTTER_API_TOKEN")}
-	iss, err := c.Issuances(ctx, *domain)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
-		return 1
-	}
 	results := ct.Classify(*domain, iss, idx, known)
 	if verdicts != nil {
 		results = ct.ApplyVerdicts(results, idx, verdicts)
+	}
+	if files != nil {
+		files.annotate(results)
+		results = ct.OnePerIssuance(results)
 	}
 	if *baselineOut != "" {
 		base := ct.Baseline(results, time.Now().UTC().Format("2006-01-02"))
@@ -438,12 +483,20 @@ func runCTCheck(args []string) int {
 			return 1
 		}
 		fmt.Printf("wrote %s: %d known certificates, %d of them new\n", *baselineOut, len(known)+len(base), len(base))
+		if historyBad > 0 {
+			return 1
+		}
 		return 0
 	}
 
 	counts := map[ct.Status]int{}
 	var md strings.Builder
-	fmt.Fprintf(&md, "### Certificate Transparency: %s\n\n%d unexpired certificates; %d bundles archived.\n\n", *domain, len(results), len(entries))
+	if files == nil {
+		fmt.Fprintf(&md, "### Certificate Transparency: %s\n\n%d unexpired certificates; %d bundles archived.\n\n", *domain, len(results), len(entries))
+	} else {
+		fmt.Fprintf(&md, "### Certificates on file: %s\n\n%d issuances, expired or not, from %d records of the Certificate Transparency history and %d certificates only the archive holds; %d bundles archived.\n\n",
+			*domain, len(results), files.records, files.archiveOnly, len(entries))
+	}
 	if verdicts == nil {
 		md.WriteString("Quotes are not verified here: `bundle_unverified` means a bundle is on file, not that the certificate came from a CVM.\n\n")
 	} else {
@@ -486,6 +539,10 @@ func runCTCheck(args []string) int {
 			fmt.Fprintf(os.Stderr, "ALERT: %s for %s: %s issued %s by %s (spki %s)\n",
 				what, *domain, r.CertSHA256, r.NotBefore.Format(time.RFC3339), r.Issuer.Name, r.PubkeySHA256)
 		}
+		return 1
+	}
+	if historyBad > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: %d error(s) filing the Certificate Transparency history\n", historyBad)
 		return 1
 	}
 	return 0

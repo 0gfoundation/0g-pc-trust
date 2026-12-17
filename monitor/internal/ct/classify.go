@@ -6,6 +6,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Status of one certificate.
@@ -77,6 +78,18 @@ type Result struct {
 	Issuance
 	Status Status `json:"status"`
 	Reason string `json:"reason,omitempty"`
+	// The rest is set only for a list taken from what is on file (ctcheck
+	// -from-history; see OnePerIssuance), never from Cert Spotter's answer.
+
+	// Precert: what is on file for this issuance is only its precertificate, whose
+	// SHA-256 is not the fingerprint a browser shows.
+	Precert bool `json:"precert,omitempty"`
+	// Also: the other certificates on file for the same issuance (its certificate
+	// or precertificate).
+	Also []string `json:"also,omitempty"`
+	// FirstSeen: when the Certificate Transparency history first filed the
+	// issuance. Absent for one only the archive holds.
+	FirstSeen *time.Time `json:"first_seen,omitempty"`
 }
 
 // Classify sorts every issuance.
@@ -89,6 +102,7 @@ func Classify(domain string, iss []Issuance, idx Index, known []KnownCert) []Res
 	out := make([]Result, 0, len(iss))
 	for _, is := range iss {
 		r := Result{Issuance: is}
+		r.CertDER = "" // the report is the same whether or not the DERs were asked for
 		switch n := idx.Certs[is.CertSHA256]; {
 		case n == 1:
 			r.Status = BundleUnverified

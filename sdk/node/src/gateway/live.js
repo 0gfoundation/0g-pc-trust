@@ -12,10 +12,10 @@
 // image's OS_IMAGE record). Other runtimes (tapp) need their own evidence adapter.
 
 import { X509Certificate } from 'node:crypto';
-import { Agent, Client, Dispatcher1Wrapper, EnvHttpProxyAgent, Pool, ProxyAgent, Request, buildConnector, fetch as undiciFetch, request } from 'undici';
+import { Agent, Client, Dispatcher1Wrapper, EnvHttpProxyAgent, Pool, ProxyAgent, Request, buildConnector, errors, fetch as undiciFetch, request } from 'undici';
 import { verifyRecord } from './record.js';
 import { sha256hex, pemCertificates } from '../attest/x509.js';
-import { fetchCollateral, verifyQuote, CannotVerify, iso } from '../attest/dcap.js';
+import { checkQuoteNow } from '../attest/dcap.js';
 import { Registry } from '../attest/registry.js';
 import { DOMAIN_ENVIRONMENTS } from './domains.js';
 import { ReleaseList } from './releases.js';
@@ -34,6 +34,32 @@ export class GatewayNotAttested extends Error {
     this.result = result;
   }
 }
+
+/**
+ * The check did not finish within the time the connection had: its connect timeout
+ * (undici's connectTimeout, 10 s by default), counted from the start of the connection.
+ * The check goes on without the connection, and an attested verdict is kept, so a retry
+ * can use it. It is undici's ConnectTimeoutError, as a slow handshake would be.
+ */
+export class GatewayCheckTimeout extends errors.ConnectTimeoutError {
+  constructor(domain, timeoutMs) {
+    super(`${domain}: the check of its certificate did not finish within the connect timeout (${timeoutMs} ms); it goes on, and a retry uses its verdict`);
+    this.name = 'GatewayCheckTimeout';
+    Object.assign(this, { domain, timeoutMs });
+  }
+
+  // ConnectTimeoutError answers instanceof by a brand every undici connect timeout
+  // carries, and a subclass inherits that: without this, a handshake that timed out
+  // would pass for a check that did. This class, and its own subclasses, by prototype.
+  static [Symbol.hasInstance](x) {
+    return Function.prototype[Symbol.hasInstance].call(this, x);
+  }
+}
+
+// undici's connect timeout, as buildConnector reads it: none given is 10 s, 0 none.
+const DEFAULT_CONNECT_TIMEOUT = 10_000;
+const connectTimeoutOf = (connect, pool = {}) =>
+  (connect && typeof connect === 'object' && connect.timeout != null ? connect.timeout : pool.connectTimeout) ?? DEFAULT_CONNECT_TIMEOUT;
 
 // TLS for every connection to a gateway: WebPKI on, and no session resumption, so each
 // connection presents its certificate in a full handshake.
@@ -58,10 +84,10 @@ function toConnector(connect, pool = {}) {
   });
 }
 
-/** An undici `factory` whose pools connect through wrap(their connect). */
+/** An undici `factory` whose pools connect through wrap(their connect, their connect timeout). */
 function factoryWith(wrap) {
   return (origin, opts = {}) => {
-    const o = { ...opts, connect: wrap(toConnector(opts.connect, opts)) };
+    const o = { ...opts, connect: wrap(toConnector(opts.connect, opts), connectTimeoutOf(opts.connect, opts)) };
     return o.connections === 1 ? new Client(origin, o) : new Pool(origin, o);
   };
 }
@@ -253,8 +279,14 @@ export class GatewayVerifier {
   /**
    * Verifies the certificate with SHA-256 certSha256 that domain serves (or, without
    * one, whichever it serves now). Throws GatewayNotAttested unless it is attested.
+   * Concurrent calls for one certificate share one check.
+   *
+   * timeoutMs bounds the wait for the verdict (none: as long as the check takes). Past
+   * it, ensure throws GatewayCheckTimeout, but the check is not cut short: it is shared
+   * with other callers, it goes on, and an attested verdict is kept for the next call.
+   * (Without the handshake that certSha256 saves, timeoutMs covers only the wait.)
    */
-  async ensure(domain, certSha256) {
+  async ensure(domain, certSha256, { timeoutMs } = {}) {
     domain = domain.toLowerCase();
     if (!certSha256) certSha256 = sha256hex(await handshake(domain, this.o));
     const hit = this.cached(domain, certSha256);
@@ -263,7 +295,7 @@ export class GatewayVerifier {
     if (!this.inflight.has(key)) {
       this.inflight.set(key, this.verify(domain, certSha256).finally(() => this.inflight.delete(key)));
     }
-    const result = await this.inflight.get(key);
+    const result = await waitFor(this.inflight.get(key), timeoutMs, () => new GatewayCheckTimeout(domain, timeoutMs));
     if (result.status !== 'attested') throw new GatewayNotAttested(domain, result);
     return result;
   }
@@ -329,20 +361,20 @@ export class GatewayVerifier {
   // V2, live: DCAP with collateral as Intel serves it now, at now. This is also the
   // revocation check (§6.2): a PCK certificate revoked since fails here.
   async #checkQuoteNow(raw) {
-    let collateral;
-    try {
-      collateral = await fetchCollateral(raw, { pccsUrl: this.o.pccsUrl, signal: AbortSignal.timeout(this.o.timeoutMs) });
-    } catch (e) {
-      return { outcome: 'incomplete', detail: `current collateral could not be fetched: ${e.message}` };
-    }
-    const now = Math.floor(Date.now() / 1000);
-    try {
-      const v = verifyQuote(raw, collateral, now);
-      return { outcome: 'pass', detail: `DCAP verified with current collateral at ${iso(now)} (${v.status})` };
-    } catch (e) {
-      return e instanceof CannotVerify ? { outcome: 'incomplete', detail: e.message } : { outcome: 'fail', detail: e.message };
-    }
+    return checkQuoteNow(raw, { pccsUrl: this.o.pccsUrl, signal: AbortSignal.timeout(this.o.timeoutMs) });
   }
+}
+
+// p, or timeout() once ms have passed (ms null or undefined: no limit). The timer does
+// not keep the process alive.
+function waitFor(p, ms, timeout) {
+  if (ms == null) return p;
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(timeout()), Math.max(ms, 0));
+    timer.unref?.();
+  });
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
 }
 
 // The gateway domains a dispatcher accepts. By default every domain the SDK knows a
@@ -355,12 +387,15 @@ function gatewayDomains(domains) {
   return allowed;
 }
 
-// connect -> a connect that hands a connection over only once its certificate is attested.
+// connect -> a connect that hands a connection over only once its certificate is
+// attested. undici's connect timeout ends with the TLS handshake, so the check keeps to
+// what is left of it (timeoutMs from the start of the connection; 0: no limit).
 function verifying(allowed, verifier) {
-  return (connect) => (opts, cb) => {
+  return (connect, timeoutMs = DEFAULT_CONNECT_TIMEOUT) => (opts, cb) => {
     if (opts.protocol !== 'https:') return cb(new Error('gateway connections must be https'));
     const host = String(opts.hostname).toLowerCase();
     if (!allowed.has(host)) return cb(new Error(`${opts.hostname} is not a configured gateway`));
+    const deadline = timeoutMs ? performance.now() + timeoutMs : null;
     connect(opts, (err, socket) => {
       if (err) return cb(err);
       const raw = peerCertificate(socket);
@@ -371,7 +406,8 @@ function verifying(allowed, verifier) {
         socket?.destroy();
         return cb(new Error(`${host}: no certificate to check: ${why}`));
       }
-      verifier.ensure(host, sha256hex(raw)).then(
+      const left = deadline === null ? undefined : Math.round(deadline - performance.now());
+      verifier.ensure(host, sha256hex(raw), { timeoutMs: left }).then(
         () => cb(null, socket),
         (e) => {
           socket.destroy();
@@ -398,10 +434,13 @@ function verifying(allowed, verifier) {
  * an object get that by default.
  *
  * options: domains (default: every known gateway domain), verifier (default: a new one;
- * share one across dispatchers so that they share its verdicts).
+ * share one across dispatchers so that they share its verdicts), connectTimeout (ms,
+ * for a connect function: how long a connection, check included, may take; default
+ * connect.timeout for options, else undici's 10 s; 0: no limit). A check that takes
+ * longer fails the connection with GatewayCheckTimeout.
  */
-export function verifiedConnect(connect, { domains, verifier = new GatewayVerifier() } = {}) {
-  return verifying(gatewayDomains(domains), verifier)(toConnector(connect));
+export function verifiedConnect(connect, { domains, verifier = new GatewayVerifier(), connectTimeout } = {}) {
+  return verifying(gatewayDomains(domains), verifier)(toConnector(connect), connectTimeoutOf(connect, { connectTimeout }));
 }
 
 /**

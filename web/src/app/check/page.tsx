@@ -1,14 +1,12 @@
 import type { Metadata } from 'next'
 import { Suspense } from 'react'
+import { AssistantSection } from '@/components/AssistantSection'
 import { CheckView } from '@/components/CheckView'
-import { allReports, buildInputs } from '@/lib/reports'
-import { isInternal } from '@/lib/visibility'
+import { checkData } from '@/lib/reports'
 
 export const metadata: Metadata = { title: 'Check a connection · PC Trust' }
 
 export default function CheckPage() {
-  const reports = allReports()
-  const build = buildInputs()
   return (
     <>
       <header className="page-head">
@@ -17,12 +15,9 @@ export default function CheckPage() {
         <p className="lead">Give the time of a request, and the certificate fingerprint if you have it. You get the machine, the version it ran, and whether that version was approved.</p>
       </header>
       <Suspense>
-        <CheckView
-          envs={reports.map((r) => ({ env: r.env, domain: r.domain, hasReport: !!r.doc, internal: isInternal(r.env) }))}
-          certs={reports.flatMap((r) => r.certs)}
-          generatedAt={build?.built_at ?? reports.find((r) => r.doc)?.doc?.generated_at ?? ''}
-        />
+        <CheckView data={checkData()} />
       </Suspense>
+      <AssistantSection base={process.env.PAGES_BASE_PATH || ''} />
     </>
   )
 }

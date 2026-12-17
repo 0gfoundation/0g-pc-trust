@@ -13,25 +13,16 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
-import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { verifyArchivedCert } from '../src/gateway/archive.js';
 import { STEPS } from '../src/gateway/record.js';
-import { MapStore } from '../src/gateway/store.js';
+import { DirStore, MapStore } from '../src/gateway/store.js';
 import { ReleaseList } from '../src/gateway/releases.js';
 import { iso } from '../src/attest/dcap.js';
-import { VECTORS, skipWithoutE2ee } from './e2ee.js';
-
-function content(v) {
-  if (v.startsWith('sha256:')) {
-    const h = v.slice(7);
-    const b = readFileSync(join(VECTORS, 'blobs', h));
-    assert.equal(createHash('sha256').update(b).digest('hex'), h, `blob ${h} does not hash to its name`);
-    return b;
-  }
-  return Buffer.from(v, 'base64');
-}
+import { VECTORS, content, skipWithoutE2ee } from './e2ee.js';
+import { cases, vectorFiles } from './evidence-cases.js';
 
 export function unverifiedTimestamp(digest, bundle) {
   const b = JSON.parse(bundle.toString('utf8'));
@@ -183,4 +174,77 @@ test('stand-in V6: a list read before the check, with no newer one to be had, gi
   Object.assign(cfg, { releases: undefined, loadReleases: () => fresh.get(), reloadReleases: () => fresh.refresh(began) });
   const e = (await verifyArchivedCert(store, v.domain, v.cert_sha256, cfg)).records[0].steps[5];
   assert.equal(e.outcome, 'fail', e.detail);
+});
+
+// A collateral or timestamp file that is listed but cannot be read is noted and passed
+// over, as pcverify does; it does not fail the record.
+test('an unreadable collateral or timestamp file is passed over', { skip: skipWithoutE2ee }, async () => {
+  const v = JSON.parse(readFileSync(join(VECTORS, 'positive-staging-side-b.json'), 'utf8'));
+  const { store, cfg } = vectorInput(v);
+  const root = mkdtempSync(join(tmpdir(), 'pcgv-'));
+  try {
+    for (const [p, b] of store.files) {
+      mkdirSync(dirname(join(root, p)), { recursive: true });
+      writeFileSync(join(root, p), b);
+    }
+    const d = join(root, v.records[0].dir.cert_sha256, v.records[0].dir.quote_sha256);
+    const [cap] = readdirSync(join(d, 'collateral'));
+    const [stamp] = readdirSync(join(d, 'timestamps'));
+    const v2 = async () => (await verifyArchivedCert(new DirStore(root), v.domain, v.cert_sha256, cfg)).records[0].steps[1];
+
+    // Another, unreadable file next to each readable one: the readable one decides.
+    symlinkSync(join(root, 'nowhere'), join(d, 'collateral/00000000T000000Z.json'));
+    symlinkSync(join(root, 'nowhere'), join(d, 'timestamps/00000000T000000Z.sigstore.json'));
+    let s = await v2();
+    assert.equal(s.outcome, 'pass', s.detail);
+
+    // Only the unreadable timestamp: V2 runs, without a time for the quote.
+    unlinkSync(join(d, 'timestamps', stamp));
+    s = await v2();
+    assert.equal(s.outcome, 'incomplete', s.detail);
+    assert.match(s.detail, /00000000T000000Z\.sigstore\.json: could not be read/);
+
+    // Only the unreadable capture: incomplete, not fail.
+    unlinkSync(join(d, 'collateral', cap));
+    s = await v2();
+    assert.equal(s.outcome, 'incomplete', s.detail);
+    assert.equal(s.detail, '00000000T000000Z.json: could not be read');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// A link in the archive is not a directory: pcverify reads the tree through os.DirFS,
+// whose entries report a symlink as a symlink, so a linked record directory is not a
+// record. Here the link points at a real record, which would otherwise be counted twice.
+test('a linked record directory is not a record', { skip: skipWithoutE2ee }, async () => {
+  const v = JSON.parse(readFileSync(join(VECTORS, 'positive-staging-side-b.json'), 'utf8'));
+  const { store, cfg } = vectorInput(v);
+  const root = mkdtempSync(join(tmpdir(), 'pcgv-'));
+  try {
+    for (const [p, b] of store.files) {
+      mkdirSync(dirname(join(root, p)), { recursive: true });
+      writeFileSync(join(root, p), b);
+    }
+    const cert = join(root, v.records[0].dir.cert_sha256);
+    symlinkSync(join(cert, v.records[0].dir.quote_sha256), join(cert, 'f'.repeat(64)), 'dir');
+    const res = await verifyArchivedCert(new DirStore(root), v.domain, v.cert_sha256, cfg);
+    assert.deepEqual(res.records.map((r) => r.quoteSha256), [v.records[0].dir.quote_sha256]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// pcverify's V1 fails a certificate file that holds a certificate that does not parse,
+// any of them, before it compares the file with the manifest (archive.go,
+// parseCertChain). The gateway writes that file, manifest and quote included.
+test('V1 fails a certificate file whose intermediate does not parse', { skip: skipWithoutE2ee }, async () => {
+  const v = JSON.parse(readFileSync(join(VECTORS, 'positive-staging-side-b.json'), 'utf8'));
+  const { store, cfg } = vectorInput(v);
+  const d = v.records[0].dir;
+  const { pem, quoteJson } = vectorFiles();
+  store.files.set(`${d.cert_sha256}/${d.quote_sha256}/bundle/cert-${v.domain}.pem`, cases(pem, quoteJson).get('cert_intermediate_truncated'));
+  const [r] = (await verifyArchivedCert(store, v.domain, v.cert_sha256, cfg)).records;
+  assert.equal(r.steps[0].outcome, 'fail', r.steps[0].detail);
+  assert.match(r.steps[0].detail, new RegExp(`^cert-${v.domain.replaceAll('.', '\\.')}\\.pem: parse certificate 2: `));
 });
