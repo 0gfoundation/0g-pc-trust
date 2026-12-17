@@ -6,6 +6,7 @@ real verifier."""
 import importlib
 import inspect
 import os
+import socket
 import ssl
 import time
 import types
@@ -131,6 +132,33 @@ def test_with_http2_offered_the_handshake_is_still_checked(flavor, ca, certs, ga
         c.get(url(gateway))
     settle()
     assert len(gateway.requests) == 1
+
+
+# Client and AsyncClient hand the transport the options it takes, and the client the
+# rest: an option the transport takes but the library's client does not (retries,
+# local_address, socket_options) must reach the transport, not the client.
+def test_client_takes_every_transport_option(flavor):
+    mod, _ = flavor
+    for t in (mod.GatewayTransport, mod.AsyncGatewayTransport):
+        assert set(inspect.signature(t).parameters) == set(mod._TRANSPORT_OPTIONS), t.__name__
+
+
+TRANSPORT_ONLY = {"retries": 2, "local_address": "127.0.0.1",
+                  "socket_options": [(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)]}
+
+
+def _pool_options(c):
+    pool = c._transport._inner[DOMAIN]._pool
+    return {"retries": pool._retries, "local_address": pool._local_address, "socket_options": pool._socket_options}
+
+
+def test_transport_only_options_reach_the_checked_connection(flavor, ca, certs, gateway):
+    mod, _ = flavor
+    v = FakeVerifier({certs["gw"].sha256})
+    with client(mod, ca, v, **TRANSPORT_ONLY) as c:
+        assert c.get(url(gateway)).status_code == 200
+        assert _pool_options(c) == TRANSPORT_ONLY
+    assert v.calls == [(DOMAIN, certs["gw"].sha256)]
 
 
 def test_other_hosts_and_plain_http_are_refused_before_connecting(flavor, ca, gateway):
@@ -296,6 +324,17 @@ def test_an_unknown_pool_is_refused_rather_than_left_unchecked():
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+@pytest.mark.anyio
+async def test_async_transport_only_options_reach_the_checked_connection(flavor, ca, certs, gateway):
+    mod, _ = flavor
+    v = FakeVerifier({certs["gw"].sha256})
+    async with mod.AsyncClient(domains=[DOMAIN], verifier=v, verify=ca.client_context(), trust_env=False,
+                               **TRANSPORT_ONLY) as c:
+        assert (await c.get(url(gateway))).status_code == 200
+        assert _pool_options(c) == TRANSPORT_ONLY
+    assert v.calls == [(DOMAIN, certs["gw"].sha256)]
 
 
 @pytest.mark.anyio
