@@ -7,6 +7,7 @@
 // events the guest logged into RTMR3, once the log replays to the verified RTMR3.
 
 import { createHash } from 'node:crypto';
+import * as go from '../attest/go.js';
 
 export class UnsupportedMrConfig extends Error {}
 export class NoEventLog extends Error {}
@@ -16,21 +17,87 @@ const ONCE = new Set(['app-id', 'compose-hash', 'gpu-policy-hash', 'instance-id'
 // dstack-types KeyProviderKind, as the V3 document names it. The guest logs "local-sgx" for Local.
 const KEY_PROVIDER_KINDS = { none: 'none', kms: 'kms', 'local-sgx': 'local', tpm: 'tpm' };
 
-const absent = (v) => v === undefined || v === null || v === '';
-// A JSON value that may itself be a JSON document encoded as a string.
-const unwrap = (v) => (typeof v === 'string' && v !== '' ? JSON.parse(v) : v);
+const HEX = /^(?:[0-9a-fA-F]{2})*$/;
 
-/** The event log entries in a quote.json, from event_log or tcb_info.event_log. */
-export function eventLogOf(quoteJson) {
-  const outer = JSON.parse(Buffer.from(quoteJson).toString('utf8'));
-  let log = unwrap(outer.event_log);
-  if (absent(log)) {
-    const tcb = unwrap(outer.tcb_info);
-    if (!absent(tcb)) log = unwrap(tcb.event_log);
+/**
+ * A json.RawMessage member read through attest.UnwrapJSONString and isAbsent: undefined
+ * when it is absent (no member, null, or a string that trims to "", "null" or '""'),
+ * otherwise the value json.Unmarshal goes on to decode: a string is JSON text, parsed
+ * here. Throws go.Bad where that parse fails.
+ */
+function raw(v) {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v === 'string') {
+    const t = go.trimSpace(v);
+    if (t === '' || t === 'null' || t === '""') return undefined;
+    return go.loads(Buffer.from(v, 'utf8'));
   }
-  if (absent(log)) throw new NoEventLog('quote.json carries no event log');
-  if (!Array.isArray(log)) throw new Error('the event log is not a list');
-  return log;
+  return v;
+}
+
+/** One event log entry as pcverify decodes it (rtmr3.go eventEntry); imr and eventType are BigInts. */
+function decodeEntry(i, v) {
+  const e = { imr: 0n, eventType: 0n, event: '', payload: '' };
+  if (v === null) return e;
+  if (!(v instanceof go.Obj)) throw new go.Bad(`entry ${i} is not an object`);
+  for (const [f, x] of go.members(v, 'imr', 'event_type', 'event', 'event_payload')) {
+    const what = `entry ${i}'s ${f}`;
+    if (f === 'imr') e.imr = go.integer(x, e.imr, -(2n ** 63n), 2n ** 63n - 1n, what);
+    else if (f === 'event_type') e.eventType = go.integer(x, e.eventType, 0n, 0xffffffffn, what);
+    else if (f === 'event') e.event = go.string(x, e.event, what);
+    else e.payload = go.string(x, e.payload, what);
+  }
+  return e;
+}
+
+/** fn(), with a go.Bad from it said as `${what} does not decode`. */
+function decoding(what, fn) {
+  try {
+    return fn();
+  } catch (e) {
+    if (!(e instanceof go.Bad)) throw e;
+    throw new Error(`${what} does not decode: ${e.message}`);
+  }
+}
+
+/**
+ * The event log of a quote.json, read as pcverify's eventLogOf reads it: the top-level
+ * event_log, or tcb_info's when there is none; either may be a JSON array or a string
+ * holding one. encoding/json does the reading (attest/go.js): member names match
+ * case-insensitively, the last of a repeated one counts, and a value of the wrong type
+ * anywhere in the log is an error. Throws NoEventLog when there is no log, an Error when
+ * one does not decode.
+ */
+export function eventLogOf(quoteJson) {
+  const outer = decoding('the /v1/quote reply', () => {
+    const v = go.loads(quoteJson);
+    if (v !== null && !(v instanceof go.Obj)) throw new go.Bad('not an object');
+    return v;
+  });
+  let log;
+  let tcb;
+  for (const [f, x] of go.members(outer ?? new go.Obj(), 'event_log', 'tcb_info')) {
+    if (f === 'event_log') log = x;
+    else tcb = x;
+  }
+  let r = decoding('the event log', () => raw(log));
+  if (r === undefined) {
+    const t = decoding("the reply's tcb_info", () => {
+      const v = raw(tcb);
+      if (v !== undefined && !(v instanceof go.Obj)) throw new go.Bad('not an object');
+      return v;
+    });
+    if (t !== undefined) {
+      let inner;
+      for (const [, x] of go.members(t, 'event_log')) inner = x;
+      r = decoding('the event log', () => raw(inner));
+    }
+  }
+  if (r === undefined) throw new NoEventLog('quote.json carries no event log');
+  return decoding('the event log', () => {
+    if (!Array.isArray(r)) throw new go.Bad('not an array');
+    return r.map((v, i) => decodeEntry(i, v));
+  });
 }
 
 /** SHA-384(le32(event_type) ‖ ":" ‖ event ‖ ":" ‖ payload), as dstack extends RTMR3. */
@@ -41,23 +108,28 @@ export function eventDigest(eventType, event, payload) {
 }
 
 /**
+ * What the log's RTMR3 entries replay to, and those entries with their payloads decoded:
+ * [mr, events]. The firmware's registers are compared as the boot chain, not replayed.
+ */
+export function replayEntries(entries) {
+  let mr = Buffer.alloc(48);
+  const out = [];
+  entries.forEach((e, i) => {
+    if (e.imr !== 3n) return;
+    if (!HEX.test(e.payload)) throw new Error(`event log entry ${i} (${JSON.stringify(e.event)}): the payload is not hex`);
+    const payload = Buffer.from(e.payload, 'hex');
+    mr = createHash('sha384').update(mr).update(eventDigest(Number(e.eventType), e.event, payload)).digest();
+    out.push({ event: e.event, payload });
+  });
+  return [mr, out];
+}
+
+/**
  * V5: replays the log's RTMR3 entries and requires the result to equal rtmr3. Returns
  * those entries with their payloads decoded.
  */
 export function replayRtmr3(quoteJson, rtmr3) {
-  const entries = eventLogOf(quoteJson);
-  let mr = Buffer.alloc(48);
-  const out = [];
-  entries.forEach((e, i) => {
-    if (e.imr !== 3) return; // the firmware's registers: compared as the boot chain, not replayed
-    if (typeof e.event_payload !== 'string' || !/^(?:[0-9a-fA-F]{2})*$/.test(e.event_payload)) {
-      throw new Error(`event log entry ${i} (${JSON.stringify(e.event)}): the payload is not hex`);
-    }
-    const payload = Buffer.from(e.event_payload, 'hex');
-    const d = eventDigest(Number(e.event_type), String(e.event ?? ''), payload);
-    mr = createHash('sha384').update(mr).update(d).digest();
-    out.push({ event: String(e.event ?? ''), payload });
-  });
+  const [mr, out] = replayEntries(eventLogOf(quoteJson));
   if (!mr.equals(Buffer.from(rtmr3))) {
     throw new Error(`the event log does not replay to the quote's RTMR3 (replayed ${mr.toString('hex')}, quote ${Buffer.from(rtmr3).toString('hex')})`);
   }
@@ -95,17 +167,29 @@ export function bootEvents(log) {
   return b;
 }
 
-function parseKeyProvider(payload) {
-  let kp;
+/**
+ * A key-provider event's payload, read as pcverify's parseKeyProvider reads it:
+ * encoding/json into a struct of two strings, name and id (attest/go.js).
+ */
+export function parseKeyProvider(payload) {
+  let name = '';
+  let id = '';
   try {
-    kp = JSON.parse(payload.toString('utf8'));
+    const kp = go.loads(payload);
+    if (kp !== null) {
+      if (!(kp instanceof go.Obj)) throw new go.Bad('not an object');
+      for (const [f, x] of go.members(kp, 'name', 'id')) {
+        if (f === 'name') name = go.string(x, name, 'name');
+        else id = go.string(x, id, 'id');
+      }
+    }
   } catch (e) {
+    if (!(e instanceof go.Bad)) throw e;
     throw new Error(`the key-provider event is not JSON: ${e.message}`);
   }
-  const kind = Object.hasOwn(KEY_PROVIDER_KINDS, kp?.name) ? KEY_PROVIDER_KINDS[kp.name] : undefined;
-  if (!kind) throw new Error(`the key-provider event names ${JSON.stringify(kp?.name)}, a provider this reader does not know`);
-  const id = kp.id ?? '';
-  if (typeof id !== 'string' || !/^(?:[0-9a-fA-F]{2})*$/.test(id)) throw new Error('the key-provider event\'s id is not hex');
+  const kind = Object.hasOwn(KEY_PROVIDER_KINDS, name) ? KEY_PROVIDER_KINDS[name] : undefined;
+  if (kind === undefined) throw new Error(`the key-provider event names ${JSON.stringify(name)}, a provider this reader does not know`);
+  if (!HEX.test(id)) throw new Error('the key-provider event\'s id is not hex');
   // The document carries the id exactly as logged, case included.
   return { keyProvider: kind, keyProviderId: id };
 }

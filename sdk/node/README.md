@@ -174,7 +174,10 @@ pcverify's own code from it, and prints the table to paste into
 `test/capture-cases.js`). `test/appcompose-parity.test.js` does the same for about
 110 versions of its app-compose.json, which only its digest authenticates (the
 gateway's operator writes it): `node scripts/appcompose-parity.mjs`, into
-`test/appcompose-cases.js`.
+`test/appcompose-cases.js`. `test/evidence-parity.test.js` holds what pcverify reads in
+about 165 versions of the other two files the gateway writes, its certificate file and
+the JSON around its quote (the quote, the event log, a key-provider event):
+`node scripts/evidence-parity.mjs`, into `test/evidence-cases.js`.
 
 ## Platforms
 
@@ -188,13 +191,13 @@ evidence format and needs its own adapter.
 - **Timestamps** (§5.4, archive mode only) are not cryptographically verified: the
   vector test reads a Sigstore bundle's `integratedTime` once its digest matches. Live
   checks do not use timestamps.
-- **Archived captures are read as pcverify reads them**, with one known gap:
-  certificates and CRLs are parsed by `node:crypto` and `@peculiar/asn1-x509`, not
-  Go's `crypto/x509` (a CRL's dates and the checks pcverify relies on are ported),
-  so a malformed one that only one of the two parsers accepts can get a different
-  verdict. A TCB Info or QE Identity that repeats its Intel-signed member
-  (`tcbInfo`, `enclaveIdentity`, in any letter case) fails V2 in both, archived or
-  live (§5.2).
+- **Archived captures, certificate files and quote.json are read as pcverify reads
+  them**, with one known gap: certificates and CRLs are parsed by `node:crypto` and
+  `@peculiar/asn1-x509`, not Go's `crypto/x509` (a CRL's dates and the checks pcverify
+  relies on are ported), so a malformed one that only one of the two parsers accepts
+  can get a different verdict. A TCB Info or QE Identity that repeats its Intel-signed
+  member (`tcbInfo`, `enclaveIdentity`, in any letter case) fails V2 in both, archived
+  or live (§5.2).
 - **The quote's PCK certificate chain** is read by dcap-qvl, which takes layouts
   go-tdx-guest refuses: bytes after the root (other than one NUL), or a chain without
   its root. Such a quote passes here, live and archived, and fails pcverify and the Go

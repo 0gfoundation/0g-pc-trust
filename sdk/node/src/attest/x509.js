@@ -4,15 +4,32 @@
 import { createHash, X509Certificate } from 'node:crypto';
 import { AsnConvert } from '@peculiar/asn1-schema';
 import { Certificate } from '@peculiar/asn1-x509';
+import { parseCertificate, pemDecode } from './go.js';
 
 const SCT_LIST_OID = '1.3.6.1.4.1.11129.2.4.2';
 
-/** DER bytes of every PEM CERTIFICATE block, in order. */
+/**
+ * DER bytes of the certificates in a certificate file, in order, as pcverify's
+ * parseCertChain reads them: every block encoding/pem decodes, skipping a block it cannot
+ * read and any that is not a CERTIFICATE; each CERTIFICATE must parse as one. Throws when
+ * one does not, or there is none.
+ */
 export function pemCertificates(text) {
-  const s = typeof text === 'string' ? text : new TextDecoder().decode(text);
+  let rest = typeof text === 'string' ? Buffer.from(text, 'utf8') : Buffer.from(text);
   const out = [];
-  const re = /-----BEGIN CERTIFICATE-----([\s\S]*?)-----END CERTIFICATE-----/g;
-  for (let m; (m = re.exec(s)); ) out.push(Buffer.from(m[1].replace(/\s+/g, ''), 'base64'));
+  for (;;) {
+    const [block, next] = pemDecode(rest);
+    if (block === null) break;
+    rest = next;
+    if (block.type !== 'CERTIFICATE') continue;
+    try {
+      parseCertificate(block.bytes);
+    } catch (e) {
+      throw new Error(`parse certificate ${out.length + 1}: ${e.message}`);
+    }
+    out.push(block.bytes);
+  }
+  if (out.length === 0) throw new Error('no CERTIFICATE block found');
   return out;
 }
 

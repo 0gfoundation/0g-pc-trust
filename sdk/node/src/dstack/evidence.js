@@ -2,6 +2,7 @@
 // §3): the manifest sha256sum.txt, quote.json, and the binding between them.
 
 import { createHash } from 'node:crypto';
+import * as go from '../attest/go.js';
 
 const LINE = /^([0-9a-fA-F]{64}) ([ *])(.*)$/;
 
@@ -45,17 +46,26 @@ export function checkRequiredNames(manifest, domain) {
 
 const HEX = /^(?:[0-9a-fA-F]{2})*$/;
 
-/** The raw quote in a quote.json, or a thrown Error saying why there is none. */
+/**
+ * The raw quote in a quote.json, read as pcverify's attest.DecodeQuoteResponse reads it:
+ * encoding/json into a struct with one string field, quote (attest/go.js). Throws an
+ * Error saying why there is none.
+ */
 export function decodeQuoteJson(bytes) {
-  let j;
+  let q = '';
   try {
-    j = JSON.parse(Buffer.from(bytes).toString('utf8'));
+    const j = go.loads(bytes);
+    if (j !== null) {
+      if (!(j instanceof go.Obj)) throw new go.Bad('not an object');
+      for (const [, x] of go.members(j, 'quote')) q = go.string(x, q, 'quote');
+    }
   } catch (e) {
-    throw new Error(`quote.json is not JSON: ${e.message}`);
+    if (!(e instanceof go.Bad)) throw e;
+    throw new Error(`quote.json does not decode: ${e.message}`);
   }
-  if (typeof j?.quote !== 'string' || j.quote === '') throw new Error('quote.json has no "quote" field');
-  if (!HEX.test(j.quote)) throw new Error('quote.json\'s quote is not hex');
-  return Buffer.from(j.quote, 'hex');
+  if (q === '') throw new Error('quote.json has no "quote" field');
+  if (!HEX.test(q)) throw new Error('quote.json\'s quote is not hex');
+  return Buffer.from(q, 'hex');
 }
 
 /**
