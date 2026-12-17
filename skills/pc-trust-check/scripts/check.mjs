@@ -20,7 +20,7 @@ const USAGE = `usage: check.mjs --time <time> [--env <env|domain>] [--fp <sha256
 
   --time  when the request was sent, with its zone: 2026-12-12T08:30:00+08:00,
           2026-12-12T00:30:00Z, or "now"
-  --env   mainnet (router-api.0g.ai, the default) or staging (router-api-staging.0g.ai)
+  --env   mainnet (router-api.0g.ai), the default; or an internal one, by name or domain
   --fp    the SHA-256 fingerprint of the certificate the connection used
   --data  /check/'s data, a URL or a file (default ${SITE}check/data.json)`
 

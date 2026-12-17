@@ -1,6 +1,6 @@
 ---
 name: pc-trust-check
-description: Checks a request to the 0G Private Computer router (router-api.0g.ai, or router-api-staging.0g.ai) against the PC Trust records. From the time of the request, it lists which gateway machines (TEE/CVM) could have served it and the gateway versions possible then. From the TLS certificate fingerprint, it tells whether that connection was served by an attested gateway machine. Use when someone asks whether a request to the 0G router reached the TEE gateway, which version served it at a given time, or whether a certificate for router-api.0g.ai is legitimate.
+description: Checks a request to the 0G Private Computer router (router-api.0g.ai) against the PC Trust records. From the time of the request, it lists which gateway machines (TEE/CVM) could have served it and the gateway versions possible then. From the TLS certificate fingerprint, it tells whether that connection was served by an attested gateway machine. Use when someone asks whether a request to the 0G router reached the TEE gateway, which version served it at a given time, or whether a certificate for router-api.0g.ai is legitimate.
 ---
 
 # PC Trust: check a request
@@ -21,8 +21,6 @@ it, and the fingerprint of the connection tells which one did.
   without a zone is a different instant in every zone. If the user gives none, ask,
   or convert from what they said ("an hour ago" → now minus an hour, in UTC). Never
   guess the zone.
-- **Which service.** `mainnet` is router-api.0g.ai, the default. `staging` is
-  router-api-staging.0g.ai.
 - **The certificate fingerprint**, if the user has it. This is the SHA-256 of the
   certificate their connection used. It is optional, but it is the only thing that
   pins down the machine. A fingerprint taken now applies only to a connection made
@@ -42,7 +40,7 @@ Needs Node.js 18 or later. Paths are relative to this skill's folder.
 
 ```bash
 node scripts/check.mjs --time 2026-12-12T08:30:00+08:00
-node scripts/check.mjs --time 2026-12-12T00:30:00Z --env staging
+node scripts/check.mjs --time 2026-12-12T00:30:00Z
 node scripts/check.mjs --time now --fp 05:BD:9F:45:...
 ```
 
@@ -57,9 +55,10 @@ It prints one JSON document:
   as a time later than the results. Report every one.
 - `answer`: what the page shows.
 
-Exit 1 means the data could not be read. Without network access, download
-`https://0gfoundation.github.io/0g-pc-trust/check/data.json` some other way and pass
-`--data data.json`. Exit 2 means a bad argument; the message says which.
+Exit 1 means the data could not be read. Without network access, get
+`https://0gfoundation.github.io/0g-pc-trust/check/data.json` some other way (if you
+cannot, ask the user to download it and attach it) and pass `--data <file>`. Exit 2
+means a bad argument; the message says which.
 
 ## 3. Read the answer
 
@@ -133,3 +132,10 @@ In the user's language:
   reported, not prevented.
 - **Trust.** This repository's CI builds the data from public inputs. To check it
   without trusting the site, see [references/verify-yourself.md](references/verify-yourself.md).
+
+## Internal environments
+
+The team also runs a staging service, router-api-staging.0g.ai. The website does not
+link it, and this skill does not offer it either: do not ask users which service they
+mean, and do not bring staging up. Check it only when someone names it or its domain,
+with `--env staging`. Its answers read the same way.
