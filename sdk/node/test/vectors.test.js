@@ -22,6 +22,7 @@ import { DirStore, MapStore } from '../src/gateway/store.js';
 import { ReleaseList } from '../src/gateway/releases.js';
 import { iso } from '../src/attest/dcap.js';
 import { VECTORS, content, skipWithoutE2ee } from './e2ee.js';
+import { cases, vectorFiles } from './evidence-cases.js';
 
 export function unverifiedTimestamp(digest, bundle) {
   const b = JSON.parse(bundle.toString('utf8'));
@@ -232,4 +233,18 @@ test('a linked record directory is not a record', { skip: skipWithoutE2ee }, asy
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// pcverify's V1 fails a certificate file that holds a certificate that does not parse,
+// any of them, before it compares the file with the manifest (archive.go,
+// parseCertChain). The gateway writes that file, manifest and quote included.
+test('V1 fails a certificate file whose intermediate does not parse', { skip: skipWithoutE2ee }, async () => {
+  const v = JSON.parse(readFileSync(join(VECTORS, 'positive-staging-side-b.json'), 'utf8'));
+  const { store, cfg } = vectorInput(v);
+  const d = v.records[0].dir;
+  const { pem, quoteJson } = vectorFiles();
+  store.files.set(`${d.cert_sha256}/${d.quote_sha256}/bundle/cert-${v.domain}.pem`, cases(pem, quoteJson).get('cert_intermediate_truncated'));
+  const [r] = (await verifyArchivedCert(store, v.domain, v.cert_sha256, cfg)).records;
+  assert.equal(r.steps[0].outcome, 'fail', r.steps[0].detail);
+  assert.match(r.steps[0].detail, new RegExp(`^cert-${v.domain.replaceAll('.', '\\.')}\\.pem: parse certificate 2: `));
 });

@@ -62,8 +62,12 @@ export async function verifyRecord({ domain, certDir, quoteDir, read, checkQuote
   r.steps[V1] = (() => {
     if (!certPem) return fail(`${certName}: not in the record`);
     if (!quoteJson) return fail('quote.json: not in the record');
-    const chain = pemCertificates(certPem);
-    if (chain.length === 0) return fail(`${certName}: no CERTIFICATE block found`);
+    let chain;
+    try {
+      chain = pemCertificates(certPem);
+    } catch (e) {
+      return fail(`${certName}: ${e.message}`);
+    }
     leaf = chain[0];
     try {
       r.notBefore = notBeforeSecs(leaf);
