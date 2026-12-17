@@ -339,6 +339,38 @@ def cases(capture: bytes) -> dict[str, bytes]:
     edit("tcb_extra_member_not_utf8", body(TCB, tcb_text[:-1].encode() + b',"x":"\xff"}'))
     signed = tcb_text[len('{"tcbInfo":') : tcb_text.index(',"signature":')]
     edit("tcbinfo_doctored_case_variant", body(TCB, tcb_text[:-1] + ',"TcbInfo":' + signed.replace('"UpToDate"', '"OutOfDate"') + "}"))
+
+    # A repeated signed member (GATEWAY-EVIDENCE.md §5.2): more than one top-level member
+    # whose name, unescaped, is "tcbInfo" or "enclaveIdentity" in some letter case fails,
+    # whatever the copy holds. A name encoding/json would not read into that field is not
+    # a copy.
+    qe_signed = qe_text[len('{"enclaveIdentity":') : qe_text.index(',"signature":')]
+
+    def tcb_copy(name, value=signed, first=False):
+        member = enc(name)
+        if first:
+            return body(TCB, once(tcb_text, '{"tcbInfo":', "{" + member + ":" + value + ',"tcbInfo":'))
+        return body(TCB, tcb_text[:-1] + "," + member + ":" + value + "}")
+
+    edit("tcbinfo_copy_signed_name", tcb_copy("tcbInfo"))
+    edit("tcbinfo_copy_case_variant", tcb_copy("TcbInfo"))
+    edit("tcbinfo_copy_upper", tcb_copy("TCBINFO"))
+    edit("tcbinfo_copy_first", tcb_copy("TcbInfo", first=True))
+    edit("tcbinfo_copy_escaped_name", tcb_copy(Raw('"tcb\\u0049nfo"')))
+    edit("tcbinfo_copy_empty_object", tcb_copy("tcbinfo", "{}"))
+    edit("tcbinfo_copy_underscore", tcb_copy("tcb_info"))
+    edit("tcbinfo_copy_trailing_space", tcb_copy("tcbInfo "))
+    edit("tcbinfo_copy_dotless_i", tcb_copy("tcb\u0131nfo"))
+    edit("tcbinfo_copy_nested", tcb_copy("x", "{\"TcbInfo\":" + signed + "}"))
+    edit("qe_copy_signed_name", body(QE, qe_text[:-1] + ',"enclaveIdentity":' + qe_signed + "}"))
+    edit("qe_copy_case_variant", body(QE, qe_text[:-1] + ',"EnclaveIdentity":' + qe_signed + "}"))
+    edit("qe_copy_null", body(QE, qe_text[:-1] + ',"ENCLAVEIDENTITY":null}'))
+    edit("qe_copy_first", body(QE, once(qe_text, '{"enclaveIdentity":', '{"EnclaveIdentity":' + qe_signed + ',"enclaveIdentity":')))
+
+    def shadowed(c):  # an earlier response for the TCB Info URL, with a copy: the last one is served
+        c["responses"].insert(0, dict(rs[TCB], body_base64=b64((tcb_text[:-1] + ',"TcbInfo":' + signed + "}").encode())))
+
+    edit("tcb_copy_in_shadowed_response", shadowed)
     return out
 
 
@@ -406,6 +438,10 @@ EXPECTED = {
     'pck_url_not_string': 'incomplete',
     'pck_url_null': 'incomplete',
     'qe_body_not_json': 'incomplete',
+    'qe_copy_case_variant': 'fail',
+    'qe_copy_first': 'fail',
+    'qe_copy_null': 'fail',
+    'qe_copy_signed_name': 'fail',
     'qe_no_chain_and_pck_missing': 'fail',
     'qe_no_issuer_chain': 'fail',
     'qe_status_404': 'incomplete',
@@ -429,6 +465,7 @@ EXPECTED = {
     'tcb_body_not_json': 'incomplete',
     'tcb_body_not_utf8': 'incomplete',
     'tcb_body_null': 'incomplete',
+    'tcb_copy_in_shadowed_response': 'pass',
     'tcb_doc_array': 'incomplete',
     'tcb_doc_null': 'incomplete',
     'tcb_extra_member_not_utf8': 'pass',
@@ -485,26 +522,27 @@ EXPECTED = {
     'tcb_status_true': 'incomplete',
     'tcb_url_extra_query': 'incomplete',
     'tcb_url_upper_fmspc': 'incomplete',
+    'tcbinfo_copy_case_variant': 'fail',
+    'tcbinfo_copy_dotless_i': 'pass',
+    'tcbinfo_copy_empty_object': 'fail',
+    'tcbinfo_copy_escaped_name': 'fail',
+    'tcbinfo_copy_first': 'fail',
+    'tcbinfo_copy_nested': 'pass',
+    'tcbinfo_copy_signed_name': 'fail',
+    'tcbinfo_copy_trailing_space': 'pass',
+    'tcbinfo_copy_underscore': 'pass',
+    'tcbinfo_copy_upper': 'fail',
     'tcbinfo_doctored_case_variant': 'fail',
     'tcbinfo_name_case': 'fail',
     'tcbinfo_not_object': 'incomplete',
-    'tcbinfo_repeated_case_null': 'pass',
+    'tcbinfo_repeated_case_null': 'fail',
     'tcbinfo_repeated_null': 'fail',
     'url_escaped': 'pass',
     'url_lone_surrogate_escape': 'incomplete',
     'url_repeated_null': 'pass',
 }
 # Where this verifier does not follow pcverify, on purpose: (pcverify, here, why).
-DIVERGES = {
-    # The TCB Info body carries a second member, "TcbInfo", that differs from the signed
-    # "tcbInfo" only in its TCB statuses. go-tdx-guest checks Intel's signature over the
-    # member named exactly "tcbInfo" but evaluates the TCB from its struct, into which
-    # encoding/json reads both members case-insensitively, the later over the earlier:
-    # it judges statuses Intel never signed. dcap-qvl evaluates the signed bytes only.
-    # Anything else in such a copy is not read here either: a field of the wrong type in
-    # it fails pcverify's decoding, and makes no difference here.
-    "tcbinfo_doctored_case_variant": ("fail", "pass", "pcverify reads an unsigned TCB Info member"),
-}
+DIVERGES: dict[str, tuple[str, str, str]] = {}
 
 
 def verdict(raw, capture, floor) -> str:

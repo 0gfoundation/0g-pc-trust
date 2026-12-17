@@ -3,10 +3,13 @@ the evidence is read over connections pinned to the served certificate (one repl
 of several), and a bundle for another certificate fails V1. Plus the verdict cache and
 the environment rules."""
 
+import base64
 import importlib
 import json
 import threading
 import time
+import types
+from datetime import datetime
 
 import pytest
 from e2ee import needs_e2ee
@@ -246,3 +249,43 @@ def test_which_registry_judges_a_domain():
         GatewayVerifier(env="staging")._env("router-api.0g.ai")
     with pytest.raises(GatewayRefused, match="only router-api.0g.ai"):
         GatewayVerifier(env="mainnet")._env("example.com")
+
+
+# ---- V2 live: collateral as Intel PCS (or a mirror) serves it now ----
+
+
+def pcs_serving(capture: bytes):
+    """A plain client that answers as Intel PCS with a capture's responses (go-tdx-guest
+    asks for the QE Identity without dcap-qvl's ?update=standard)."""
+    by = {r["url"].lower(): r for r in json.loads(capture)["responses"]}
+
+    class Plain:
+        def get(self, url):
+            r = by.get(url.lower().removesuffix("?update=standard"))
+            if r is None:
+                return types.SimpleNamespace(status_code=404, headers={}, content=b"")
+            return types.SimpleNamespace(status_code=r["status"], headers=r.get("headers") or {}, content=base64.b64decode(r["body_base64"]))
+
+    return Plain()
+
+
+# A mirror that serves a TCB Info or QE Identity repeating its Intel-signed member (an
+# unsigned copy in another letter case, or the same name twice) fails V2, as it does in
+# pcverify (GATEWAY-EVIDENCE.md §5.2): not incomplete, as collateral that could not be
+# fetched would be.
+@needs_e2ee
+@pytest.mark.parametrize("case", ["baseline", "qe_copy_case_variant", "qe_copy_signed_name", "tcbinfo_copy_case_variant",
+                                  "tcbinfo_copy_escaped_name", "tcbinfo_copy_underscore"])
+def test_live_collateral_that_repeats_its_signed_member_fails(monkeypatch, case):
+    from test_capture_parity import EXPECTED, cases, vector_capture
+
+    raw, capture, _ = vector_capture()
+    at = json.loads(capture)["captured_at"]
+    now = datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp()
+    clock = types.SimpleNamespace(time=lambda: now, monotonic=time.monotonic)
+    monkeypatch.setattr("pc_gateway_verify.gateway.live.time", clock)
+    v = GatewayVerifier(env="staging", trust_env=False)
+    step = v._check_quote_now(raw, pcs_serving(cases(capture)[case]))
+    assert step.outcome == EXPECTED[case], step.detail
+    if step.outcome == "fail":
+        assert "Intel signs one" in step.detail, step.detail
