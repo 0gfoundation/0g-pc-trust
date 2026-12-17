@@ -16,6 +16,7 @@ import { quoteVersion } from './tdx.js';
 /** A check that could not run (the outcome is incomplete, not fail). */
 export class CannotVerify extends Error {}
 
+const INTEL_ROOT_CA_CRL = 'https://certificates.trustedservices.intel.com/IntelSGXRootCA.der';
 const ACCEPTED = 'UpToDate'; // §6.2: for the platform and the QE alike (dcap-qvl merges the two)
 
 /**
@@ -34,9 +35,125 @@ export function verifyQuote(raw, collateral, nowSecs) {
   return r;
 }
 
-/** Collateral from Intel PCS (or a PCCS at pccsUrl), fetched now. */
-export async function fetchCollateral(raw, { pccsUrl = dcap.INTEL_PCS_URL, signal } = {}) {
-  return dcap.getCollateral(pccsUrl, raw, { signal });
+/**
+ * A TCB Info or QE Identity body holds its Intel-signed member more than once: a
+ * verification error, wherever the body came from (GATEWAY-EVIDENCE.md §5.2).
+ */
+export class RepeatedSignedMember extends Error {}
+
+// The member Intel signs in a response, by the URL it answers (0g-pc-e2ee
+// client/dcap/collateral.go signedMember); the CRLs are DER, signed whole.
+const SIGNED_MEMBERS = [
+  ['/tdx/certification/v4/tcb?', 'tcbInfo'],
+  ['/tdx/certification/v4/qe/identity', 'enclaveIdentity'],
+];
+
+/**
+ * pcverify's signedMemberGetter: throws RepeatedSignedMember when the response for url
+ * holds its signed member ("tcbInfo", "enclaveIdentity") more than once, under that
+ * exact name or another that encoding/json reads into the same field (letter case;
+ * names compared unescaped). Intel sends it once. go-tdx-guest checks the signature
+ * over the last member of the exact name but evaluates every member it reads, so a
+ * copy would be judged without being signed.
+ *
+ * A body that is not a JSON object is let through: it fails where it is read.
+ */
+export function checkSignedMember(url, body) {
+  const name = SIGNED_MEMBERS.find(([part]) => url.includes(part))?.[1];
+  if (!name) return;
+  let doc;
+  try {
+    doc = go.loads(body);
+  } catch (e) {
+    if (e instanceof go.Bad) return;
+    throw e;
+  }
+  if (!(doc instanceof go.Obj)) return;
+  const key = go.fold(name);
+  const n = doc.pairs.filter(([k]) => go.fold(k) === key).length;
+  if (n > 1) throw new RepeatedSignedMember(`the response for ${url} holds ${n} members named ${JSON.stringify(name)} in some letter case; Intel signs one`);
+}
+
+/**
+ * Collateral for raw from Intel PCS (or a PCCS at pccsUrl), fetched now with fetchImpl.
+ *
+ * The requests dcap-qvl's getCollateral makes, made here so that the TCB Info and QE
+ * Identity bodies are seen as served: they go through checkSignedMember, and their
+ * signed members are passed on as Intel's exact bytes (getCollateral re-serializes
+ * what JSON.parse kept, which drops a copy under another letter case unseen). The
+ * quote must carry its PCK certificate chain, as go-tdx-guest requires.
+ */
+export async function fetchCollateral(raw, { pccsUrl = dcap.INTEL_PCS_URL, signal, fetchImpl = globalThis.fetch } = {}) {
+  const q = dcap.Quote.parse(raw);
+  const [fmspc, ca] = fmspcAndCa(raw);
+  const base = pccsUrl.replace(/\/$/, '').replace(/\/(?:sgx|tdx)\/certification\/v4$/, '');
+  const tee = q.header.isSgx() ? 'sgx' : 'tdx';
+  const get = async (what, url) => {
+    const res = await fetchImpl(url, signal ? { signal } : {});
+    const body = Buffer.from(await res.arrayBuffer());
+    if (res.status !== 200) throw new Error(`${what}: HTTP ${res.status} from ${url}`);
+    checkSignedMember(url, body);
+    return [res.headers, body];
+  };
+  const header = (h, ...names) => {
+    for (const n of names) {
+      const v = h.get(n);
+      if (v) return decodeURIComponent(v);
+    }
+    throw new Error(`no ${names[0]} header`);
+  };
+  const signature = (body) => Buffer.from(JSON.parse(body.toString('utf8')).signature, 'hex');
+
+  const [ph, pckCrl] = await get('PCK CRL', `${base}/sgx/certification/v4/pckcrl?ca=${ca}&encoding=der`);
+  const pckChain = header(ph, 'SGX-PCK-CRL-Issuer-Chain');
+  const [th, tcb] = await get('TCB Info', `${base}/${tee}/certification/v4/tcb?fmspc=${fmspc.toUpperCase()}`);
+  const tcbChain = header(th, 'SGX-TCB-Info-Issuer-Chain', 'TCB-Info-Issuer-Chain');
+  const [qh, qe] = await get('QE Identity', `${base}/${tee}/certification/v4/qe/identity?update=standard`);
+  const qeChain = header(qh, 'SGX-Enclave-Identity-Issuer-Chain');
+  let rootCrl = null;
+  if (!base.startsWith(dcap.INTEL_PCS_URL)) {
+    try {
+      const [, b] = await get('root CA CRL', `${base}/sgx/certification/v4/rootcacrl`);
+      rootCrl = Buffer.from(b.toString('utf8'), 'hex'); // a PCCS serves it hex-encoded
+      if (rootCrl.length === 0) rootCrl = null;
+    } catch (e) {
+      if (signal?.aborted) throw e;
+    }
+  }
+  if (rootCrl === null) [, rootCrl] = await get('root CA CRL', INTEL_ROOT_CA_CRL);
+  return {
+    pck_crl_issuer_chain: pckChain,
+    root_ca_crl: rootCrl,
+    pck_crl: pckCrl,
+    tcb_info_issuer_chain: tcbChain,
+    tcb_info: rawMember(tcb, 'tcbInfo'),
+    tcb_info_signature: signature(tcb),
+    qe_identity_issuer_chain: qeChain,
+    qe_identity: rawMember(qe, 'enclaveIdentity'),
+    qe_identity_signature: signature(qe),
+    pck_certificate_chain: Buffer.from(q.rawCertChain()).toString('utf8'),
+  };
+}
+
+/**
+ * V2, live: DCAP with collateral fetched now, at now (seconds). A repeated signed
+ * member fails; collateral that could not be fetched is incomplete.
+ */
+export async function checkQuoteNow(raw, { pccsUrl, signal, fetchImpl, now = () => Math.floor(Date.now() / 1000) } = {}) {
+  let collateral;
+  try {
+    collateral = await fetchCollateral(raw, { pccsUrl, signal, fetchImpl });
+  } catch (e) {
+    if (e instanceof RepeatedSignedMember) return { outcome: 'fail', detail: e.message }; // served, but not as Intel signed it (§5.2)
+    return { outcome: 'incomplete', detail: `current collateral could not be fetched: ${e.message}` };
+  }
+  const t = now();
+  try {
+    const v = verifyQuote(raw, collateral, t);
+    return { outcome: 'pass', detail: `DCAP verified with current collateral at ${iso(t)} (${v.status})` };
+  } catch (e) {
+    return e instanceof CannotVerify ? { outcome: 'incomplete', detail: e.message } : { outcome: 'fail', detail: e.message };
+  }
 }
 
 // ---- archived captures (§5.2) ----
@@ -309,7 +426,8 @@ function crlUrls(der) {
 
 /**
  * go-tdx-guest's obtainCollateral, served by the capture as archived.go's captureGetter
- * serves it. Throws CannotVerify for an item it lacks.
+ * serves it, through the signed-member check pcverify puts over it. Throws
+ * CannotVerify for an item it lacks.
  */
 function captureCollateral(raw, responses) {
   const [fmspc, ca] = fmspcAndCa(raw);
@@ -317,6 +435,7 @@ function captureCollateral(raw, responses) {
   const get = (url) => {
     const r = byUrl.get(url);
     if (!r || r.status !== 200n) throw new CannotVerify(`the capture lacks ${url}`);
+    checkSignedMember(url, r.bytes());
     return r;
   };
 

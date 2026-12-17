@@ -15,7 +15,7 @@ import { X509Certificate } from 'node:crypto';
 import { Agent, Client, Dispatcher1Wrapper, EnvHttpProxyAgent, Pool, ProxyAgent, Request, buildConnector, errors, fetch as undiciFetch, request } from 'undici';
 import { verifyRecord } from './record.js';
 import { sha256hex, pemCertificates } from '../attest/x509.js';
-import { fetchCollateral, verifyQuote, CannotVerify, iso } from '../attest/dcap.js';
+import { checkQuoteNow } from '../attest/dcap.js';
 import { Registry } from '../attest/registry.js';
 import { DOMAIN_ENVIRONMENTS } from './domains.js';
 import { ReleaseList } from './releases.js';
@@ -361,19 +361,7 @@ export class GatewayVerifier {
   // V2, live: DCAP with collateral as Intel serves it now, at now. This is also the
   // revocation check (§6.2): a PCK certificate revoked since fails here.
   async #checkQuoteNow(raw) {
-    let collateral;
-    try {
-      collateral = await fetchCollateral(raw, { pccsUrl: this.o.pccsUrl, signal: AbortSignal.timeout(this.o.timeoutMs) });
-    } catch (e) {
-      return { outcome: 'incomplete', detail: `current collateral could not be fetched: ${e.message}` };
-    }
-    const now = Math.floor(Date.now() / 1000);
-    try {
-      const v = verifyQuote(raw, collateral, now);
-      return { outcome: 'pass', detail: `DCAP verified with current collateral at ${iso(now)} (${v.status})` };
-    } catch (e) {
-      return e instanceof CannotVerify ? { outcome: 'incomplete', detail: e.message } : { outcome: 'fail', detail: e.message };
-    }
+    return checkQuoteNow(raw, { pccsUrl: this.o.pccsUrl, signal: AbortSignal.timeout(this.o.timeoutMs) });
   }
 }
 

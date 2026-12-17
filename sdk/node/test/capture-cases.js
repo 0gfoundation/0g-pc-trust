@@ -327,6 +327,35 @@ export function cases(capture) {
   edit('tcb_extra_member_not_utf8', body(TCB, Buffer.concat([utf8(tcbText.slice(0, -1)), Buffer.from(',"x":"\xff"}', 'latin1')])));
   const signed = tcbText.slice('{"tcbInfo":'.length, sigAt);
   edit('tcbinfo_doctored_case_variant', body(TCB, `${tcbText.slice(0, -1)},"TcbInfo":${signed.replaceAll('"UpToDate"', '"OutOfDate"')}}`));
+
+  // A repeated signed member (GATEWAY-EVIDENCE.md §5.2): more than one top-level member
+  // whose name, unescaped, is "tcbInfo" or "enclaveIdentity" in some letter case fails,
+  // whatever the copy holds. A name encoding/json would not read into that field is not
+  // a copy.
+  const qeSigned = qeText.slice('{"enclaveIdentity":'.length, qeText.indexOf(',"signature":'));
+  const tcbCopy = (name, value = signed, { first = false } = {}) => {
+    const member = enc(name);
+    if (first) return body(TCB, once(tcbText, '{"tcbInfo":', `{${member}:${value},"tcbInfo":`));
+    return body(TCB, `${tcbText.slice(0, -1)},${member}:${value}}`);
+  };
+  edit('tcbinfo_copy_signed_name', tcbCopy('tcbInfo'));
+  edit('tcbinfo_copy_case_variant', tcbCopy('TcbInfo'));
+  edit('tcbinfo_copy_upper', tcbCopy('TCBINFO'));
+  edit('tcbinfo_copy_first', tcbCopy('TcbInfo', signed, { first: true }));
+  edit('tcbinfo_copy_escaped_name', tcbCopy(new Raw('"tcb\\u0049nfo"')));
+  edit('tcbinfo_copy_empty_object', tcbCopy('tcbinfo', '{}'));
+  edit('tcbinfo_copy_underscore', tcbCopy('tcb_info'));
+  edit('tcbinfo_copy_trailing_space', tcbCopy('tcbInfo '));
+  edit('tcbinfo_copy_dotless_i', tcbCopy('tcb\u0131nfo'));
+  edit('tcbinfo_copy_nested', tcbCopy('x', `{"TcbInfo":${signed}}`));
+  edit('qe_copy_signed_name', body(QE, `${qeText.slice(0, -1)},"enclaveIdentity":${qeSigned}}`));
+  edit('qe_copy_case_variant', body(QE, `${qeText.slice(0, -1)},"EnclaveIdentity":${qeSigned}}`));
+  edit('qe_copy_null', body(QE, `${qeText.slice(0, -1)},"ENCLAVEIDENTITY":null}`));
+  edit('qe_copy_first', body(QE, once(qeText, '{"enclaveIdentity":', `{"EnclaveIdentity":${qeSigned},"enclaveIdentity":`)));
+  // an earlier response for the TCB Info URL, with a copy: the last one is served
+  edit('tcb_copy_in_shadowed_response', (c) => {
+    c.responses.unshift({ ...rs[TCB], body_base64: b64(utf8(`${tcbText.slice(0, -1)},"TcbInfo":${signed}}`)) });
+  });
   return out;
 }
 
@@ -394,6 +423,10 @@ export const EXPECTED = {
   pck_url_not_string: 'incomplete',
   pck_url_null: 'incomplete',
   qe_body_not_json: 'incomplete',
+  qe_copy_case_variant: 'fail',
+  qe_copy_first: 'fail',
+  qe_copy_null: 'fail',
+  qe_copy_signed_name: 'fail',
   qe_no_chain_and_pck_missing: 'fail',
   qe_no_issuer_chain: 'fail',
   qe_status_404: 'incomplete',
@@ -417,6 +450,7 @@ export const EXPECTED = {
   tcb_body_not_json: 'incomplete',
   tcb_body_not_utf8: 'incomplete',
   tcb_body_null: 'incomplete',
+  tcb_copy_in_shadowed_response: 'pass',
   tcb_doc_array: 'incomplete',
   tcb_doc_null: 'incomplete',
   tcb_extra_member_not_utf8: 'pass',
@@ -473,10 +507,20 @@ export const EXPECTED = {
   tcb_status_true: 'incomplete',
   tcb_url_extra_query: 'incomplete',
   tcb_url_upper_fmspc: 'incomplete',
+  tcbinfo_copy_case_variant: 'fail',
+  tcbinfo_copy_dotless_i: 'pass',
+  tcbinfo_copy_empty_object: 'fail',
+  tcbinfo_copy_escaped_name: 'fail',
+  tcbinfo_copy_first: 'fail',
+  tcbinfo_copy_nested: 'pass',
+  tcbinfo_copy_signed_name: 'fail',
+  tcbinfo_copy_trailing_space: 'pass',
+  tcbinfo_copy_underscore: 'pass',
+  tcbinfo_copy_upper: 'fail',
   tcbinfo_doctored_case_variant: 'fail',
   tcbinfo_name_case: 'fail',
   tcbinfo_not_object: 'incomplete',
-  tcbinfo_repeated_case_null: 'pass',
+  tcbinfo_repeated_case_null: 'fail',
   tcbinfo_repeated_null: 'fail',
   url_escaped: 'pass',
   url_lone_surrogate_escape: 'incomplete',
@@ -484,17 +528,7 @@ export const EXPECTED = {
 };
 
 // Where this verifier does not follow pcverify, on purpose: name → [pcverify, here, why].
-export const DIVERGES = {
-  // The TCB Info body carries a second member, "TcbInfo", that differs from the signed
-  // "tcbInfo" only in its TCB statuses. go-tdx-guest checks Intel's signature over the
-  // member named exactly "tcbInfo" but evaluates the TCB from its struct, into which
-  // encoding/json reads both members case-insensitively, the later over the earlier:
-  // it judges statuses Intel never signed. dcap-qvl evaluates the signed bytes only.
-  // Anything else in such a copy, or in an unsigned repeat of "tcbInfo" itself, is not
-  // read here either: a field of the wrong type in it fails pcverify's decoding, and
-  // makes no difference here.
-  tcbinfo_doctored_case_variant: ['fail', 'pass', 'pcverify reads an unsigned TCB Info member'],
-};
+export const DIVERGES = {};
 
 /** This verifier's verdict on a capture: pass, incomplete or fail. */
 export function verdict(raw, capture, floor) {
