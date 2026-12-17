@@ -456,6 +456,24 @@ def test_a_proxy_on_your_own_client_bypasses_its_transport_and_check_client_refu
         px.stop()
 
 
+# check_client reads two private attributes of the library's client: _transport and
+# _mounts. A version that renamed either is refused, not read as "nothing mounted": a
+# client given proxy= would then pass while every request went around the check.
+def test_a_library_whose_client_routing_moved_is_refused_rather_than_guessed(flavor):
+    mod, lib = flavor
+    for cls, transport in ((lib.Client, mod.GatewayTransport), (lib.AsyncClient, mod.AsyncGatewayTransport)):
+        for moved in ("_mounts", "_transport"):
+            c = cls(transport=transport(domains=[DOMAIN], verifier=FakeVerifier(), trust_env=False),
+                    proxy="http://127.0.0.1:9", trust_env=False)
+            c.__dict__["_renamed" + moved] = c.__dict__.pop(moved)
+            with pytest.raises(RuntimeError, match="not supported"):
+                mod.check_client(c)
+    other = importlib.import_module("httpx2" if lib.__name__ == "httpx" else "httpx")
+    for c in (object(), other.Client(trust_env=False)):
+        with pytest.raises(TypeError, match=f"not a {lib.__name__} Client"):
+            mod.check_client(c)
+
+
 # Where no proxy is given, a gateway connection takes the one the HTTP library itself
 # picks from the environment, by its own rules: the verifier's other reads (Intel PCS,
 # the chain) are made by a client of that library, so the two must not part ways.
