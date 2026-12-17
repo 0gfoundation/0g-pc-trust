@@ -27,16 +27,31 @@ def refuse_client_options(kwargs: dict) -> None:
             raise TypeError(f"{k} cannot be given here: {why}")
 
 
+_MISSING = object()
+
+
 def check_client(client, transport_cls):
     """client, if every request it makes goes to its transport, a transport_cls. A
     library client sends a request to a mounted transport instead when one matches its
     URL, and `proxy=`, httpx 0.27's `proxies=` and `mounts=` all mount one (for
     all://, for a proxy), with no error: such a client never reaches the check. Raises
-    TypeError otherwise. (A mount of None, for NO_PROXY, falls back on the transport.)"""
-    t = getattr(client, "_transport", None)
+    TypeError otherwise. (A mount of None, for NO_PROXY, falls back on the transport.)
+
+    It reads two private attributes of the library's client, _transport and _mounts.
+    A library version without them is refused with RuntimeError, as _hooks.install and
+    _net.proxy_for refuse one: read as "nothing mounted", a client given proxy= would
+    pass while every request went around the check. Anything but the library's Client
+    or AsyncClient is a TypeError."""
+    hx = transport_cls._hx
+    if not isinstance(client, (hx.Client, hx.AsyncClient)):
+        raise TypeError(f"{type(client).__name__} is not a {hx.__name__} Client or AsyncClient")
+    t, mounts = getattr(client, "_transport", _MISSING), getattr(client, "_mounts", _MISSING)
+    if t is _MISSING or not isinstance(mounts, dict):
+        raise RuntimeError(f"cannot tell where a {hx.__name__} {getattr(hx, '__version__', '?')} client sends a "
+                           "request: this version is not supported")
     if not isinstance(t, transport_cls):
         raise TypeError(f"the client's transport is {type(t).__name__}, not {transport_cls.__name__}")
-    mounted = [str(p.pattern) for p, m in getattr(client, "_mounts", {}).items() if m is not None]
+    mounted = [str(p.pattern) for p, m in mounts.items() if m is not None]
     if mounted:
         raise TypeError(f"the client mounted transports that bypass the check ({', '.join(mounted)}): "
                         "give a proxy to the transport, not to the client")

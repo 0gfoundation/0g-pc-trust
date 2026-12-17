@@ -43,7 +43,11 @@ client = check_client(httpx2.Client(transport=GatewayTransport(proxy="http://pro
 A client's own `proxy=` (or `mounts=`, or httpx 0.27's `proxies=`) mounts a transport
 of the library's for every URL, and requests take it instead of the checked one:
 unchecked, and without an error. `check_client` raises `TypeError` unless every
-request the client makes goes through the check, and returns the client otherwise.
+request the client makes goes through the check, and returns the client otherwise. It
+reads where requests go from the library client's private attributes, so on a library
+version that has moved them it raises `RuntimeError` ("this version is not
+supported") rather than guess; `Client` and `AsyncClient` run it, so they refuse such
+a version the same way.
 
 Each new connection is held after the TLS handshake until the certificate it
 presents is attested. If it is not, the connection is closed before any byte of the
