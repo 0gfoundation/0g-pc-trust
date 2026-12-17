@@ -165,7 +165,7 @@ or `PC_E2EE_DIR=/path/to/a/checkout npm test`. Without a checkout, the vector an
 ([`sdk-node.yml`](../../.github/workflows/sdk-node.yml) checks it out at that
 commit). The dispatcher tests need `openssl` on the path.
 
-`test/capture-parity.test.js` holds pcverify's verdict on about 150 damaged or
+`test/capture-parity.test.js` holds pcverify's verdict on about 165 damaged or
 doctored versions of a vector's collateral capture, the one unsigned input of the
 offline check, and requires this verifier to give the same; the table is the same as
 the Python SDK's. After changing a case or moving `PCVERIFY_REF`, re-record them with
@@ -188,15 +188,13 @@ evidence format and needs its own adapter.
 - **Timestamps** (§5.4, archive mode only) are not cryptographically verified: the
   vector test reads a Sigstore bundle's `integratedTime` once its digest matches. Live
   checks do not use timestamps.
-- **Archived captures are read as pcverify reads them**, with two known gaps.
-  Certificates and CRLs are parsed by `node:crypto` and `@peculiar/asn1-x509`, not
+- **Archived captures are read as pcverify reads them**, with one known gap:
+  certificates and CRLs are parsed by `node:crypto` and `@peculiar/asn1-x509`, not
   Go's `crypto/x509` (a CRL's dates and the checks pcverify relies on are ported),
   so a malformed one that only one of the two parsers accepts can get a different
-  verdict. And a TCB Info or QE Identity response that repeats its signed member,
-  under the same name or another letter case, is judged here on the signed member
-  alone, where pcverify also reads the unsigned copy: it evaluates a copy's TCB
-  statuses, and fails one with a field of the wrong type (`DIVERGES` in the parity
-  test).
+  verdict. A TCB Info or QE Identity that repeats its Intel-signed member
+  (`tcbInfo`, `enclaveIdentity`, in any letter case) fails V2 in both, archived or
+  live (§5.2).
 - **The quote's PCK certificate chain** is read by dcap-qvl, which takes layouts
   go-tdx-guest refuses: bytes after the root (other than one NUL), or a chain without
   its root. Such a quote passes here, live and archived, and fails pcverify and the Go
