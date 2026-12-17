@@ -196,9 +196,12 @@ doctored versions of a vector's collateral capture, the one unsigned input of th
 offline check, and requires this verifier to give the same.
 `tests/test_appcompose_parity.py` does the same for about 110 versions of its
 app-compose.json, which only its digest authenticates: the gateway's operator writes it.
-After changing a case or moving `PCVERIFY_REF`, re-record them with
-`uv run python scripts/capture_parity.py` and `scripts/appcompose_parity.py` (needs Go;
-they run pcverify's own code from the checkout).
+`tests/test_evidence_parity.py` holds what pcverify reads in about 165 versions of the
+other two files the gateway writes, its certificate file and the JSON around its quote
+(the quote, the event log, a key-provider event). After changing a case or moving
+`PCVERIFY_REF`, re-record them with `uv run python scripts/capture_parity.py`,
+`scripts/appcompose_parity.py` and `scripts/evidence_parity.py` (needs Go; they run
+pcverify's own code from the checkout).
 
 ## Platforms
 
@@ -215,9 +218,10 @@ evidence format and needs its own adapter.
 - **Timestamps** (§5.4, archive mode only) are not cryptographically verified: the
   vector test reads a Sigstore bundle's `integratedTime` once its digest matches. Live
   checks do not use timestamps.
-- **Archived captures are read as pcverify reads them**, with one known gap:
-  certificates and CRLs are parsed by `cryptography`, not Go's `crypto/x509`, so a
-  malformed one that only one of the two parsers accepts can get a different verdict.
+- **Archived captures, certificate files and quote.json are read as pcverify reads
+  them**, with one known gap: certificates and CRLs are parsed by `cryptography`, not
+  Go's `crypto/x509`, so a malformed one that only one of the two parsers accepts can
+  get a different verdict.
   A TCB Info or QE Identity that repeats its Intel-signed member (`tcbInfo`,
   `enclaveIdentity`, in any letter case) fails V2 in both, archived or live (§5.2).
 - **TCB policy is strict** (`UpToDate`, as §6.2 requires). After an Intel TCB recovery,

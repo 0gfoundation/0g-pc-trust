@@ -147,10 +147,8 @@ def verify_record(
             return fail("quote.json: not in the record")
         try:
             chain = pem_certificates(cert_pem)
-        except Exception as e:
+        except ValueError as e:
             return fail(f"{cert_name}: {e}")
-        if not chain:
-            return fail(f"{cert_name}: no CERTIFICATE block found")
         leaf = chain[0]
         try:
             r.not_before = not_before_secs(leaf)

@@ -1,20 +1,38 @@
 """The certificate file (0g-pc-e2ee protocol/GATEWAY-EVIDENCE.md §3.5) and the leaf's
 issuance time from its embedded SCTs (§8, "Issuance time")."""
 
-import base64
 import hashlib
-import re
 
 from cryptography import x509
 from cryptography.x509.oid import ExtensionOID
 
-_PEM = re.compile(rb"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", re.S)
+from . import _go
 
 
 def pem_certificates(text: bytes | str) -> list[bytes]:
-    """DER bytes of every PEM CERTIFICATE block, in order."""
-    b = text.encode() if isinstance(text, str) else bytes(text)
-    return [base64.b64decode(re.sub(rb"\s+", b"", m.group(1))) for m in _PEM.finditer(b)]
+    """DER bytes of the certificates in a certificate file, in order, as pcverify's
+    parseCertChain reads them: every block encoding/pem decodes, skipping a block it
+    cannot read and any that is not a CERTIFICATE; each CERTIFICATE must parse as one.
+    Raises ValueError when one does not, or there is none."""
+    rest = text.encode() if isinstance(text, str) else bytes(text)
+    out = []
+    while True:
+        blk, rest = _go.pem_decode(rest)
+        if blk is None:
+            break
+        typ, der = blk
+        if typ != b"CERTIFICATE":
+            continue
+        try:
+            c = x509.load_der_x509_certificate(der)
+            # Parsed now, as x509.ParseCertificate does, not when a caller first reads them.
+            _ = c.extensions, c.not_valid_before_utc, c.not_valid_after_utc
+        except Exception as e:
+            raise ValueError(f"parse certificate {len(out) + 1}: {e}") from None
+        out.append(der)
+    if not out:
+        raise ValueError("no CERTIFICATE block found")
+    return out
 
 
 def sha256hex(b: bytes) -> str:
