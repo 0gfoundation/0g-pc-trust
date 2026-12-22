@@ -186,16 +186,24 @@ a new file beside the old one. Use the same `<deployment>-<hash>` as the `versio
 
 **Checked before merging:**
 
-1. **The file is what runs.** `pcverify -provider 0x…` (0g-pc-e2ee) against the live
-   provider: its quote verifies, its on-chain signer matches, and the compose hash it
-   reports equals the digest `registry-check` lists.
-2. **The address is the operator's**, registered in the InferenceServing contract above.
-3. **The key provider is named.** A provider compose normally takes its keys from a KMS
-   (`kms_enabled`), and the compose hash does not say which one: anyone could run the
-   same file against a KMS they control. The quote does: RTMR3's `key-provider` event
-   carries the KMS's root public key, and pcverify checks the event log replays to
-   RTMR3. The description states that key and whose KMS it is. This, and the operator's
-   accountability, is why the record is scoped to the provider's address.
+1. **Verify the file against the deployment.** Before creating a CVM, review the
+   exact app-compose bytes returned by Phala provision and check that their SHA-256
+   equals both the provision hash and the digest listed by `registry-check`. Document
+   any substitute provisioning parameters. As with a gateway, the record can take
+   effect before deployment. Check the actual CVM hash immediately after creation.
+   Once live, run `pcverify -provider 0x… -registry <environment>` (0g-pc-e2ee)
+   for each address. Verify the quote, on-chain signer and quoted compose hash
+   against the approved digest. For an already live provider do this at review time.
+2. **The address is the operator's.** Verify control and the intended InferenceServing
+   network. For a new address confirm registration once the broker is live.
+   Acknowledgement is a serving check and is not required for record approval.
+3. **The key provider is named.** A compose with `kms_enabled` does not identify
+   the KMS. Document the expected root public key and its owner before admission.
+   Anyone could run the same file against a different KMS. For a live deployment,
+   check that pcverify replays the event log to RTMR3 and that its `key-provider`
+   event matches the expected root. For pre-deployment approval perform this check
+   after launch alongside the quote checks above. Investigate any mismatch before
+   accepting the deployment.
 4. **The images are pinned** by digest. `registry-check` checks build provenance only for
    gateway records today, so a provider's images are reviewed by hand.
 5. **The description is complete**, and also names the operator, the models served, and
