@@ -218,10 +218,16 @@ pcverify -provider 0x… -registry staging -expect-kms-root phala -strict -pre-a
 pcverify -provider 0x… -registry staging -expect-kms-root phala -strict
 ```
 
-These gates apply to new CVMs. A CVM already serving without admission may be
-re-acknowledged with a warning if the KMS check passes and no record has been
-revoked, compromised or retired. The owner may grant a time-limited exception
-only for a missing, pending or unreadable record. The KMS check still applies.
+These gates apply to new CVMs. A CVM already serving when they were introduced
+still needs a record. Until it has one, it may be re-acknowledged with a
+warning, provided its KMS root and RTMR3 replay match and the record for its
+current digest, if any, has not been retired, revoked or marked compromised.
+Full verification, including the quote signature, then runs right after
+acknowledgement. This interim allowance must end before `-provider-enforce` is
+turned on. For a new CVM, the owner of the acknowledgement service may approve a
+time-limited exception, only when the record is missing, pending or unreadable.
+The KMS check still applies.
+
 Without `-strict`, a missing record alone gives exit 3. Exit 1 means a check
 failed or required evidence could not be read.
 
