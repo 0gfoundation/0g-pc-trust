@@ -218,6 +218,13 @@ pcverify -provider 0x… -registry staging -expect-kms-root phala -strict -pre-a
 pcverify -provider 0x… -registry staging -expect-kms-root phala -strict
 ```
 
+These gates apply to new CVMs. A CVM already serving without admission may be
+re-acknowledged with a warning if the KMS check passes and no record has been
+revoked, compromised or retired. The owner may grant a time-limited exception
+only for a missing, pending or unreadable record. The KMS check still applies.
+Without `-strict`, a missing record alone gives exit 3. Exit 1 means a check
+failed or required evidence could not be read.
+
 Record the hash and verification results on the record PR. Investigate any failure
 immediately. Take a mismatched provider out of service and ask the guardian to revoke
 the record if there is a security concern. Retire unused approvals.
