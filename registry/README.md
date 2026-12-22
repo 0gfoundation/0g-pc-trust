@@ -184,32 +184,43 @@ with dashes, the operator's name for the deployment (usually the model it serves
 the first 8 hex digits of the compose hash, so a new version of the same deployment is
 a new file beside the old one. Use the same `<deployment>-<hash>` as the `version`.
 
-**Before merging**, the reviewer checks the following. Approval does not require
-acknowledgement. For an existing CVM, perform the live checks below during review.
+**Before merging**, the reviewer checks the following for each address:
 
-- For a new CVM, match the exact Phala provision bytes to both the returned SHA-256
-  and the digest in `registry-check`. Record who obtained them, the tool,
-  the provider-deploy commit and any substitute parameters in the PR description.
-- Confirm the InferenceServing network and control of each address, for example
-  through a signed challenge or confirmation from the ops service holding the key.
-- Identify the expected KMS root public key and its owner. Anyone can run the same
-  compose with another KMS. The operator is accountable for this choice, which is
-  why admission is scoped to their address.
-- Review image digests and provenance by hand. Check that the description covers
-  the operator, location, models and all runtime freedoms, including any image
-  updates or upstream changes.
+- For a new CVM, hash the exact app-compose bytes from Phala provision. Match the
+  SHA-256 to both the provision result and `registry-check`. The PR must name the
+  operator, tool, source revision and any substitute parameters used.
+- For an existing CVM, use its exact live app-compose instead. Check the quote,
+  signer, digest and KMS before merging. Run the applicable command below without `-strict`
+  during review and inspect every result. Only the missing record and, where
+  applicable, a pending acknowledgement may be outstanding.
+- Confirm the InferenceServing network and control of each address by a signed
+  challenge or confirmation from the service holding the key.
+- The PR description must give the expected KMS root public key and its owner.
+  Anyone can run the same compose with another KMS. Scoping admission to the
+  operator's address holds them accountable for that choice.
+- Every image must be pinned by digest. Check provenance and review the location,
+  models and runtime changes the operator can make, including image and upstream changes.
 
-**Right after creation**, the deploying operator compares the CVM's actual compose
-hash with the approved digest. If they differ, stop the new CVM before registration.
-If already registered, coordinate a rollback. A different digest needs its own
-record. Retire unused approvals if the deployment is abandoned.
+**Before creation**, the operator must provision again and confirm that the resulting
+hash has an effective record for every address. Otherwise do not create the CVM.
+Compare the actual hash immediately after creation. If it differs, withhold
+acknowledgement and coordinate rollback. A changed digest needs a new record.
 
-**Once live**, the same operator checks registration for each address and runs
-`pcverify -provider 0x… -registry <environment>`. Verify the quote, on-chain signer,
-compose digest and RTMR3 replay. Manually compare the reported KMS root with the
-approved key. Record both deployment checks in a comment on the record PR.
-On a mismatch, take the provider out of service. The guardian revokes the record
-if there is a security concern.
+**Before acknowledgement**, once the broker registers on chain, the operator runs
+the first command below. Require exit 0 before acknowledging. Immediately afterwards
+run the second command and require exit 0 again. For an existing, already acknowledged
+CVM, run the second command once its record takes effect. Use staging because the
+mainnet registry has not yet been deployed. Both commands check the Phala Cloud
+`phala` KMS root, the quote, RTMR3, signer and admission.
+
+```sh
+pcverify -provider 0x… -registry staging -expect-kms-root phala -strict -pre-ack
+pcverify -provider 0x… -registry staging -expect-kms-root phala -strict
+```
+
+Record the hash and verification results on the record PR. Investigate any failure
+immediately. Take a mismatched provider out of service and ask the guardian to revoke
+the record if there is a security concern. Retire unused approvals.
 
 **Where it is read.** The gateway (0g-pc-e2ee `-provider-registry`, set to the
 environment its certificate's domain belongs to) looks up the record for each provider it
