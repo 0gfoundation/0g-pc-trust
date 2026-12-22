@@ -77,7 +77,7 @@ The second is why the scope names the provider: one operator's admission can be
 revoked without touching anyone else's. Who admits an operator, and by what process,
 is decided by the publisher's owner and written down before the first provider record
 is published: [registry/README.md](../registry/README.md#provider-provider_compose). A record is proposed
-by pull request, checked against the live provider, and published by merging.
+by pull request, checked as the registry guide requires, and published by merging.
 
 Numbers are never reused. A kind whose rule changes gets a new number, and the
 old number keeps its old meaning for the records already published under it.
