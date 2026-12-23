@@ -432,13 +432,7 @@ function RecordCard({
             published the normal way, and a mark that is always green says nothing. */}
         <CheckBadge check={check} hasInfo={!!r.info} />
         {!listed && live ? <NotListed /> : null}
-        {r.info?.reviewURI ? (
-          <li>
-            <Mark tone="ok">
-              Reviewed in <a {...NEW_TAB} href={r.info.reviewURI}>{reviewLabel(r.info.reviewURI)}</a>
-            </Mark>
-          </li>
-        ) : null}
+        {r.info?.reviewURI ? <Reviewed uri={r.info.reviewURI} /> : null}
       </ul>
       <details className="record">
         <summary className="muted small">Details</summary>
@@ -494,12 +488,20 @@ export function CodeCard({
   }
 
   const version = records[0]!.info?.version
-  const reviews = [...new Set(records.flatMap((r) => (r.info?.reviewURI ? [r.info.reviewURI] : [])))]
-  const { front, more } = splitProviders(records, head, (r) => badFile(r) || notListed(r))
+  // Said on the card only when it is every record's; else each row says its own, so no
+  // provider is credited with a review its record does not name.
+  const review = records[0]!.info?.reviewURI
+  const oneReview = records.every((r) => r.info?.reviewURI === review)
+  // A file that could not be checked says little about a retired or revoked record: only
+  // one that differs brings it out from behind the toggle.
+  const retired = new Set(foldRecords(records, head).folded)
+  const { front, more } = splitProviders(records, head, (r) => (badFile(r) && (!retired.has(r) || outcome(r) === 'mismatch')) || notListed(r))
   const past = foldRecords(more, head).folded.length
   const row = (r: ChainRecord) => {
     const st = stateOf(r, head)
     const provider = providerOf(r.scope)
+    const own = checks[r.id]
+    const ownReview = oneReview ? undefined : r.info?.reviewURI
     return (
       <li key={r.id}>
         <details className="record">
@@ -510,11 +512,13 @@ export function CodeCard({
             </span>
           </summary>
           <RecordFacts r={r} listed={manifest.get(r.id)} tx={tx} at={at} />
+          {badFile(r) && typeof own === 'object' && own.status === 'mismatch' ? <FileView kind={r.kind} check={own} /> : null}
         </details>
-        {badFile(r) || notListed(r) || r.info?.version !== version ? (
+        {badFile(r) || notListed(r) || ownReview || r.info?.version !== version ? (
           <ul className="row-checks">
-            {badFile(r) ? <CheckBadge check={checks[r.id]} hasInfo={!!r.info} /> : null}
+            {badFile(r) ? <CheckBadge check={own} hasInfo={!!r.info} /> : null}
             {notListed(r) ? <NotListed /> : null}
+            {ownReview ? <Reviewed uri={ownReview} /> : null}
             {r.info && r.info.version !== version ? <li className="muted">Published as {r.info.version}</li> : null}
           </ul>
         ) : null}
@@ -537,21 +541,7 @@ export function CodeCard({
       </div>
       <ul className="record-checks">
         {differ ? null : <CheckBadge check={check} hasInfo={!!sample.info} />}
-        {reviews.length > 0 ? (
-          <li>
-            <Mark tone="ok">
-              <span>
-                Reviewed in{' '}
-                {reviews.map((u, i) => (
-                  <span key={u}>
-                    {i > 0 ? ', ' : ''}
-                    <a {...NEW_TAB} href={u}>{reviewLabel(u)}</a>
-                  </span>
-                ))}
-              </span>
-            </Mark>
-          </li>
-        ) : null}
+        {oneReview && review ? <Reviewed uri={review} /> : null}
       </ul>
       <div className="kicker">
         {records.length} provider{records.length === 1 ? '' : 's'}
@@ -631,6 +621,16 @@ function RecordFacts({
         </>
       ) : null}
     </dl>
+  )
+}
+
+function Reviewed({ uri }: { uri: string }) {
+  return (
+    <li>
+      <Mark tone="ok">
+        Reviewed in <a {...NEW_TAB} href={uri}>{reviewLabel(uri)}</a>
+      </Mark>
+    </li>
   )
 }
 
