@@ -93,6 +93,29 @@ describe('CodeCard', () => {
     expect(nine.filter((_, i) => has(front, i))).toHaveLength(PROVIDER_LIMIT)
   })
 
+  it('credits a review only to the providers whose record names it', () => {
+    const unreviewed = record(1, { info: { version: 'h200-65d6c836', contentURI: 'https://example.com/file', reviewURI: '' } })
+    const other = record(2, { info: { version: 'h200-65d6c836', contentURI: 'https://example.com/file', reviewURI: 'https://github.com/o/r/pull/60' } })
+    const { html } = render([record(0), unreviewed, other])
+    const [card, ...rows] = html.split(/(?=<li><details class="record">)/)
+    expect(card).not.toContain('Reviewed in')
+    expect(rows.map((r) => /PR #\d+/.exec(r)?.[0])).toEqual(['PR #57', undefined, 'PR #60'])
+  })
+
+  it('shows the file that differs, though another provider has a matching copy', () => {
+    const rs = nine.slice(0, 2)
+    const { html } = render(rs, { checks: { [rs[0]!.id]: MATCH, [rs[1]!.id]: { status: 'mismatch', computed: '0xbad', text: '{"swapped":true}' } } })
+    expect(html).toContain('its hash here is 0xbad')
+    expect(html).toContain('swapped')
+  })
+
+  it('leaves a retired provider behind the toggle when its file could not be fetched', () => {
+    const rs = [record(0), record(1, { ret: 50n })]
+    const { front, rest, has } = render(rs, { checks: { [rs[0]!.id]: MATCH, [rs[1]!.id]: { status: 'error', message: 'timeout' } } })
+    expect([has(front, 0), has(front, 1), has(rest, 1)]).toEqual([true, false, true])
+    expect(rest).toContain('File not checked')
+  })
+
   // A class with no rule falls back to the browser's default look.
   it('uses only classes globals.css styles', () => {
     const { html } = render([...nine, record(9, { compromisedFrom: 5n, info: { version: 'other', contentURI: '', reviewURI: '' } })], { unlisted: [nine[0]!.id] })
