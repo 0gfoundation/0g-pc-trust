@@ -167,6 +167,10 @@ publishes it; the real deploy then finds it in force and creates the CVM.
 A provider (broker) CVM's compose, admitting one provider to be sealed to. Proposed by
 the provider admin: an administrator of this repository who looks after providers.
 
+SPML providers are out of scope: their GPU is not in a TEE, so they must not be
+admitted with a `PROVIDER_COMPOSE` record. Their creation and acknowledgement follow a
+separate procedure.
+
 **One record is one compose, run by one provider address, in one environment.**
 
 - **The compose** is the provider CVM's `app-compose.json`, byte for byte: any edit to it,
