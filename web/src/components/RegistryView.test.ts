@@ -3,13 +3,13 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import type { Hex } from 'viem'
+import { keccak256, type Hex } from 'viem'
 import { describe, expect, it } from 'vitest'
 import type { ChainRecord } from '@/lib/chain'
 import type { ContentCheck } from '@/lib/content'
 import { DSTACK, PROVIDER_LIMIT, recordId, scopeOf } from '@/lib/records'
 import type { ManifestRecord } from '@/lib/site'
-import { CodeCard } from './RegistryView'
+import { CodeCard, ProviderCode } from './RegistryView'
 
 const DIGEST: Hex = `0x${'ab'.repeat(32)}`
 const provider = (i: number): Hex => `0x${String(i).padStart(40, '0')}`
@@ -21,7 +21,7 @@ function record(i: number, over: Partial<ChainRecord> = {}): ChainRecord {
     kind: 2,
     platform: DSTACK,
     digest: DIGEST,
-    scopeHash: '0x00',
+    scopeHash: keccak256(scope),
     scope,
     eff: 10n,
     ret: 0n,
@@ -35,10 +35,10 @@ function record(i: number, over: Partial<ChainRecord> = {}): ChainRecord {
 
 const MATCH: ContentCheck = { status: 'match', text: '{"docker_compose_file":"services: {}"}' }
 
-function render(records: ChainRecord[], opts: { checks?: Record<Hex, ContentCheck>; unlisted?: Hex[] } = {}) {
+function render(records: ChainRecord[], opts: { checks?: Record<Hex, ContentCheck>; unlisted?: Hex[] } = {}, component = CodeCard) {
   const listed = records.filter((r) => !opts.unlisted?.includes(r.id))
   const html = renderToStaticMarkup(
-    createElement(CodeCard, {
+    createElement(component, {
       records,
       head: 100n,
       checks: opts.checks ?? Object.fromEntries(records.map((r) => [r.id, MATCH])),
@@ -123,5 +123,57 @@ describe('CodeCard', () => {
     const classes = new Set([...html.matchAll(/class="([^"]*)"/g)].flatMap((m) => m[1]!.split(/\s+/)).filter((c) => c && !c.startsWith('lucide')))
     const unstyled = [...classes].filter((c) => !new RegExp(`\\.${c.replace(/[^\w-]/g, '\\$&')}(?![\\w-])`).test(css))
     expect(unstyled).toEqual([])
+  })
+})
+
+describe('ProviderCode', () => {
+  // One deployment per letter, newest first, each approved for the providers given.
+  const code = (c: string, eff: bigint, providers: number[], over: Partial<ChainRecord> = {}) =>
+    providers.map((i) => {
+      const digest: Hex = `0x${c.repeat(64)}`
+      const r = record(i, { digest, eff, info: { version: `code-${c}`, contentURI: 'https://example.com/file', reviewURI: '' }, ...over })
+      return { ...r, id: recordId(2, DSTACK, digest, r.scope!) }
+    })
+  // Which deployments' cards are in view, and which are behind the deployments' toggle.
+  const cards = (records: ChainRecord[], opts?: Parameters<typeof render>[1]) => {
+    const { html } = render(records, opts, ProviderCode)
+    const [front, rest = ''] = html.split(/<details class="rest"><summary class="show-more"><span class="closed">Show \d+ more deployments?</)
+    const names = (s: string) => [...s.matchAll(/<strong class="version mono">([^<]*)</g)].map((m) => m[1])
+    return { html, front: names(front!), rest: names(rest) }
+  }
+  const records = [...code('a', 40n, [1]), ...code('b', 30n, [2, 3, 4, 5]), ...code('c', 20n, [6, 7]), ...code('d', 10n, [8])]
+
+  it('sums up every deployment, shows the newest, and keeps the others behind Show more', () => {
+    const { html, front, rest } = cards(records)
+    expect(html).toContain('4 deployments · 8 providers, all in force')
+    expect(html).toContain('Show 3 more deployments')
+    expect([front, rest]).toEqual([['code-a'], ['code-b', 'code-c', 'code-d']])
+  })
+
+  it('never puts a deployment with something wrong behind the toggle', () => {
+    const bad = code('c', 20n, [6, 7])
+    bad[1] = { ...bad[1]!, rev: 50n, compromisedFrom: 20n }
+    const compromised = cards([...records.filter((r) => r.info!.version !== 'code-c'), ...bad])
+    expect([compromised.front, compromised.rest]).toEqual([['code-a', 'code-c'], ['code-b', 'code-d']])
+    expect(compromised.html).toContain('4 deployments · 8 providers · approvals: 7 in force, 1 compromised')
+
+    const last = records.at(-1)!
+    expect(cards(records, { unlisted: [last.id] }).front).toEqual(['code-a', 'code-d'])
+    const checks = { ...Object.fromEntries(records.map((r) => [r.id, MATCH])), [last.id]: { status: 'mismatch', computed: '0xbad', text: '{}' } as ContentCheck }
+    expect(cards(records, { checks }).front).toEqual(['code-a', 'code-d'])
+  })
+
+  it('counts a provider approved for two deployments once', () => {
+    expect(cards([...code('a', 40n, [1, 2]), ...code('b', 30n, [1, 2, 3])]).html).toContain('2 deployments · 3 providers, all in force')
+    expect(cards(code('a', 40n, [1])).html).toContain('1 deployment · 1 provider, in force')
+  })
+
+  // Both toggles are <details class="rest">, one inside the other: a rule for one label
+  // must not reach the other's.
+  it('scopes each toggle\'s label to its own summary', () => {
+    const css = readFileSync(path.join(__dirname, '..', 'app', 'globals.css'), 'utf8')
+    const rules = [...css.matchAll(/details\.rest[^,{]*\.(?:opened|closed)/g)].map((m) => m[0])
+    expect(rules).toHaveLength(2)
+    for (const r of rules) expect(r).toContain('> summary')
   })
 })

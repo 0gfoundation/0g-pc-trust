@@ -147,8 +147,22 @@ export interface RecordGroup<T> {
   folded: T[]
 }
 
-/** The order kinds are shown in: GATEWAY, OS_IMAGE, PROVIDER_OS_IMAGE, PROVIDER_COMPOSE; unknown kinds last. */
-const GROUP_ORDER = [0, 1, 3, 2]
+/** The records of one side: ours (the gateway's), or the providers'. */
+export interface RecordSection<T> {
+  title: string
+  groups: RecordGroup<T>[]
+}
+
+/** Whose records each kind is, and the order they are shown in. */
+const SECTIONS = [
+  { title: 'Gateway', kinds: [0, 1] },
+  { title: 'Provider', kinds: [3, 2] },
+]
+
+/** What each kind is called under its section's heading, which already says whose it is. */
+export function kindInSection(kind: number): string {
+  return isOSKind(kind) ? 'OS image' : kind === 0 || kind === 2 ? 'Code' : kindLabel(kind)
+}
 
 /** The provider a PROVIDER_COMPOSE scope names: its ABI-encoded address. */
 export function providerOf(scope?: Hex): Hex | undefined {
@@ -175,17 +189,23 @@ function byKey<T>(items: T[], key: (x: T) => string): Map<string, T[]> {
 /**
  * Records by what they approve: our side (the gateway's code, the OS image), then the
  * providers' (their OS image, their code), so the versions of one thing sit together
- * however publishing interleaved them.
+ * however publishing interleaved them; a kind this page does not know comes last.
  * In each group the newest comes first, and retired or revoked ones fold (foldRecords).
+ * A section or kind with no record is left out.
  */
-export function groupRecords<T extends Lifecycle & { kind: number }>(records: T[], head: bigint): RecordGroup<T>[] {
-  const rank = (kind: number) => {
-    const i = GROUP_ORDER.indexOf(kind)
-    return i < 0 ? GROUP_ORDER.length + kind : i
-  }
-  return [...byKey(records, (r) => String(r.kind))]
-    .map(([key, items]) => ({ key, kind: Number(key), ...foldRecords([...items].sort(newestFirst), head) }))
-    .sort((a, b) => rank(a.kind) - rank(b.kind))
+export function groupRecords<T extends Lifecycle & { kind: number }>(records: T[], head: bigint): RecordSection<T>[] {
+  const kinds = byKey(records, (r) => String(r.kind))
+  const known = SECTIONS.flatMap((s) => s.kinds)
+  const unknown = [...kinds.keys()].map(Number).filter((k) => !known.includes(k))
+  return [...SECTIONS, { title: 'Other', kinds: unknown.sort((a, b) => a - b) }]
+    .map(({ title, kinds: ks }) => ({
+      title,
+      groups: ks.flatMap((kind) => {
+        const items = kinds.get(String(kind))
+        return items ? [{ key: String(kind), kind, ...foldRecords([...items].sort(newestFirst), head) }] : []
+      }),
+    }))
+    .filter((s) => s.groups.length > 0)
 }
 
 /** One deployment of provider code, and its record for each provider it was approved for, newest first. */
@@ -205,6 +225,9 @@ export function groupByCode<T extends Lifecycle & { platform: Hex; digest: Hex }
   const live = (g: CodeGroup<T>) => foldRecords(g.records, head).shown.length > 0
   return { shown: groups.filter(live), folded: groups.filter((g) => !live(g)) }
 }
+
+/** How many deployments of provider code show before "Show more". */
+export const CODE_LIMIT = 1
 
 /** How many of a deployment's providers show before "Show more". */
 export const PROVIDER_LIMIT = 3

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { DSTACK, PROVIDER_LIMIT, countStates, digestOf, foldRecords, groupByCode, groupRecords, platformName, providerOf, rawContentURL, recordId, scopeOf, splitProviders, stateOf } from './records'
+import { DSTACK, PROVIDER_LIMIT, countStates, digestOf, foldRecords, groupByCode, groupRecords, kindInSection, platformName, providerOf, rawContentURL, recordId, scopeOf, splitProviders, stateOf } from './records'
 
 const file = (p: string) => new Uint8Array(readFileSync(new URL(`../../../registry/staging/${p}`, import.meta.url)))
 
@@ -95,9 +95,9 @@ describe('providerOf', () => {
 })
 
 describe('groupRecords', () => {
-  it('groups by kind, newest first, folding what is retired', () => {
+  it('groups by side and kind, newest first, folding what is retired', () => {
     // Published in this order: OS, provider code, gateway, provider OS, provider code, gateway again (the first retired), OS again.
-    const groups = groupRecords(
+    const sections = groupRecords(
       [
         rec('os1', 1, 10n),
         rec('pa', 2, 20n),
@@ -105,16 +105,19 @@ describe('groupRecords', () => {
         rec('pos', 3, 35n),
         rec('pb', 2, 40n),
         rec('gw2', 0, 50n),
+        rec('new', 9, 70n),
         rec('os2', 1, 60n),
       ],
       100n,
     )
-    expect(groups.map((g) => [g.key, ids(g.shown), ids(g.folded)])).toEqual([
-      ['0', ['gw2'], ['gw1']],
-      ['1', ['os2', 'os1'], []],
-      ['3', ['pos'], []],
-      ['2', ['pb', 'pa'], []],
+    expect(sections.map((s) => [s.title, s.groups.map((g) => [kindInSection(g.kind), ids(g.shown), ids(g.folded)])])).toEqual([
+      ['Gateway', [['Code', ['gw2'], ['gw1']], ['OS image', ['os2', 'os1'], []]]],
+      ['Provider', [['OS image', ['pos'], []], ['Code', ['pb', 'pa'], []]]],
+      ['Other', [['kind 9', ['new'], []]]],
     ])
+  })
+  it('leaves out a side with no record', () => {
+    expect(groupRecords([rec('gw', 0, 1n)], 100n).map((s) => s.title)).toEqual(['Gateway'])
   })
 })
 

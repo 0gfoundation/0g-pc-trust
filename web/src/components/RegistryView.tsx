@@ -8,11 +8,13 @@ import { readError, type ChainInfo } from '@/lib/chains'
 import { checkContent, composeImages, osFields, type ContentCheck } from '@/lib/content'
 import {
   ACTIVITY_LIMIT,
+  CODE_LIMIT,
   countStates,
   foldRecords,
   groupByCode,
   groupRecords,
   isOSKind,
+  kindInSection,
   kindLabel,
   platformName,
   providerOf,
@@ -251,18 +253,12 @@ function Registry({
   const onChain = new Set(snap.records.map((r) => r.id))
   const unpublished = (env.manifest ?? []).filter((m) => !onChain.has(m.id))
   const records = snap.records
-  const groups = groupRecords(records, snap.head)
+  const sections = groupRecords(records, snap.head)
   const [allActivity, setAllActivity] = useState(false)
   const activity = allActivity ? snap.activity : snap.activity.slice(0, ACTIVITY_LIMIT)
   const card = (r: ChainRecord) => <RecordCard key={r.id} r={r} head={snap.head} check={checks[r.id]} listed={manifest.get(r.id)} tx={tx} at={at} />
-  const codeCard = (g: CodeGroup<ChainRecord>) => (
-    <CodeCard key={g.key} records={g.records} head={snap.head} checks={checks} manifest={manifest} tx={tx} at={at} addr={addr} onShowMore={onShowFolded} />
-  )
 
-  const unlisted = records.filter((r) => {
-    const k = stateOf(r, snap.head).key
-    return (k === 'in-force' || k === 'timelock') && !manifest.has(r.id)
-  })
+  const unlisted = records.filter((r) => isUnlisted(r, snap.head, manifest))
   const mismatched = records.filter((r) => {
     const c = checks[r.id]
     return typeof c === 'object' && c.status === 'mismatch'
@@ -291,21 +287,28 @@ function Registry({
 
       <h2>Records</h2>
       {records.length === 0 ? <div className="panel muted">No records on chain.</div> : null}
-      {groups.map((g) => {
-        if (g.kind !== 2) {
-          return <Group key={g.key} kind={g.kind} shown={g.shown.map(card)} folded={g.folded.map(card)} onShowFolded={() => onShowFolded(g.folded)} />
-        }
-        const codes = groupByCode([...g.shown, ...g.folded], snap.head)
-        return (
-          <Group
-            key={g.key}
-            kind={g.kind}
-            shown={codes.shown.map(codeCard)}
-            folded={codes.folded.map(codeCard)}
-            onShowFolded={() => onShowFolded(codes.folded.flatMap((c) => c.records))}
-          />
-        )
-      })}
+      {sections.map((s) => (
+        <section key={s.title} className="record-section">
+          <h3>{s.title}</h3>
+          {s.groups.map((g) =>
+            g.kind === 2 ? (
+              <ProviderCode
+                key={g.key}
+                records={[...g.shown, ...g.folded]}
+                head={snap.head}
+                checks={checks}
+                manifest={manifest}
+                tx={tx}
+                at={at}
+                addr={addr}
+                onShowMore={onShowFolded}
+              />
+            ) : (
+              <Group key={g.key} kind={g.kind} shown={g.shown.map(card)} folded={g.folded.map(card)} onShowFolded={() => onShowFolded(g.folded)} />
+            ),
+          )}
+        </section>
+      ))}
 
       {unpublished.length > 0 ? <Unpublished rows={unpublished} /> : null}
 
@@ -363,12 +366,25 @@ function recordName(r: ChainRecord) {
 }
 
 /** One kind of record: the cards of what is in force, and of earlier versions, folded. */
-function Group({ kind, shown, folded, onShowFolded }: { kind: number; shown: React.ReactNode[]; folded: React.ReactNode[]; onShowFolded: () => void }) {
+function Group({
+  kind,
+  summary,
+  shown,
+  folded,
+  onShowFolded,
+}: {
+  kind: number
+  summary?: React.ReactNode
+  shown: React.ReactNode[]
+  folded: React.ReactNode[]
+  onShowFolded: () => void
+}) {
   const [open, setOpen] = useState(false)
   return (
     <div className="record-group">
-      <h3>{kindLabel(kind)}</h3>
+      <h4>{kindInSection(kind)}</h4>
       <p className="muted small">{KIND_TEXT[kind] ?? ''}</p>
+      {summary ? <p className="small">{summary}</p> : null}
       <div className={kind === 2 ? 'record-grid wide' : 'record-grid'}>
         {shown}
         {open ? folded : null}
@@ -443,6 +459,76 @@ function RecordCard({
   )
 }
 
+/** What the cards of provider code need besides their records. */
+interface CodeProps {
+  records: ChainRecord[]
+  head: bigint
+  checks: Record<Hex, ContentCheck | 'checking'>
+  manifest: ReadonlyMap<Hex, ManifestRecord>
+  tx: (h: Hex) => React.ReactNode
+  at: (b: bigint) => React.ReactNode
+  addr: (a: Hex) => React.ReactNode
+  onShowMore: (records: ChainRecord[]) => void
+}
+
+/** Whether a record is approved on chain, now or once its timelock ends, but not in records.json. */
+const isUnlisted = (r: ChainRecord, head: bigint, manifest: ReadonlyMap<Hex, ManifestRecord>) => {
+  const k = stateOf(r, head).key
+  return (k === 'in-force' || k === 'timelock') && !manifest.has(r.id)
+}
+
+/**
+ * All provider code: a line that sums it up, the newest deployment, and the others behind
+ * "Show more". One with a provider that is compromised, not in records.json, or whose
+ * file differs from what was approved is never behind it.
+ */
+export function ProviderCode({ records, ...rest }: CodeProps) {
+  const { head, checks, manifest, onShowMore } = rest
+  const { shown, folded } = groupByCode(records, head)
+  const wrong = (r: ChainRecord) => {
+    const c = checks[r.id]
+    return stateOf(r, head).key === 'compromised' || isUnlisted(r, head, manifest) || (typeof c === 'object' && c.status === 'mismatch')
+  }
+  const inView = (g: CodeGroup<ChainRecord>, i: number) => i < CODE_LIMIT || g.records.some(wrong)
+  const more = shown.filter((g, i) => !inView(g, i))
+  const card = (g: CodeGroup<ChainRecord>) => <CodeCard key={g.key} records={g.records} {...rest} />
+
+  const all = shown.flatMap((g) => g.records)
+  const states = countStates(all, head)
+  const providers = new Set(all.map((r) => r.scopeHash)).size
+  const count = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`
+  const summary =
+    all.length === 0
+      ? null
+      : `${count(shown.length, 'deployment')} · ${count(providers, 'provider')}` +
+        (states.length === 1
+          ? `, ${all.length > 1 ? 'all ' : ''}${STATE[states[0]!.key].label}`
+          : ` · approvals: ${states.map((s) => `${s.n} ${STATE[s.key].label}`).join(', ')}`)
+
+  return (
+    <Group
+      kind={2}
+      summary={summary}
+      shown={[
+        ...shown.filter(inView).map(card),
+        ...(more.length > 0
+          ? [
+              <details key="rest" className="rest">
+                <summary className="show-more">
+                  <span className="closed">Show {count(more.length, 'more deployment')}</span>
+                  <span className="opened">Show fewer deployments</span>
+                </summary>
+                <div className="record-grid wide">{more.map(card)}</div>
+              </details>,
+            ]
+          : []),
+      ]}
+      folded={folded.map(card)}
+      onShowFolded={() => onShowMore(folded.flatMap((g) => g.records))}
+    />
+  )
+}
+
 /**
  * One deployment of provider code and the providers it is approved for. The code, its
  * file and its review are said once; each provider is a record of its own, which can be
@@ -457,16 +543,7 @@ export function CodeCard({
   at,
   addr,
   onShowMore,
-}: {
-  records: ChainRecord[]
-  head: bigint
-  checks: Record<Hex, ContentCheck | 'checking'>
-  manifest: ReadonlyMap<Hex, ManifestRecord>
-  tx: (h: Hex) => React.ReactNode
-  at: (b: bigint) => React.ReactNode
-  addr: (a: Hex) => React.ReactNode
-  onShowMore: (records: ChainRecord[]) => void
-}) {
+}: CodeProps) {
   const states = countStates(records, head)
   const has = (k: StateKey) => states.some((s) => s.key === k)
   const live = has('in-force') || has('timelock')
@@ -482,10 +559,7 @@ export function CodeCard({
   const sample = (['match', 'mismatch', 'error', 'unpinned', 'no-file'] as const).map((o) => records.find((r) => outcome(r) === o)).find((r) => r) ?? records[0]!
   const check = checks[sample.id]
   const badFile = (r: ChainRecord) => differ && outcome(r) !== undefined && outcome(r) !== 'match'
-  const notListed = (r: ChainRecord) => {
-    const k = stateOf(r, head).key
-    return (k === 'in-force' || k === 'timelock') && !manifest.has(r.id)
-  }
+  const notListed = (r: ChainRecord) => isUnlisted(r, head, manifest)
 
   const version = records[0]!.info?.version
   // Said on the card only when it is every record's; else each row says its own, so no

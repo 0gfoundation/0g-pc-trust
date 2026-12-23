@@ -405,8 +405,10 @@ details.faq p { margin: 10px 0 0; color: var(--muted); }
 .record-card.state- { opacity: 0.75; }
 .record-card.state-bad { border-color: rgba(248, 113, 113, 0.5); }
 .record-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
-.record-group { margin-top: 22px; }
-.record-group h3 { font-size: 16px; font-weight: 500; margin: 0 0 2px; }
+.record-section { margin-top: 28px; }
+.record-section > h3 { font-size: 17px; margin: 0; padding-bottom: 8px; border-bottom: 1px solid var(--border-medium); }
+.record-group { margin-top: 16px; }
+.record-group h4 { font-size: 15px; font-weight: 500; margin: 0 0 2px; }
 .record-group > p { margin: 0 0 10px; }
 .record-card .version { font-size: 17px; font-weight: 500; overflow-wrap: anywhere; }
 .record-top .badges { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
@@ -424,7 +426,11 @@ ul.row-checks { list-style: none; margin: 6px 0 0; padding: 0 0 0 16px; display:
 details.rest { display: flex; flex-direction: column; margin-top: -6px; } /* undoes the card's gap: its rows go on from those above */
 details.rest > summary { order: 1; align-self: flex-start; list-style: none; margin-top: 10px; }
 details.rest > summary::-webkit-details-marker { display: none; }
-details.rest:not([open]) .opened, details.rest[open] .closed { display: none; }
+/* Only its own label: the deployments' toggle holds the cards' own. */
+details.rest:not([open]) > summary .opened, details.rest[open] > summary .closed { display: none; }
+.record-grid > details.rest { margin-top: 0; }
+.record-grid > details.rest > summary { margin-top: 0; }
+.record-grid > details.rest[open] > summary { margin-top: 12px; }
 ul.record-checks { list-style: none; margin: 8px 0 4px; padding: 10px 0 0; border-top: 1px solid var(--border); display: grid; gap: 6px; font-size: 13.5px; }
 .mark { display: inline-flex; gap: 8px; align-items: center; }
 .blk { text-decoration: underline dotted; text-decoration-color: var(--muted); text-underline-offset: 3px; cursor: help; }
