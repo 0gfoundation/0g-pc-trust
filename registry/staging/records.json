@@ -20,6 +20,7 @@
     {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-65d6c836", "file": "provider/0g-foundation/h200-merged-in2c-65d6c836.json", "provider": "0xE6c9957c95C4c5cB5514Fd7717C2f5985540C72D"},
     {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-65d6c836", "file": "provider/0g-foundation/h200-merged-in2c-65d6c836.json", "provider": "0xf4FB8d2bD856e672b5f9848b0eD235A20079B250"},
     {"kind": "PROVIDER_OS_IMAGE", "version": "dstack-nvidia-0.5.15", "file": "provider-os-image/dstack-nvidia-0.5.15.json"},
-    {"kind": "PROVIDER_OS_IMAGE", "version": "dstack-0.6.5", "file": "provider-os-image/dstack-0.6.5.json"}
+    {"kind": "PROVIDER_OS_IMAGE", "version": "dstack-0.6.5", "file": "provider-os-image/dstack-0.6.5.json"},
+    {"kind": "PROVIDER_COMPOSE", "version": "b300-44d-usw8-ded2b5bb", "file": "provider/0g-foundation/b300-44d-usw8-ded2b5bb.json", "provider": "0xd14B937aD1C5d944124717BDc8d1c6e8D675150E"}
   ]
 }
