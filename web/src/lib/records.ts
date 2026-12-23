@@ -139,12 +139,10 @@ export function foldRecords<T extends Lifecycle>(records: T[], head: bigint): { 
 /** How many events the activity table shows before "Show all". */
 export const ACTIVITY_LIMIT = 20
 
-/** A group of records the page shows together: one kind, and for a provider's code, one provider. */
+/** The records of one kind, which the page shows together. */
 export interface RecordGroup<T> {
   key: string
   kind: number
-  /** PROVIDER_COMPOSE: the provider's address, from the record's scope. */
-  provider?: Hex
   shown: T[]
   folded: T[]
 }
@@ -157,30 +155,81 @@ export function providerOf(scope?: Hex): Hex | undefined {
   return scope && /^0x[0-9a-f]{64}$/i.test(scope) ? (`0x${scope.slice(26)}` as Hex) : undefined
 }
 
+/** An address short enough for a table cell: its first and last four digits. */
+export const shortAddress = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`
+
+const newestFirst = (a: Lifecycle, b: Lifecycle) => (a.eff === b.eff ? 0 : a.eff > b.eff ? -1 : 1)
+
+/** Items by key, in the order each key first appears. */
+function byKey<T>(items: T[], key: (x: T) => string): Map<string, T[]> {
+  const out = new Map<string, T[]>()
+  for (const x of items) {
+    const k = key(x)
+    const g = out.get(k)
+    if (g) g.push(x)
+    else out.set(k, [x])
+  }
+  return out
+}
+
 /**
  * Records by what they approve: our side (the gateway's code, the OS image), then the
- * providers' (their OS image, each provider's code), so the versions of one thing sit
- * together however publishing interleaved them.
+ * providers' (their OS image, their code), so the versions of one thing sit together
+ * however publishing interleaved them.
  * In each group the newest comes first, and retired or revoked ones fold (foldRecords).
  */
-export function groupRecords<T extends Lifecycle & { kind: number; scope?: Hex; scopeHash: Hex }>(records: T[], head: bigint): RecordGroup<T>[] {
-  const byKey = new Map<string, { kind: number; provider?: Hex; items: T[] }>()
-  for (const r of records) {
-    const provider = r.kind === 2 ? providerOf(r.scope) : undefined
-    const key = r.kind === 2 ? `2:${(provider ?? r.scopeHash).toLowerCase()}` : String(r.kind)
-    const g = byKey.get(key) ?? { kind: r.kind, provider, items: [] }
-    g.items.push(r)
-    byKey.set(key, g)
-  }
+export function groupRecords<T extends Lifecycle & { kind: number }>(records: T[], head: bigint): RecordGroup<T>[] {
   const rank = (kind: number) => {
     const i = GROUP_ORDER.indexOf(kind)
     return i < 0 ? GROUP_ORDER.length + kind : i
   }
-  const newest = (g: { items: T[] }) => g.items.reduce((m, r) => (r.eff > m ? r.eff : m), 0n)
-  return [...byKey.entries()]
-    .sort(([, a], [, b]) => rank(a.kind) - rank(b.kind) || (newest(b) > newest(a) ? 1 : newest(b) < newest(a) ? -1 : 0))
-    .map(([key, g]) => {
-      const sorted = [...g.items].sort((a, b) => (a.eff === b.eff ? 0 : a.eff > b.eff ? -1 : 1))
-      return { key, kind: g.kind, provider: g.provider, ...foldRecords(sorted, head) }
-    })
+  return [...byKey(records, (r) => String(r.kind))]
+    .map(([key, items]) => ({ key, kind: Number(key), ...foldRecords([...items].sort(newestFirst), head) }))
+    .sort((a, b) => rank(a.kind) - rank(b.kind))
+}
+
+/** One deployment of provider code, and its record for each provider it was approved for, newest first. */
+export interface CodeGroup<T> {
+  key: string
+  records: T[]
+}
+
+/**
+ * PROVIDER_COMPOSE records by the code they approve. A record names one provider, so a
+ * deployment many providers run is as many records with one digest. The digest decides
+ * what is the same code; the version is only a label. Newest first; code no provider
+ * has in force any more (every record retired or revoked) is folded.
+ */
+export function groupByCode<T extends Lifecycle & { platform: Hex; digest: Hex }>(records: T[], head: bigint): { shown: CodeGroup<T>[]; folded: CodeGroup<T>[] } {
+  const groups = [...byKey([...records].sort(newestFirst), (r) => `${r.platform}:${r.digest}`)].map(([key, rs]) => ({ key, records: rs }))
+  const live = (g: CodeGroup<T>) => foldRecords(g.records, head).shown.length > 0
+  return { shown: groups.filter(live), folded: groups.filter((g) => !live(g)) }
+}
+
+/** How many of a deployment's providers show before "Show more". */
+export const PROVIDER_LIMIT = 3
+
+/**
+ * Splits one deployment's records into those in view and those behind "Show more".
+ * Always in view: a compromised one, and any the caller says something is wrong with.
+ * Then those in their timelock and those in force, up to PROVIDER_LIMIT in all. Retired
+ * and revoked ones stay behind the toggle, unless there is nothing else to show.
+ */
+export function splitProviders<T extends Lifecycle>(records: T[], head: bigint, wrong: (r: T) => boolean): { front: T[]; more: T[] } {
+  const { shown, folded } = foldRecords(records, head)
+  const key = (r: T) => stateOf(r, head).key
+  const urgent = records.filter((r) => key(r) === 'compromised' || wrong(r))
+  const rest = [...shown.filter((r) => key(r) === 'timelock'), ...shown.filter((r) => key(r) === 'in-force')].filter((r) => !urgent.includes(r))
+  const past = folded.filter((r) => !urgent.includes(r))
+  const room = Math.max(0, PROVIDER_LIMIT - urgent.length)
+  if (urgent.length + rest.length === 0) return { front: past.slice(0, room), more: past.slice(room) }
+  return { front: [...urgent, ...rest.slice(0, room)], more: [...rest.slice(room), ...past] }
+}
+
+/** How many records are in each state, the worst state last. */
+export function countStates(records: Lifecycle[], head: bigint): { key: StateKey; n: number }[] {
+  const keys = records.map((r) => stateOf(r, head).key)
+  return (['in-force', 'timelock', 'retired', 'revoked', 'compromised'] as const)
+    .map((key) => ({ key, n: keys.filter((k) => k === key).length }))
+    .filter((c) => c.n > 0)
 }

@@ -6,7 +6,22 @@ import type { Hex } from 'viem'
 import { blocksOf, blockTime, loadBlockTimes, loadSnapshot, type Activity, type BlockTimes, type ChainRecord, type Snapshot } from '@/lib/chain'
 import { readError, type ChainInfo } from '@/lib/chains'
 import { checkContent, composeImages, osFields, type ContentCheck } from '@/lib/content'
-import { ACTIVITY_LIMIT, foldRecords, groupRecords, isOSKind, kindLabel, platformName, stateOf, type RecordGroup, type StateKey } from '@/lib/records'
+import {
+  ACTIVITY_LIMIT,
+  countStates,
+  foldRecords,
+  groupByCode,
+  groupRecords,
+  isOSKind,
+  kindLabel,
+  platformName,
+  providerOf,
+  shortAddress,
+  splitProviders,
+  stateOf,
+  type CodeGroup,
+  type StateKey,
+} from '@/lib/records'
 import type { Environment, ManifestRecord } from '@/lib/site'
 import { NEW_TAB, TRUST_MODEL } from '@/lib/links'
 import { fmtUTC } from '@/lib/verdict'
@@ -240,6 +255,9 @@ function Registry({
   const [allActivity, setAllActivity] = useState(false)
   const activity = allActivity ? snap.activity : snap.activity.slice(0, ACTIVITY_LIMIT)
   const card = (r: ChainRecord) => <RecordCard key={r.id} r={r} head={snap.head} check={checks[r.id]} listed={manifest.get(r.id)} tx={tx} at={at} />
+  const codeCard = (g: CodeGroup<ChainRecord>) => (
+    <CodeCard key={g.key} records={g.records} head={snap.head} checks={checks} manifest={manifest} tx={tx} at={at} addr={addr} onShowMore={onShowFolded} />
+  )
 
   const unlisted = records.filter((r) => {
     const k = stateOf(r, snap.head).key
@@ -252,30 +270,42 @@ function Registry({
   const label = (id?: Hex) => {
     if (!id) return ''
     const r = snap.records.find((x) => x.id === id)
-    return r?.info?.version ?? short(id)
+    return r ? recordName(r) : short(id)
   }
 
   return (
     <>
       {unlisted.length > 0 ? (
         <div className="notice bad" style={{ marginTop: 16 }}>
-          Approved on chain but not listed in records.json: {unlisted.map((r) => r.info?.version ?? short(r.id)).join(', ')}. A record is
+          Approved on chain but not listed in records.json: {unlisted.map(recordName).join(', ')}. A record is
           published only from a merged pull request; one the repository does not list was published some other way, or is
           about to be retired.
         </div>
       ) : null}
       {mismatched.length > 0 ? (
         <div className="notice bad" style={{ marginTop: 16 }}>
-          The published file of {mismatched.map((r) => r.info?.version ?? short(r.id)).join(', ')} differs from what was approved
+          The published file of {mismatched.map(recordName).join(', ')} differs from what was approved
           on chain: what it shows is not what is trusted.
         </div>
       ) : null}
 
       <h2>Records</h2>
       {records.length === 0 ? <div className="panel muted">No records on chain.</div> : null}
-      {groups.map((g) => (
-        <Group key={g.key} g={g} card={card} addr={addr} onShowFolded={onShowFolded} />
-      ))}
+      {groups.map((g) => {
+        if (g.kind !== 2) {
+          return <Group key={g.key} kind={g.kind} shown={g.shown.map(card)} folded={g.folded.map(card)} onShowFolded={() => onShowFolded(g.folded)} />
+        }
+        const codes = groupByCode([...g.shown, ...g.folded], snap.head)
+        return (
+          <Group
+            key={g.key}
+            kind={g.kind}
+            shown={codes.shown.map(codeCard)}
+            folded={codes.folded.map(codeCard)}
+            onShowFolded={() => onShowFolded(codes.folded.flatMap((c) => c.records))}
+          />
+        )
+      })}
 
       {unpublished.length > 0 ? <Unpublished rows={unpublished} /> : null}
 
@@ -322,50 +352,52 @@ function Registry({
 const KIND_TEXT: Record<number, string> = {
   0: 'The gateway machine’s deployment (its app-compose.json): every certificate’s machine must run an approved one.',
   1: 'The OS 0G Private Computer’s own machines boot (the gateway’s), by its measurements.',
-  2: 'This provider’s deployment, which the gateway checks before it sends the provider any request.',
+  2: 'The deployments providers run (each an app-compose.json), and the providers each is approved for, one record per provider. The gateway checks it before it sends the provider any request.',
   3: 'The OS a provider’s machine may boot, by its measurements, which the gateway checks before it sends the provider any request.',
 }
 
-/** One kind of record (one provider's, for provider code): what is in force, and earlier versions folded. */
-function Group({
-  g,
-  card,
-  addr,
-  onShowFolded,
-}: {
-  g: RecordGroup<ChainRecord>
-  card: (r: ChainRecord) => React.ReactNode
-  addr: (a: Hex) => React.ReactNode
-  onShowFolded: (records: ChainRecord[]) => void
-}) {
+/** What a record is called in a list: its version, and for provider code the provider, since many share a version. */
+function recordName(r: ChainRecord) {
+  const provider = r.kind === 2 ? providerOf(r.scope) : undefined
+  return `${r.info?.version ?? short(r.id)}${provider ? ` (${shortAddress(provider)})` : ''}`
+}
+
+/** One kind of record: the cards of what is in force, and of earlier versions, folded. */
+function Group({ kind, shown, folded, onShowFolded }: { kind: number; shown: React.ReactNode[]; folded: React.ReactNode[]; onShowFolded: () => void }) {
   const [open, setOpen] = useState(false)
   return (
     <div className="record-group">
-      <h3>
-        {kindLabel(g.kind)}
-        {g.provider ? <span className="muted small"> · {addr(g.provider)}</span> : null}
-      </h3>
-      <p className="muted small">{KIND_TEXT[g.kind] ?? ''}</p>
-      <div className="record-grid">
-        {g.shown.map(card)}
-        {open ? g.folded.map(card) : null}
-        {g.shown.length === 0 && !open ? <div className="panel muted">No version in force.</div> : null}
+      <h3>{kindLabel(kind)}</h3>
+      <p className="muted small">{KIND_TEXT[kind] ?? ''}</p>
+      <div className={kind === 2 ? 'record-grid wide' : 'record-grid'}>
+        {shown}
+        {open ? folded : null}
+        {shown.length === 0 && !open ? <div className="panel muted">No version in force.</div> : null}
       </div>
-      {g.folded.length > 0 ? (
+      {folded.length > 0 ? (
         <button
           type="button"
           className="show-more"
           onClick={() => {
-            if (!open) onShowFolded(g.folded)
+            if (!open) onShowFolded()
             setOpen((v) => !v)
           }}
           aria-expanded={open}
         >
-          {open ? `Hide ${g.folded.length} earlier` : `Show ${g.folded.length} earlier (retired or revoked)`}
+          {open ? `Hide ${folded.length} earlier` : `Show ${folded.length} earlier (retired or revoked)`}
         </button>
       ) : null}
     </div>
   )
+}
+
+/** Since when a record is in the state it is in. */
+const WHEN: Record<StateKey, string> = {
+  'in-force': 'In force since',
+  timelock: 'In force from',
+  retired: 'Retired',
+  revoked: 'Revoked',
+  compromised: 'Compromised from',
 }
 
 function RecordCard({
@@ -386,7 +418,6 @@ function RecordCard({
   const st = stateOf(r, head)
   const s = STATE[st.key]
   const live = st.key === 'in-force' || st.key === 'timelock'
-  const when = { 'in-force': 'In force since', timelock: 'In force from', retired: 'Retired', revoked: 'Revoked', compromised: 'Compromised from' }[st.key]
   return (
     <div className={`record-card state-${s.tone}`}>
       <div className="record-top">
@@ -394,17 +425,13 @@ function RecordCard({
         <Badge tone={s.tone}>{s.label}</Badge>
       </div>
       <span className="muted small">
-        {when} {at(st.block)}
+        {WHEN[st.key]} {at(st.block)}
       </span>
       <ul className="record-checks">
         {/* Only what is wrong, or could not be checked: both checks pass for every record
             published the normal way, and a mark that is always green says nothing. */}
         <CheckBadge check={check} hasInfo={!!r.info} />
-        {!listed && live ? (
-          <li title="Records are published only from a merged pull request, which lists them in records.json.">
-            <Mark tone="bad">Not in records.json</Mark>
-          </li>
-        ) : null}
+        {!listed && live ? <NotListed /> : null}
         {r.info?.reviewURI ? (
           <li>
             <Mark tone="ok">
@@ -415,47 +442,203 @@ function RecordCard({
       </ul>
       <details className="record">
         <summary className="muted small">Details</summary>
-        <dl className="kv small">
-          <dt>id</dt>
-          <dd className="mono">{r.id}</dd>
-          <dt>digest</dt>
-          <dd className="mono">{r.digest}</dd>
-          <dt>platform</dt>
-          <dd>{platformName(r.platform)}</dd>
-          {r.scope && r.scope !== '0x' ? (
-            <>
-              <dt>scope</dt>
-              <dd className="mono">{r.scope}</dd>
-            </>
-          ) : null}
-          <dt>effective</dt>
-          <dd>{at(r.eff)}</dd>
-          {r.info ? (
-            <>
-              <dt>original</dt>
-              <dd>
-                <a {...NEW_TAB} href={r.info.contentURI}>{r.info.contentURI}</a>
-              </dd>
-            </>
-          ) : null}
-          {r.publishedTx ? (
-            <>
-              <dt>published in</dt>
-              <dd>{tx(r.publishedTx)}</dd>
-            </>
-          ) : null}
-          {listed ? (
-            <>
-              <dt>listed as</dt>
-              <dd>
-                <a {...NEW_TAB} href={listed.url}>{listed.file}</a>
-              </dd>
-            </>
-          ) : null}
-        </dl>
+        <RecordFacts r={r} listed={listed} tx={tx} at={at} />
         {typeof check === 'object' && (check.status === 'match' || check.status === 'mismatch') ? <FileView kind={r.kind} check={check} /> : null}
       </details>
     </div>
+  )
+}
+
+/**
+ * One deployment of provider code and the providers it is approved for. The code, its
+ * file and its review are said once; each provider is a record of its own, which can be
+ * retired or revoked alone, so each has a row with its own state.
+ */
+export function CodeCard({
+  records,
+  head,
+  checks,
+  manifest,
+  tx,
+  at,
+  addr,
+  onShowMore,
+}: {
+  records: ChainRecord[]
+  head: bigint
+  checks: Record<Hex, ContentCheck | 'checking'>
+  manifest: ReadonlyMap<Hex, ManifestRecord>
+  tx: (h: Hex) => React.ReactNode
+  at: (b: bigint) => React.ReactNode
+  addr: (a: Hex) => React.ReactNode
+  onShowMore: (records: ChainRecord[]) => void
+}) {
+  const states = countStates(records, head)
+  const has = (k: StateKey) => states.some((s) => s.key === k)
+  const live = has('in-force') || has('timelock')
+  const tone = has('compromised') ? 'bad' : live ? 'ok' : has('revoked') ? 'bad' : ''
+
+  // Each record names its own copy of the file. When every check ended the same way the
+  // card says so once; when they differ, each row that did not match says it.
+  const outcome = (r: ChainRecord) => {
+    const c = checks[r.id]
+    return !r.info ? 'no-file' : typeof c === 'object' ? c.status : undefined
+  }
+  const differ = new Set(records.map(outcome).filter((o) => o !== undefined)).size > 1
+  const sample = (['match', 'mismatch', 'error', 'unpinned', 'no-file'] as const).map((o) => records.find((r) => outcome(r) === o)).find((r) => r) ?? records[0]!
+  const check = checks[sample.id]
+  const badFile = (r: ChainRecord) => differ && outcome(r) !== undefined && outcome(r) !== 'match'
+  const notListed = (r: ChainRecord) => {
+    const k = stateOf(r, head).key
+    return (k === 'in-force' || k === 'timelock') && !manifest.has(r.id)
+  }
+
+  const version = records[0]!.info?.version
+  const reviews = [...new Set(records.flatMap((r) => (r.info?.reviewURI ? [r.info.reviewURI] : [])))]
+  const { front, more } = splitProviders(records, head, (r) => badFile(r) || notListed(r))
+  const past = foldRecords(more, head).folded.length
+  const row = (r: ChainRecord) => {
+    const st = stateOf(r, head)
+    const provider = providerOf(r.scope)
+    return (
+      <li key={r.id}>
+        <details className="record">
+          <summary>
+            <span className="who">{provider ? addr(provider) : <span className="muted">unknown provider (scope hash {short(r.scopeHash)})</span>}</span>
+            <span className="muted small">
+              {st.key === 'in-force' ? null : <Badge tone={STATE[st.key].tone}>{STATE[st.key].label}</Badge>} {WHEN[st.key]} {at(st.block)}
+            </span>
+          </summary>
+          <RecordFacts r={r} listed={manifest.get(r.id)} tx={tx} at={at} />
+        </details>
+        {badFile(r) || notListed(r) || r.info?.version !== version ? (
+          <ul className="row-checks">
+            {badFile(r) ? <CheckBadge check={checks[r.id]} hasInfo={!!r.info} /> : null}
+            {notListed(r) ? <NotListed /> : null}
+            {r.info && r.info.version !== version ? <li className="muted">Published as {r.info.version}</li> : null}
+          </ul>
+        ) : null}
+      </li>
+    )
+  }
+
+  return (
+    <div className={`record-card state-${tone}`}>
+      <div className="record-top">
+        <strong className="version mono">{version ?? short(sample.digest)}</strong>
+        <span className="badges">
+          {states.map((s) => (
+            <Badge key={s.key} tone={STATE[s.key].tone}>
+              {states.length > 1 ? `${s.n} ` : ''}
+              {STATE[s.key].label}
+            </Badge>
+          ))}
+        </span>
+      </div>
+      <ul className="record-checks">
+        {differ ? null : <CheckBadge check={check} hasInfo={!!sample.info} />}
+        {reviews.length > 0 ? (
+          <li>
+            <Mark tone="ok">
+              <span>
+                Reviewed in{' '}
+                {reviews.map((u, i) => (
+                  <span key={u}>
+                    {i > 0 ? ', ' : ''}
+                    <a {...NEW_TAB} href={u}>{reviewLabel(u)}</a>
+                  </span>
+                ))}
+              </span>
+            </Mark>
+          </li>
+        ) : null}
+      </ul>
+      <div className="kicker">
+        {records.length} provider{records.length === 1 ? '' : 's'}
+      </div>
+      <ul className="providers">{front.map(row)}</ul>
+      {more.length > 0 ? (
+        // <details> rather than a state: the browser's find-in-page looks inside a closed
+        // one and opens it, so a provider's address is found either way.
+        <details className="rest" onToggle={(e) => e.currentTarget.open && onShowMore(more)}>
+          <summary className="show-more">
+            <span className="closed">
+              Show {more.length} {past === more.length ? 'retired or revoked' : `more${past > 0 ? ` (${past} retired or revoked)` : ''}`}
+            </span>
+            <span className="opened">Show fewer</span>
+          </summary>
+          <ul className="providers">{more.map(row)}</ul>
+        </details>
+      ) : null}
+      {typeof check === 'object' && (check.status === 'match' || check.status === 'mismatch') ? (
+        <details className="record">
+          <summary className="muted small">The deployment’s file</summary>
+          <FileView kind={sample.kind} check={check} />
+        </details>
+      ) : null}
+    </div>
+  )
+}
+
+/** What the chain and the repository say of one record. */
+function RecordFacts({
+  r,
+  listed,
+  tx,
+  at,
+}: {
+  r: ChainRecord
+  listed: ManifestRecord | undefined
+  tx: (h: Hex) => React.ReactNode
+  at: (b: bigint) => React.ReactNode
+}) {
+  return (
+    <dl className="kv small">
+      <dt>id</dt>
+      <dd className="mono">{r.id}</dd>
+      <dt>digest</dt>
+      <dd className="mono">{r.digest}</dd>
+      <dt>platform</dt>
+      <dd>{platformName(r.platform)}</dd>
+      {r.scope && r.scope !== '0x' ? (
+        <>
+          <dt>scope</dt>
+          <dd className="mono">{r.scope}</dd>
+        </>
+      ) : null}
+      <dt>effective</dt>
+      <dd>{at(r.eff)}</dd>
+      {r.info ? (
+        <>
+          <dt>original</dt>
+          <dd>
+            <a {...NEW_TAB} href={r.info.contentURI}>{r.info.contentURI}</a>
+          </dd>
+        </>
+      ) : null}
+      {r.publishedTx ? (
+        <>
+          <dt>published in</dt>
+          <dd>{tx(r.publishedTx)}</dd>
+        </>
+      ) : null}
+      {listed ? (
+        <>
+          <dt>listed as</dt>
+          <dd>
+            <a {...NEW_TAB} href={listed.url}>{listed.file}</a>
+          </dd>
+        </>
+      ) : null}
+    </dl>
+  )
+}
+
+function NotListed() {
+  return (
+    <li title="Records are published only from a merged pull request, which lists them in records.json.">
+      <Mark tone="bad">Not in records.json</Mark>
+    </li>
   )
 }
 
@@ -552,6 +735,7 @@ function FileView({ kind, check }: { kind: number; check: Extract<ContentCheck, 
 }
 
 function Unpublished({ rows }: { rows: ManifestRecord[] }) {
+  const providers = rows.some((m) => m.provider)
   return (
     <>
       <h2>Listed, not on chain yet</h2>
@@ -561,6 +745,7 @@ function Unpublished({ rows }: { rows: ManifestRecord[] }) {
             <tr>
               <th>Kind</th>
               <th>Version</th>
+              {providers ? <th>Provider</th> : null}
               <th>Digest</th>
               <th>File</th>
             </tr>
@@ -570,6 +755,7 @@ function Unpublished({ rows }: { rows: ManifestRecord[] }) {
               <tr key={m.id}>
                 <td>{kindLabel(m.kind)}</td>
                 <td>{m.version}</td>
+                {providers ? <td className="mono" title={m.provider ?? undefined}>{m.provider ? shortAddress(m.provider) : ''}</td> : null}
                 <td className="mono">{short(m.digest)}</td>
                 <td>
                   <a {...NEW_TAB} href={m.url}>{m.file}</a>

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { DSTACK, digestOf, foldRecords, groupRecords, platformName, providerOf, rawContentURL, recordId, scopeOf, stateOf } from './records'
+import { DSTACK, PROVIDER_LIMIT, countStates, digestOf, foldRecords, groupByCode, groupRecords, platformName, providerOf, rawContentURL, recordId, scopeOf, splitProviders, stateOf } from './records'
 
 const file = (p: string) => new Uint8Array(readFileSync(new URL(`../../../registry/staging/${p}`, import.meta.url)))
 
@@ -74,46 +74,115 @@ describe('foldRecords', () => {
   })
 })
 
-describe('groupRecords', () => {
-  const A = '0x1111111111111111111111111111111111111111'
-  const B = '0x2222222222222222222222222222222222222222'
-  const rec = (id: string, kind: number, eff: bigint, extra: { ret?: bigint; provider?: string } = {}) => ({
-    id,
-    kind,
-    eff,
-    ret: extra.ret ?? 0n,
-    rev: 0n,
-    compromisedFrom: 0n,
-    scope: extra.provider ? scopeOf(extra.provider) : ('0x' as const),
-    scopeHash: '0x00' as const,
-  })
+const rec = (id: string, kind: number, eff: bigint, extra: { ret?: bigint; rev?: bigint; compromisedFrom?: bigint; code?: string } = {}) => ({
+  id,
+  kind,
+  eff,
+  ret: extra.ret ?? 0n,
+  rev: extra.rev ?? 0n,
+  compromisedFrom: extra.compromisedFrom ?? 0n,
+  platform: DSTACK,
+  digest: `0x${extra.code ?? '00'}` as const,
+})
+const ids = (rs: { id: string }[]) => rs.map((r) => r.id)
 
+describe('providerOf', () => {
   it('reads the provider from its scope', () => {
+    const A = '0x1111111111111111111111111111111111111111'
     expect(providerOf(scopeOf(A))).toBe(A)
     expect(providerOf('0x')).toBeUndefined()
   })
+})
 
-  it('groups by kind, then provider, newest first, folding what is retired', () => {
-    // Published in this order: OS, provider A, gateway, provider OS, provider B, gateway again (the first retired), OS again.
+describe('groupRecords', () => {
+  it('groups by kind, newest first, folding what is retired', () => {
+    // Published in this order: OS, provider code, gateway, provider OS, provider code, gateway again (the first retired), OS again.
     const groups = groupRecords(
       [
         rec('os1', 1, 10n),
-        rec('pa', 2, 20n, { provider: A }),
+        rec('pa', 2, 20n),
         rec('gw1', 0, 30n, { ret: 50n }),
         rec('pos', 3, 35n),
-        rec('pb', 2, 40n, { provider: B }),
+        rec('pb', 2, 40n),
         rec('gw2', 0, 50n),
         rec('os2', 1, 60n),
       ],
       100n,
     )
-    expect(groups.map((g) => [g.key, g.shown.map((r) => r.id), g.folded.map((r) => r.id)])).toEqual([
+    expect(groups.map((g) => [g.key, ids(g.shown), ids(g.folded)])).toEqual([
       ['0', ['gw2'], ['gw1']],
       ['1', ['os2', 'os1'], []],
       ['3', ['pos'], []],
-      [`2:${B}`, ['pb'], []],
-      [`2:${A}`, ['pa'], []],
+      ['2', ['pb', 'pa'], []],
     ])
-    expect(groups[3]!.provider).toBe(B)
+  })
+})
+
+describe('groupByCode', () => {
+  it('puts one deployment, approved for many providers, in one group', () => {
+    const { shown, folded } = groupByCode(
+      [rec('a1', 2, 10n, { code: 'aa' }), rec('b1', 2, 20n, { code: 'bb' }), rec('a2', 2, 30n, { code: 'aa' }), rec('b2', 2, 21n, { code: 'bb' })],
+      100n,
+    )
+    expect(shown.map((g) => ids(g.records))).toEqual([['a2', 'a1'], ['b2', 'b1']])
+    expect(folded).toEqual([])
+  })
+  it('folds code only once no provider has it in force', () => {
+    const { shown, folded } = groupByCode(
+      [
+        rec('old1', 2, 10n, { code: 'aa', ret: 50n }),
+        rec('old2', 2, 11n, { code: 'aa', rev: 50n }),
+        rec('half1', 2, 20n, { code: 'bb', ret: 50n }),
+        rec('half2', 2, 21n, { code: 'bb' }),
+        rec('bad', 2, 5n, { code: 'cc', rev: 50n, compromisedFrom: 6n }),
+      ],
+      100n,
+    )
+    expect(shown.map((g) => ids(g.records))).toEqual([['half2', 'half1'], ['bad']])
+    expect(folded.map((g) => ids(g.records))).toEqual([['old2', 'old1']])
+  })
+})
+
+describe('splitProviders', () => {
+  const fine = () => false
+  const many = Array.from({ length: PROVIDER_LIMIT + 4 }, (_, i) => rec(`p${i}`, 2, 10n))
+
+  it('keeps the first few in view and the rest behind the toggle', () => {
+    const { front, more } = splitProviders(many, 100n, fine)
+    expect(ids(front)).toEqual(ids(many.slice(0, PROVIDER_LIMIT)))
+    expect(ids(more)).toEqual(ids(many.slice(PROVIDER_LIMIT)))
+  })
+  it('never hides a compromised one or one something is wrong with, however many', () => {
+    const bad = rec('compromised', 2, 10n, { rev: 60n, compromisedFrom: 20n })
+    const { front, more } = splitProviders([...many, bad], 100n, (r) => r.id === many.at(-1)!.id)
+    expect(ids(front).slice(0, 2)).toEqual([many.at(-1)!.id, 'compromised'])
+    expect(front).toHaveLength(PROVIDER_LIMIT)
+    expect([...front, ...more]).toHaveLength(many.length + 1)
+
+    const all = splitProviders(many, 100n, () => true)
+    expect(ids(all.front)).toEqual(ids(many))
+    expect(all.more).toEqual([])
+  })
+  it('puts retired and revoked ones behind the toggle even when there is room', () => {
+    const { front, more } = splitProviders([rec('retired', 2, 10n, { ret: 50n }), rec('live', 2, 9n), rec('revoked', 2, 8n, { rev: 50n })], 100n, fine)
+    expect([ids(front), ids(more)]).toEqual([['live'], ['retired', 'revoked']])
+  })
+  it('shows them when nothing else is left', () => {
+    const past = many.map((r) => ({ ...r, ret: 50n }))
+    const { front, more } = splitProviders(past, 100n, fine)
+    expect([front.length, more.length]).toEqual([PROVIDER_LIMIT, past.length - PROVIDER_LIMIT])
+  })
+  it('puts one still in its timelock before those in force', () => {
+    expect(ids(splitProviders([...many, rec('soon', 2, 500n)], 100n, fine).front)[0]).toBe('soon')
+  })
+})
+
+describe('countStates', () => {
+  it('counts each state present', () => {
+    expect(countStates([rec('a', 2, 1n), rec('b', 2, 1n), rec('c', 2, 1n, { rev: 5n }), rec('d', 2, 200n)], 100n)).toEqual([
+      { key: 'in-force', n: 2 },
+      { key: 'timelock', n: 1 },
+      { key: 'revoked', n: 1 },
+    ])
   })
 })
