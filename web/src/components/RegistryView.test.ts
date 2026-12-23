@@ -137,7 +137,7 @@ describe('ProviderCode', () => {
   // Which deployments' cards are in view, and which are behind the deployments' toggle.
   const cards = (records: ChainRecord[], opts?: Parameters<typeof render>[1]) => {
     const { html } = render(records, opts, ProviderCode)
-    const [front, rest = ''] = html.split(/<details class="rest"><summary class="show-more"><span class="closed">Show \d+ more deployments?</)
+    const [front, rest = ''] = html.split(/<details class="rest"><summary class="show-more"><span class="closed">Show \d+ more deployments?[^<]*</)
     const names = (s: string) => [...s.matchAll(/<strong class="version mono">([^<]*)</g)].map((m) => m[1])
     return { html, front: names(front!), rest: names(rest) }
   }
@@ -161,6 +161,22 @@ describe('ProviderCode', () => {
     expect(cards(records, { unlisted: [last.id] }).front).toEqual(['code-a', 'code-d'])
     const checks = { ...Object.fromEntries(records.map((r) => [r.id, MATCH])), [last.id]: { status: 'mismatch', computed: '0xbad', text: '{}' } as ContentCheck }
     expect(cards(records, { checks }).front).toEqual(['code-a', 'code-d'])
+  })
+
+  it('says on the toggle that a hidden deployment has a file that was not checked', () => {
+    const of = (v: string) => records.filter((r) => r.info!.version === v)
+    const checks: Record<Hex, ContentCheck> = Object.fromEntries(records.map((r) => [r.id, MATCH]))
+    for (const r of of('code-b')) checks[r.id] = { status: 'error', message: 'offline' }
+    checks[of('code-c')[0]!.id] = { status: 'unpinned' }
+    const { html, rest } = cards(records, { checks })
+    expect(html).toContain('Show 3 more deployments (2 with a file not checked)')
+    expect(rest).toEqual(['code-b', 'code-c', 'code-d'])
+    // A retired provider's file says nothing about what is approved now.
+    const retired = code('d', 9n, [9], { ret: 50n })
+    checks[of('code-c')[0]!.id] = MATCH
+    for (const r of of('code-b')) checks[r.id] = MATCH
+    checks[retired[0]!.id] = { status: 'error', message: 'offline' }
+    expect(cards([...records, ...retired], { checks }).html).not.toContain('not checked)')
   })
 
   it('counts a provider approved for two deployments once', () => {

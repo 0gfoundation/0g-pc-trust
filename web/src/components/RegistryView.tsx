@@ -492,6 +492,13 @@ export function ProviderCode({ records, ...rest }: CodeProps) {
   const inView = (g: CodeGroup<ChainRecord>, i: number) => i < CODE_LIMIT || g.records.some(wrong)
   const more = shown.filter((g, i) => !inView(g, i))
   const card = (g: CodeGroup<ChainRecord>) => <CodeCard key={g.key} records={g.records} {...rest} />
+  // A hidden card's own warning cannot be seen, so the toggle says there is one.
+  const unchecked = more.filter((g) =>
+    foldRecords(g.records, head).shown.some((r) => {
+      const c = checks[r.id]
+      return !r.info || (typeof c === 'object' && (c.status === 'error' || c.status === 'unpinned'))
+    }),
+  ).length
 
   const all = shown.flatMap((g) => g.records)
   const states = countStates(all, head)
@@ -515,7 +522,9 @@ export function ProviderCode({ records, ...rest }: CodeProps) {
           ? [
               <details key="rest" className="rest">
                 <summary className="show-more">
-                  <span className="closed">Show {count(more.length, 'more deployment')}</span>
+                  <span className="closed">
+                    {`Show ${count(more.length, 'more deployment')}${unchecked > 0 ? ` (${unchecked} with a file not checked)` : ''}`}
+                  </span>
                   <span className="opened">Show fewer deployments</span>
                 </summary>
                 <div className="record-grid wide">{more.map(card)}</div>
