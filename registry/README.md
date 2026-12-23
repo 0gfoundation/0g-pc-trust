@@ -167,6 +167,10 @@ publishes it; the real deploy then finds it in force and creates the CVM.
 A provider (broker) CVM's compose, admitting one provider to be sealed to. Proposed by
 the provider admin: an administrator of this repository who looks after providers.
 
+SPML providers are out of scope: their GPU is not in a TEE, so they must not be
+admitted with a `PROVIDER_COMPOSE` record. Their creation and acknowledgement follow a
+separate procedure.
+
 **One record is one compose, run by one provider address, in one environment.**
 
 - **The compose** is the provider CVM's `app-compose.json`, byte for byte: any edit to it,
@@ -184,24 +188,56 @@ with dashes, the operator's name for the deployment (usually the model it serves
 the first 8 hex digits of the compose hash, so a new version of the same deployment is
 a new file beside the old one. Use the same `<deployment>-<hash>` as the `version`.
 
-**Checked before merging:**
+**Before merging**, the reviewer checks the following for each address:
 
-1. **The file is what runs.** `pcverify -provider 0x…` (0g-pc-e2ee) against the live
-   provider: its quote verifies, its on-chain signer matches, and the compose hash it
-   reports equals the digest `registry-check` lists.
-2. **The address is the operator's**, registered in the InferenceServing contract above.
-3. **The key provider is named.** A provider compose normally takes its keys from a KMS
-   (`kms_enabled`), and the compose hash does not say which one: anyone could run the
-   same file against a KMS they control. The quote does: RTMR3's `key-provider` event
-   carries the KMS's root public key, and pcverify checks the event log replays to
-   RTMR3. The description states that key and whose KMS it is. This, and the operator's
-   accountability, is why the record is scoped to the provider's address.
-4. **The images are pinned** by digest. `registry-check` checks build provenance only for
-   gateway records today, so a provider's images are reviewed by hand.
-5. **The description is complete**, and also names the operator, the models served, and
-   where the CVM runs. A provider's freedoms are usually wider than the gateway's:
-   brokers can swap their image at runtime (recorded in RTMR3) and choose their
-   upstreams.
+- For a new CVM, hash the exact app-compose bytes from Phala provision. Match the
+  SHA-256 to both the provision result and `registry-check`. The PR must name the
+  operator, tool, source revision and any substitute parameters used.
+- For an existing CVM, use its exact live app-compose instead. Check the quote,
+  signer, digest and KMS before merging. Run the applicable command below without `-strict`
+  during review and inspect every result. Only the missing record and, where
+  applicable, a pending acknowledgement may be outstanding.
+- Confirm the InferenceServing network and control of each address by a signed
+  challenge or confirmation from the service holding the key.
+- The PR description must give the expected KMS root public key and its owner.
+  Anyone can run the same compose with another KMS. Scoping admission to the
+  operator's address holds them accountable for that choice.
+- Every image must be pinned by digest. Check provenance and review the location,
+  models and runtime changes the operator can make, including image and upstream changes.
+
+**Before creation**, the operator must provision again and confirm that the resulting
+hash has an effective record for every address. Otherwise do not create the CVM.
+Compare the actual hash immediately after creation. If it differs, withhold
+acknowledgement and coordinate rollback. A changed digest needs a new record.
+
+**Before acknowledgement**, once the broker registers on chain, the operator runs
+the first command below. Require exit 0 before acknowledging. Immediately afterwards
+run the second command and require exit 0 again. For an existing, already acknowledged
+CVM, run the second command once its record takes effect. Use staging because the
+mainnet registry has not yet been deployed. Both commands check the Phala Cloud
+`phala` KMS root, the quote, RTMR3, signer and admission.
+
+```sh
+pcverify -provider 0x… -registry staging -expect-kms-root phala -strict -pre-ack
+pcverify -provider 0x… -registry staging -expect-kms-root phala -strict
+```
+
+These gates apply to new CVMs. A CVM already serving when they were introduced
+still needs a record. Until it has one, it may be re-acknowledged with a
+warning, provided its KMS root and RTMR3 replay match and the record for its
+current digest, if any, has not been retired, revoked or marked compromised.
+Full verification, including the quote signature, then runs right after
+acknowledgement. This interim allowance must end before `-provider-enforce` is
+turned on. For a new CVM, the owner of the acknowledgement service may approve a
+time-limited exception, only when the record is missing, pending or unreadable.
+The KMS check still applies.
+
+Without `-strict`, a missing record alone gives exit 3. Exit 1 means a check
+failed or required evidence could not be read.
+
+Record the hash and verification results on the record PR. Investigate any failure
+immediately. Take a mismatched provider out of service and ask the guardian to revoke
+the record if there is a security concern. Retire unused approvals.
 
 **Where it is read.** The gateway (0g-pc-e2ee `-provider-registry`, set to the
 environment its certificate's domain belongs to) looks up the record for each provider it
