@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -119,8 +121,8 @@ func TestLoadRefusesAChangedRecord(t *testing.T) {
 		"a false timestamp":   {TimestampDir + "/20261224T120000Z.sigstore.json", []byte("{}")},
 	} {
 		root := t.TempDir()
-		dir, err := Store(root, domain, ev, ca.URL, now)
-		if err != nil {
+		dir, wrote, err := Store(root, domain, ev, ca.URL, now)
+		if err != nil || !wrote {
 			t.Fatal(err)
 		}
 		if _, err := WriteIndex(root, domain); err != nil {
@@ -143,6 +145,26 @@ func TestLoadRefusesAChangedRecord(t *testing.T) {
 		}
 		if entries, bad, err := Load(root, domain); err != nil || len(entries) != 0 || len(bad) != 1 {
 			t.Errorf("%s: %+v, %v, %v", name, entries, bad, err)
+		}
+		// The index goes on listing the revocation, and says what is wrong.
+		if _, err := WriteIndex(root, domain); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(DomainDir(root, domain), IndexName))
+		var idx index
+		if err != nil || json.Unmarshal(b, &idx) != nil {
+			t.Fatal(err)
+		}
+		if len(idx.Records) != 1 || idx.Records[0].Summary != ev.Summary || idx.Records[0].Problem == "" || strings.Contains(string(b), root) {
+			t.Errorf("%s: index is %s", name, b)
+		}
+		// An index that does not parse may be the last to list it: it is not replaced.
+		p = filepath.Join(DomainDir(root, domain), IndexName)
+		if err := os.WriteFile(p, []byte("{"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if changed, err := WriteIndex(root, domain); changed || err == nil {
+			t.Errorf("%s: replaced a damaged index, %v", name, err)
 		}
 	}
 }

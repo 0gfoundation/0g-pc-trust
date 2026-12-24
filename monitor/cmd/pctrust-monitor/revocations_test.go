@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/archive"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/bundle"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/ct"
+	"github.com/0gfoundation/0g-pc-trust/monitor/internal/cthistory"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/revocation"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/revocation/revtest"
 )
@@ -32,30 +34,32 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// archived files leaf's chain as archive.Load would list its bundle.
-func archived(t *testing.T, leaf *x509.Certificate, chain ...*x509.Certificate) archive.Entry {
+// archived files leaf's chain in the archive under root, as a bundle of nothing else:
+// one that archive.Load refuses. It returns the certificate's SHA-256 and the file.
+func archived(t *testing.T, root string, leaf *x509.Certificate, chain ...*x509.Certificate) (sha, file string) {
 	t.Helper()
-	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, "bundle"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	b := revtest.PEM(append([]*x509.Certificate{leaf}, chain...)...)
-	if err := os.WriteFile(filepath.Join(dir, "bundle", bundle.CertName(domain)), b, 0o644); err != nil {
-		t.Fatal(err)
-	}
 	sum := sha256.Sum256(leaf.Raw)
-	return archive.Entry{Dir: dir, Summary: &bundle.Summary{CertSHA256: hex.EncodeToString(sum[:]), NotAfter: leaf.NotAfter}}
+	sha = hex.EncodeToString(sum[:])
+	file = filepath.Join(archive.DomainDir(root, "dstack", domain), sha, "0a", "bundle", bundle.CertName(domain))
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, revtest.PEM(append([]*x509.Certificate{leaf}, chain...)...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return sha, file
 }
 
 func TestRecordRevocations(t *testing.T) {
 	now := historyNow
 	ca := revtest.New(t, now)
 	leaf, clear := ca.Leaf(domain, 7), ca.Leaf(domain, 8)
-	arch := []archive.Entry{archived(t, leaf, ca.Intermediate), archived(t, clear, ca.Intermediate)}
 	root, s := t.TempDir(), &fakeSigner{}
+	sha, _ := archived(t, root, leaf, ca.Intermediate)
+	_, clearFile := archived(t, root, clear, ca.Intermediate)
 	run := func(at time.Time, want int) []revocation.Entry {
 		t.Helper()
-		if bad := recordRevocations(context.Background(), root, domain, arch, nil, &revocation.Fetcher{Roots: ca.Roots}, s, at); bad != want {
+		if bad := recordRevocations(context.Background(), root, root, domain, nil, &revocation.Fetcher{Roots: ca.Roots}, s, at); bad != want {
 			t.Fatalf("%d errors, want %d", bad, want)
 		}
 		entries, bad, err := revocation.Load(root, domain)
@@ -77,7 +81,7 @@ func TestRecordRevocations(t *testing.T) {
 	// Revoked: filed once, with a timestamp over the CRL, whatever later CRLs say.
 	ca.Body = ca.CRL(now, ca.Entry(leaf, 5))
 	e := run(now, 0)
-	if len(e) != 1 || e[0].CertSHA256 != arch[0].Summary.CertSHA256 || e[0].Reason != ct.ReasonRoutine || len(e[0].Timestamps) != 1 {
+	if len(e) != 1 || e[0].CertSHA256 != sha || e[0].Reason != ct.ReasonRoutine || len(e[0].Timestamps) != 1 {
 		t.Fatalf("filed %+v", e)
 	}
 	if s.calls != 1 || filepath.Base(s.paths[0]) != revocation.CRLName {
@@ -96,7 +100,10 @@ func TestRecordRevocations(t *testing.T) {
 	if e := run(now.Add(12*time.Hour), 0); len(e) != 2 {
 		t.Fatalf("%d records after keyCompromise", len(e))
 	}
-	arch, ca.Hits = arch[:1], 0
+	if err := os.RemoveAll(filepath.Dir(filepath.Dir(filepath.Dir(clearFile)))); err != nil {
+		t.Fatal(err)
+	}
+	ca.Hits = 0
 	if run(now.Add(13*time.Hour), 0); ca.Hits != 0 {
 		t.Fatal("read the CRL of a certificate with nothing left to file")
 	}
@@ -108,19 +115,18 @@ func TestRecordRevocationsThatCannotBeFiled(t *testing.T) {
 	now := historyNow
 	ca := revtest.New(t, now)
 	leaf := ca.Leaf(domain, 7)
-	arch := []archive.Entry{archived(t, leaf, ca.Intermediate)}
-	_, tbs, err := archivedLeaf(arch[0], domain)
+	root := t.TempDir()
+	sha, _ := archived(t, root, leaf, ca.Intermediate)
+	tbs, err := cthistory.TBSSHA256(leaf.Raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sha := arch[0].Summary.CertSHA256
 	revoked := func(is ct.Issuance, r ct.Reason) []ct.Issuance {
 		is.Revoked, is.Revocation = true, &ct.Revocation{Reason: r}
 		return []ct.Issuance{is}
 	}
-	root := t.TempDir()
 	run := func(at time.Time, iss []ct.Issuance) int {
-		return recordRevocations(context.Background(), root, domain, arch, iss, &revocation.Fetcher{Roots: ca.Roots}, nil, at)
+		return recordRevocations(context.Background(), root, root, domain, iss, &revocation.Fetcher{Roots: ca.Roots}, nil, at)
 	}
 	check := func(what string, got, want int) {
 		t.Helper()
@@ -138,7 +144,7 @@ func TestRecordRevocationsThatCannotBeFiled(t *testing.T) {
 	// The old reason is filed all the same.
 	old := t.TempDir()
 	ca.Body = ca.CRL(now, ca.Entry(leaf, 5))
-	check("filed with the old reason in the same run", recordRevocations(context.Background(), old, domain, arch,
+	check("filed with the old reason in the same run", recordRevocations(context.Background(), old, root, domain,
 		revoked(ct.Issuance{CertSHA256: sha}, ct.ReasonKeyCompromise), &revocation.Fetcher{Roots: ca.Roots}, nil, now), 1)
 	if e, _, err := revocation.Load(old, domain); err != nil || len(e) != 1 || e[0].Reason != ct.ReasonRoutine {
 		t.Errorf("filed %+v, %v", e, err)
@@ -166,4 +172,84 @@ func TestRecordRevocationsThatCannotBeFiled(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("a changed record", run(now, nil), 1)
+}
+
+// Nothing else that is wrong keeps a revocation from being filed: it cannot be once the
+// certificate has expired.
+func TestCTCheckFilesRevocationsWhateverElseFails(t *testing.T) {
+	now := time.Now()
+	ca := revtest.New(t, now)
+	was := newFetcher
+	defer func() { newFetcher = was }()
+	newFetcher = func() *revocation.Fetcher { return &revocation.Fetcher{Roots: ca.Roots} }
+	leaf, other := ca.Leaf(domain, 7), ca.Leaf(domain, 8)
+	ca.Body = ca.CRL(now, ca.Entry(leaf, 5), ca.Entry(other, 5))
+
+	status := 200
+	certspotter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		w.Write([]byte("[]"))
+	}))
+	defer certspotter.Close()
+	for name, c := range map[string]struct {
+		status int
+		damage func(root, file string)
+	}{
+		// archive.Load refuses the bundles of every case.
+		"a damaged bundle":     {200, func(string, string) {}},
+		"Cert Spotter is down": {500, func(string, string) {}},
+		"the certificate's own file, with a copy in the history": {200, func(root, file string) {
+			if _, _, err := cthistory.Store(root, domain, leaf.Raw, "test", now); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte("damaged"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"the certificate's own file is gone, with a copy in the history": {200, func(root, file string) {
+			if _, _, err := cthistory.Store(root, domain, leaf.Raw, "test", now); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"a damaged certificate above it": {200, func(root, file string) {
+			b := append(revtest.PEM(leaf), []byte("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n")...)
+			if err := os.WriteFile(file, append(b, revtest.PEM(ca.Intermediate)...), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		root := t.TempDir()
+		_, file := archived(t, root, leaf, ca.Intermediate)
+		archived(t, root, other, ca.Intermediate)
+		c.damage(root, file)
+		status = c.status
+		if code := runCTCheck([]string{"-domain", domain, "-archive", root, "-certspotter", certspotter.URL, "-history", root}); code != 1 {
+			t.Errorf("%s: exit %d, want 1", name, code)
+		}
+		if e, bad, err := revocation.Load(root, domain); err != nil || len(bad) != 0 || len(e) != 2 {
+			t.Errorf("%s: %d revocations on file, want 2 (%v, %v)", name, len(e), bad, err)
+		}
+	}
+}
+
+// A certificate no copy of which can be read fails the run, and only it.
+func TestRecordRevocationsOfAnUnreadableCertificate(t *testing.T) {
+	ca := revtest.New(t, historyNow)
+	leaf, other := ca.Leaf(domain, 7), ca.Leaf(domain, 8)
+	ca.Body = ca.CRL(historyNow, ca.Entry(leaf, 5), ca.Entry(other, 5))
+	root := t.TempDir()
+	_, file := archived(t, root, leaf, ca.Intermediate)
+	sha, _ := archived(t, root, other, ca.Intermediate)
+	if err := os.WriteFile(file, []byte("damaged"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if bad := recordRevocations(context.Background(), root, root, domain, nil, &revocation.Fetcher{Roots: ca.Roots}, nil, historyNow); bad != 1 {
+		t.Errorf("%d errors, want 1", bad)
+	}
+	if e, _, err := revocation.Load(root, domain); err != nil || len(e) != 1 || e[0].CertSHA256 != sha {
+		t.Errorf("filed %+v, %v", e, err)
+	}
 }

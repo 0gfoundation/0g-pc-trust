@@ -42,6 +42,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/archive"
@@ -336,40 +337,44 @@ func (f *Fetcher) get(ctx context.Context, src string) ([]byte, error) {
 // DomainDir is the directory holding every record for domain.
 func DomainDir(root, domain string) string { return filepath.Join(root, TopDir, domain) }
 
-// Store files ev for domain, and returns the record's directory. The record is written
-// to a temporary directory and renamed into place, so a crash never leaves part of one.
-func Store(root, domain string, ev *Evidence, source string, now time.Time) (string, error) {
+// Store files ev for domain unless it is on file already, and returns the record's
+// directory and whether it wrote it. The record is written to a temporary directory and
+// renamed into place, so a crash never leaves part of one.
+func Store(root, domain string, ev *Evidence, source string, now time.Time) (dir string, wrote bool, err error) {
 	parent := filepath.Join(DomainDir(root, domain), ev.CertSHA256)
-	dir := filepath.Join(parent, ev.CRLSHA256)
+	dir = filepath.Join(parent, ev.CRLSHA256)
 	if _, err := os.Lstat(dir); err == nil {
-		return dir, nil
+		return dir, false, nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return "", err
+		return "", false, err
 	}
 	meta, err := json.MarshalIndent(Meta{FirstSeen: now.UTC(), Source: source}, "", "  ")
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	var chain bytes.Buffer
 	for _, c := range ev.Chain {
 		if err := pem.Encode(&chain, &pem.Block{Type: "CERTIFICATE", Bytes: c.Raw}); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
 	if err := os.MkdirAll(parent, 0o755); err != nil {
-		return "", err
+		return "", false, err
 	}
 	tmp, err := os.MkdirTemp(parent, ".incoming-")
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	defer os.RemoveAll(tmp)
 	for name, b := range map[string][]byte{CertName: ev.Cert.Raw, ChainName: chain.Bytes(), CRLName: ev.CRL, MetaName: append(meta, '\n')} {
 		if err := os.WriteFile(filepath.Join(tmp, name), b, 0o644); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
-	return dir, os.Rename(tmp, dir)
+	if err := os.Rename(tmp, dir); err != nil {
+		return "", false, err
+	}
+	return dir, true, nil
 }
 
 // Entry is one record, re-derived from its bytes.
@@ -388,21 +393,43 @@ type Entry struct {
 // certificate and of its CRL, the CRL shows the revocation (Read), and every timestamp
 // is a Sigstore bundle over the CRL. A record that fails any of these has been changed
 // since it was written: it is left out of entries and returned in bad.
-func Load(root, domain string) (entries []Entry, bad []error, err error) {
-	dirs, err := filepath.Glob(filepath.Join(DomainDir(root, domain), "[0-9a-f]*", "[0-9a-f]*"))
+func Load(root, domain string) (entries []Entry, bad []*cthistory.RecordError, err error) {
+	base := DomainDir(root, domain)
+	certs, err := subdirs(base)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, nil
+	}
 	if err != nil {
 		return nil, nil, err
 	}
-	sort.Strings(dirs)
-	for _, dir := range dirs {
-		e, err := loadOne(dir)
+	for _, c := range certs {
+		crls, err := subdirs(filepath.Join(base, c))
 		if err != nil {
-			bad = append(bad, fmt.Errorf("%s: %w", dir, err))
-			continue
+			return nil, nil, err
 		}
-		entries = append(entries, *e)
+		for _, l := range crls {
+			dir := filepath.Join(base, c, l)
+			e, err := loadOne(dir)
+			if err != nil {
+				bad = append(bad, &cthistory.RecordError{Dir: dir, Err: err})
+				continue
+			}
+			entries = append(entries, *e)
+		}
 	}
 	return entries, bad, nil
+}
+
+// subdirs names dir's directories, in order, without the ones a write left unfinished.
+func subdirs(dir string) ([]string, error) {
+	ents, err := os.ReadDir(dir)
+	var out []string
+	for _, e := range ents {
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+			out = append(out, e.Name())
+		}
+	}
+	return out, err
 }
 
 func loadOne(dir string) (*Entry, error) {
@@ -487,12 +514,18 @@ type indexRecord struct {
 	FirstSeen  time.Time `json:"first_seen"`
 	Source     string    `json:"source"`
 	Timestamps []string  `json:"timestamps,omitempty"`
+	// Problem is set on a record that no longer checks: it is listed as it last was, and
+	// the record itself does not match it.
+	Problem string `json:"problem,omitempty"`
 }
 
 // WriteIndex rewrites the domain's index.json when it differs from what the records on
-// file say, and reports whether it did. A record that does not load is not listed.
+// file say, and reports whether it did. A record that does not load keeps the listing it
+// had, with Problem set, as in cthistory.BuildIndex: a damaged file must not hide a
+// revocation from a reader of the index, least of all once the certificate has expired
+// and the CRL cannot be read again. One whose directory is gone is not listed.
 func WriteIndex(root, domain string) (changed bool, err error) {
-	entries, _, err := Load(root, domain)
+	entries, bad, err := Load(root, domain)
 	if err != nil {
 		return false, err
 	}
@@ -501,12 +534,40 @@ func WriteIndex(root, domain string) (changed bool, err error) {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return false, err
 	}
-	if len(entries) == 0 && old == nil {
+	if len(entries)+len(bad) == 0 && old == nil {
 		return false, nil // nothing filed, nothing listed
 	}
 	idx := index{Version: 1, Domain: domain, Records: []indexRecord{}}
 	for _, e := range entries {
 		idx.Records = append(idx.Records, indexRecord{Summary: e.Summary, FirstSeen: e.FirstSeen, Source: e.Source, Timestamps: e.Timestamps})
+	}
+	if len(bad) > 0 {
+		var was index
+		if old != nil {
+			if err := json.Unmarshal(old, &was); err != nil {
+				// Rewriting it would lose the listings only it still has.
+				return false, fmt.Errorf("%s: %w", dst, err)
+			}
+		}
+		last := map[string]indexRecord{}
+		for _, r := range was.Records {
+			last[filepath.Join(r.CertSHA256, r.CRLSHA256)] = r
+		}
+		for _, b := range bad {
+			key := filepath.Join(filepath.Base(filepath.Dir(b.Dir)), filepath.Base(b.Dir))
+			if r, ok := last[key]; ok {
+				// Relative to the record: the index does not depend on where it is checked out.
+				r.Problem = strings.ReplaceAll(b.Err.Error(), b.Dir+string(filepath.Separator), "")
+				idx.Records = append(idx.Records, r)
+			}
+		}
+		sort.Slice(idx.Records, func(i, j int) bool {
+			a, b := idx.Records[i], idx.Records[j]
+			if a.CertSHA256 != b.CertSHA256 {
+				return a.CertSHA256 < b.CertSHA256
+			}
+			return a.CRLSHA256 < b.CRLSHA256
+		})
 	}
 	b, err := json.MarshalIndent(idx, "", "  ")
 	if err != nil {

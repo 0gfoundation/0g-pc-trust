@@ -266,6 +266,34 @@ func Load(root, platform, domain string) ([]Entry, error) {
 	return out, nil
 }
 
+// CertFiles returns the certificate file of every bundle stored for the domain, by the
+// SHA-256 of the certificate it is filed under. Unlike Load it checks nothing, so one
+// damaged bundle does not keep a caller from the others.
+func CertFiles(root, platform, domain string) (map[string][]string, error) {
+	base := DomainDir(root, platform, domain)
+	certDirs, err := subdirs(base)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]string{}
+	for _, cert := range certDirs {
+		if cert == AppComposeDir {
+			continue
+		}
+		quoteDirs, err := subdirs(filepath.Join(base, cert))
+		if err != nil {
+			return nil, err
+		}
+		for _, quote := range quoteDirs {
+			out[cert] = append(out[cert], filepath.Join(base, cert, quote, "bundle", bundle.CertName(domain)))
+		}
+	}
+	return out, nil
+}
+
 func subdirs(dir string) ([]string, error) {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
