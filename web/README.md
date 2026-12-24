@@ -72,8 +72,10 @@ retired version's certificates are ended (GATEWAY-EVIDENCE.md §6.4). A revoked
 certificate whose evidence does not verify keeps its failure ("Failed, revoked").
 One revoked because its key was compromised (`keyCompromise`) is **Key compromised**,
 an alert, and never called good for any time, since when the key got out is not known.
-CAs drop a certificate from their lists once it expires, so an expired one no longer
-shows that it was revoked.
+So is any other certificate with that key. CAs drop a certificate from their lists once
+it expires, so each build carries over the revocations the site already publishes
+(`/check/data.json`), marked `recorded` in its report. They are this site's word, not
+the CA's: rerunning pcverify on an expired certificate does not show them.
 
 ### The certificate reports
 
@@ -82,6 +84,9 @@ commit `PCVERIFY_REF` pins, runs `pcverify cert -all -json` over the evidence ar
 (0g-pc-records, branch `evidence`) for each domain in
 [`src/lib/domains.json`](src/lib/domains.json), and writes `web/reports/<env>.json`
 with `web/reports/build.json` (the evidence commit, the pcverify commit, the run).
+A CA's revocation list that cannot be read is tried again, and then the build fails
+rather than show a verified certificate as incomplete, until the last deployment is
+six hours old ([`scripts/pcverify-report.sh`](scripts/pcverify-report.sh)).
 The site shows these inputs beside every result. It runs on every build and every
 hour, so the reports follow the archive; `web/reports/` is never committed.
 

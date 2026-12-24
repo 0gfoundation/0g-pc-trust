@@ -3,7 +3,7 @@
 // included, each sorted by what explains it. The same check 0g-pc-records runs on
 // its archive; CI (.github/workflows/web.yml) runs it at build time. Pure, so client
 // components can import it.
-import { keyCompromised, resultOf, worstTone, type CertStatus, type Tone } from './verdict'
+import { leaked, resultOf, worstTone, type CertStatus, type Tone } from './verdict'
 
 export type CTStatus =
   | 'attested'
@@ -105,11 +105,18 @@ export interface ArchivedCert {
   revokedAt?: string
   /** The reason its CA gives (RFC 5280 CRLReason). */
   revocationReason?: string
+  /** Another certificate with its key was revoked for a compromised key: which. */
+  leakedWith?: string
+}
+
+/** Whether a certificate has expired at `now`. Not when its expiry is not known (no record to read it from). */
+export function expiredAt(c: { notAfter: string }, now: string): boolean {
+  return !!c.notAfter && Date.parse(c.notAfter) <= Date.parse(now)
 }
 
 /** The group an archived certificate belongs in by pcverify's verdict, where CT does not list it. */
 export function groupOfArchived(c: ArchivedCert): CTGroupKey {
-  if (keyCompromised(c.revocationReason)) return 'attention'
+  if (leaked(c)) return 'attention'
   return c.status === 'attested' ? 'verified' : c.status === 'revoked' ? 'revoked' : 'attention'
 }
 
@@ -126,7 +133,10 @@ export interface CertView<A extends ArchivedCert> {
   earlier: A[]
   /** Every certificate that has not expired, the revoked ones included. */
   total: number
+  /** Those of them no CA has revoked, whatever group they are in. */
+  valid: number
   verified: number
+  /** The group: ours, revoked, and no more to it. Others revoked need attention. */
   revoked: number
   attention: number
   tone: Tone
@@ -136,9 +146,11 @@ export interface CertView<A extends ArchivedCert> {
 export function certView<A extends ArchivedCert>(ct: CTCert[], archived: A[], now: string): CertView<A> {
   const t = tallyCT(ct)
   const inCT = new Set(ct.map((c) => c.cert_sha256))
-  const at = Date.parse(now)
-  // No expiry known (no record to read it from): not shown as expired.
-  const expired = (c: A) => !!c.notAfter && Date.parse(c.notAfter) <= at
+  const expired = (c: A) => expiredAt(c, now)
+  // Its CA has revoked it, by the CA's list (the archive's) or by Cert Spotter.
+  const over = (c: ArchivedCert) => c.status === 'revoked' || c.revocationReason !== undefined || !!c.revokedAt
+  const goneArchived = new Set(archived.filter(over).map((c) => c.sha))
+  const goneCT = ct.filter((c) => c.revoked || c.status === 'revoked' || goneArchived.has(c.cert_sha256))
   const outside = archived.filter((c) => !inCT.has(c.sha))
   const pending = outside.filter((c) => !expired(c))
   const pendingIn = (k: CTGroupKey) => pending.filter((c) => groupOfArchived(c) === k)
@@ -148,9 +160,10 @@ export function certView<A extends ArchivedCert>(ct: CTCert[], archived: A[], no
     pending,
     earlier: outside.filter(expired),
     total: t.total + pending.length,
+    valid: t.total + pending.length - goneCT.length - pending.filter(over).length,
     verified: t.by.verified + pendingIn('verified').length,
     revoked: t.by.revoked + pendingIn('revoked').length,
     attention: t.alerts.length + pendingBad.length,
-    tone: worstTone([t.tone, ...pendingBad.map((c) => resultOf(c.status, !!c.revokedAt, c.revocationReason).tone)]),
+    tone: worstTone([t.tone, ...pendingBad.map((c) => resultOf(c.status, !!c.revokedAt, c.revocationReason, c.leakedWith).tone)]),
   }
 }

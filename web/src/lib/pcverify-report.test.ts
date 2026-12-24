@@ -9,54 +9,112 @@ import { describe, expect, it } from 'vitest'
 
 const SCRIPT = fileURLToPath(new URL('../../scripts/pcverify-report.sh', import.meta.url))
 
-const report = (state: string) => ({
-  status: state === 'unknown' ? 'attestation_incomplete' : 'attested',
+const sha = { a: 'a'.repeat(64), b: 'b'.repeat(64) }
+type Revocation = { state: string; [k: string]: unknown }
+
+/** A report with one certificate that is fine, and b, whose evidence passes unless outcome says otherwise. */
+const report = (revocation: Revocation, status: string, outcome = 'pass') => ({
+  status,
   certificates: [
-    { cert_sha256: 'a'.repeat(64), status: 'attested', revocation: { state: 'not_revoked', detail: '' } },
-    { cert_sha256: 'b'.repeat(64), status: 'attested', revocation: { state, url: 'http://crl.example/1.crl', detail: 'CRL not obtained: timeout' } },
-    { cert_sha256: 'c'.repeat(64), status: 'no_record' },
+    { cert_sha256: sha.a, status: 'attested', records: [{ outcome: 'pass' }], revocation: { state: 'not_revoked', detail: '' } },
+    { cert_sha256: sha.b, status, records: [{ outcome }], revocation },
+    { cert_sha256: 'c'.repeat(64), status: 'no_record', records: [] },
   ],
 })
+const good = report({ state: 'not_revoked', detail: '' }, 'attested')
+const unread = report({ state: 'unknown', url: 'http://crl.example/1.crl', detail: 'CRL not obtained: timeout' }, 'attestation_incomplete')
+
+/** What the site publishes: hours old, with b as given. */
+const site = (b: object | null, hours = 1) => ({
+  generated_at: new Date(Date.now() - hours * 3.6e6).toISOString().replace(/\.\d+Z$/, 'Z'),
+  certs: [{ sha: sha.a, status: 'attested' }, ...(b ? [{ sha: sha.b, ...b }] : [])],
+})
+const verified = { status: 'attested' }
 
 /** Runs the script; the nth pcverify run gives the nth answer. */
-function run(answers: { exit: number; body: unknown }[]) {
+function run(answers: { exit: number; body: unknown }[], last: object = site(verified)) {
   const dir = mkdtempSync(path.join(tmpdir(), 'pcverify-'))
   answers.forEach((a, i) => writeFileSync(path.join(dir, `${i + 1}.json`), JSON.stringify(a.body)))
   writeFileSync(path.join(dir, 'exits'), answers.map((a) => a.exit).join('\n') + '\n')
+  writeFileSync(path.join(dir, 'last.json'), JSON.stringify(last))
   const fake = path.join(dir, 'pcverify')
   writeFileSync(fake, `#!/usr/bin/env bash\ncd "${dir}"\necho "$*" >> args\nn=$(wc -l < args)\ncat "$n.json"\nexit "$(sed -n "$((n))p" exits)"\n`, { mode: 0o755 })
   const out = path.join(dir, 'out.json')
-  const p = spawnSync('bash', [SCRIPT, fake, 'router-api.0g.ai', 'arch', out], { encoding: 'utf8', env: { ...process.env, ATTEMPTS: '3', RETRY_DELAY: '0' } })
-  const args = readFileSync(path.join(dir, 'args'), 'utf8').trim().split('\n')
-  return { code: p.status, log: p.stdout, args, out: existsSync(out) ? readFileSync(out, 'utf8') : '' }
+  const p = spawnSync('bash', [SCRIPT, fake, 'router-api.0g.ai', 'arch', path.join(dir, 'last.json'), out], { encoding: 'utf8', env: { ...process.env, ATTEMPTS: '3', RETRY_DELAY: '0' } })
+  const args = existsSync(path.join(dir, 'args')) ? readFileSync(path.join(dir, 'args'), 'utf8').trim().split('\n') : []
+  return { code: p.status, log: p.stdout + p.stderr, args, out: existsSync(out) ? readFileSync(out, 'utf8') : '' }
 }
+const always = (body: unknown, exit = 3) => Array(4).fill({ exit, body })
 
 describe('pcverify-report.sh', () => {
   it('keeps the first report when every revocation was determined', () => {
     // 1: a certificate failed or is revoked. A result, like 0.
-    const r = run([{ exit: 1, body: report('revoked') }])
+    const body = report({ state: 'revoked', revoked_at: '2026-12-24T03:27:18Z', reason: 'cessationOfOperation', detail: '' }, 'revoked')
+    const r = run([{ exit: 1, body }])
     expect([r.code, r.args]).toEqual([0, ['cert -domain router-api.0g.ai -archive arch -all -json']])
-    expect(JSON.parse(r.out)).toEqual(report('revoked'))
+    expect(JSON.parse(r.out)).toEqual(body)
   })
 
-  it('tries again when a revocation list was not read', () => {
+  it('tries again when a verified certificate would go out as incomplete', () => {
     const r = run([
-      { exit: 3, body: report('unknown') },
-      { exit: 0, body: report('not_revoked') },
+      { exit: 3, body: unread },
+      { exit: 0, body: good },
     ])
     expect([r.code, r.args.length]).toEqual([0, 2])
-    expect(JSON.parse(r.out)).toEqual(report('not_revoked'))
+    expect(JSON.parse(r.out)).toEqual(good)
   })
 
   it('fails, saying which list and why, when it stays unread', () => {
-    const r = run(Array(4).fill({ exit: 3, body: report('unknown') }))
+    const r = run(always(unread))
     expect([r.code, r.args.length]).toEqual([1, 3])
     expect(r.log).toContain(`${'b'.repeat(16)}… http://crl.example/1.crl: CRL not obtained: timeout`)
     expect(r.log).toContain('::error::router-api.0g.ai:')
   })
 
-  it('fails at once on a broken run', () => {
+  it('does not hold the site up for ever', () => {
+    // The last deployment is over six hours old: what is known goes out.
+    const old = run(always(unread), site(verified, 7))
+    expect([old.code, JSON.parse(old.out)]).toEqual([0, unread])
+    expect(old.log).toContain('::warning::')
+    // From then on it is not published as verified, so nothing is lost by the next one.
+    for (const b of [{ status: 'attestation_incomplete' }, { status: 'attestation_failed' }, null]) {
+      const r = run(always(unread), site(b))
+      expect([r.code, r.args.length]).toEqual([0, 1])
+    }
+  })
+
+  describe('a revocation the site has published', () => {
+    const was = { status: 'revoked', revokedAt: '2026-12-24T03:27:18Z', revocationReason: 'keyCompromise' }
+    const b = (out: string) => JSON.parse(out).certificates[1]
+    const expired = { state: 'expired', detail: 'expired' }
+
+    it('outlives the certificate, which its CA then drops from the list', () => {
+      const r = run([{ exit: 0, body: report(expired, 'attested') }], site(was))
+      expect(r.code).toBe(0)
+      expect(b(r.out)).toMatchObject({ status: 'revoked', revocation: { state: 'revoked', revoked_at: was.revokedAt, reason: 'keyCompromise', recorded: true } })
+      // The others are left alone.
+      expect(JSON.parse(r.out).certificates[0]).toEqual(good.certificates[0])
+    })
+
+    it('keeps the verdict of evidence that does not verify', () => {
+      const r = run([{ exit: 1, body: report(expired, 'attestation_failed', 'fail') }], site({ ...was, status: 'attestation_failed' }))
+      expect(b(r.out)).toMatchObject({ status: 'attestation_failed', revocation: { state: 'revoked' } })
+    })
+
+    it('stands while the list cannot be read', () => {
+      const r = run(always(unread), site(was))
+      expect([r.code, r.args.length, b(r.out).status]).toEqual([0, 1, 'revoked'])
+    })
+
+    it('gives way to a list that says otherwise', () => {
+      expect(b(run([{ exit: 0, body: good }], site(was)).out)).toEqual(good.certificates[1])
+    })
+  })
+
+  it('fails at once on a broken run, or without what the site publishes', () => {
     const r = run([{ exit: 2, body: {} }])
     expect([r.code, r.args.length]).toEqual([1, 1])
+    const none = run([{ exit: 0, body: good }], {})
+    expect([none.code === 0, none.args.length]).toEqual([false, 0])
   })
 })

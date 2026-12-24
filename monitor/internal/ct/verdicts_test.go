@@ -158,10 +158,13 @@ func TestApplyVerdictsRevocationReason(t *testing.T) {
 func TestApplyVerdictsRevokedKeyOver(t *testing.T) {
 	gone := Verdict{Status: "revoked", Revoked: true, RevokedAt: "2026-12-24T03:27:18Z", RevocationReason: "cessationOfOperation"}
 	idx := Index{
-		Certs: map[string]int{"gone": 1, "live": 1}, SPKIs: map[string]bool{"k1": true, "k2": true},
-		SPKICerts: map[string][]string{"k1": {"gone"}, "k2": {"gone", "live"}}, TBS: map[string]string{},
+		Certs: map[string]int{"gone": 1, "live": 1, "part": 1, "bad": 1}, SPKIs: map[string]bool{"k1": true, "k2": true, "k3": true, "k4": true, "k5": true},
+		SPKICerts: map[string][]string{"k1": {"gone"}, "k2": {"gone", "live"}, "k3": {"part"}, "k4": {"bad"}, "k5": {"live"}}, TBS: map[string]string{},
 	}
-	v := Verdicts{"gone": gone, "live": {Status: "attested"}}
+	v := Verdicts{
+		"gone": gone, "live": {Status: "attested"}, "bad": {Status: "attestation_failed", Revoked: true, RevocationReason: "unspecified"},
+		"part": {Status: "attestation_incomplete", Revoked: true, RevokedAt: "2026-12-24T03:27:18Z", RevocationReason: "cessationOfOperation"},
+	}
 	now := day("2026-12-25")
 	for _, c := range []struct {
 		name     string
@@ -172,6 +175,10 @@ func TestApplyVerdictsRevokedKeyOver(t *testing.T) {
 	}{
 		{"in force", "k1", false, "2027-03-01", BundleIncomplete},
 		{"revoked itself", "k1", true, "2027-03-01", Revoked},
+		// Revoked, but nothing verified shows its key is ours.
+		{"revoked itself, the evidence incomplete", "k3", true, "2027-03-01", BundleIncomplete},
+		{"revoked itself, the evidence failing", "k4", true, "2027-03-01", BundleFailed},
+		{"revoked itself, beside a live one", "k5", true, "2027-03-01", Revoked},
 		{"expired", "k1", false, "2026-12-24", Revoked},
 		{"expired, beside a live one", "k2", false, "2026-12-24", Attested},
 	} {
@@ -180,7 +187,7 @@ func TestApplyVerdictsRevokedKeyOver(t *testing.T) {
 		if rs[0].Status != c.status {
 			t.Errorf("%s: %s (%s), want %s", c.name, rs[0].Status, rs[0].Reason, c.status)
 		}
-		if got := len(Warnings(rs)) > 0; got != (c.status == BundleIncomplete) || len(Failing(rs)) > 0 {
+		if got := len(Warnings(rs)) > 0; got != (c.status == BundleIncomplete) || (len(Failing(rs)) > 0) != (c.status == BundleFailed) {
 			t.Errorf("%s: warns %v, fails %v", c.name, got, len(Failing(rs)) > 0)
 		}
 	}

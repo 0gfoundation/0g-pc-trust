@@ -4,9 +4,9 @@ import { CertificateList } from '@/components/CTSection'
 import { EnvHeader } from '@/components/EnvTabs'
 import { EnvBlock, ReportInputs } from '@/components/ui'
 import { certView, type CTCert } from '@/lib/ct'
-import { buildInputs, ctReport, envReport, type CertSummary } from '@/lib/reports'
+import { buildInputs, ctReport, envReport, isVerified, type CertSummary } from '@/lib/reports'
 import { environments } from '@/lib/site'
-import { keyCompromised } from '@/lib/verdict'
+import { leaked } from '@/lib/verdict'
 
 export const metadata: Metadata = { title: 'Certificates · PC Trust' }
 
@@ -63,7 +63,7 @@ function Stats({ certs, ct, now }: { certs: CertSummary[]; ct: CTCert[] | null; 
     const other = v.ct.by.listed + v.ct.by.wildcard
     return (
       <div className="stat-row">
-        <Stat n={v.total - v.revoked} label="Valid" />
+        <Stat n={v.valid} label="Valid" />
         <Stat n={v.verified} label="Verified" tone="ok" />
         {v.revoked ? <Stat n={v.revoked} label="Revoked" /> : null}
         <Stat n={other} label="Explained otherwise" />
@@ -74,12 +74,12 @@ function Stats({ certs, ct, now }: { certs: CertSummary[]; ct: CTCert[] | null; 
   const count = (s: string) => certs.filter((c) => c.status === s).length
   const failed = count('attestation_failed') + count('no_record')
   const incomplete = count('attestation_incomplete')
-  const compromised = certs.filter((c) => c.status === 'revoked' && keyCompromised(c.revocationReason)).length
-  const revoked = count('revoked') - compromised
+  const compromised = certs.filter((c) => (c.status === 'revoked' || c.status === 'attested') && leaked(c)).length
+  const revoked = certs.filter((c) => c.status === 'revoked' && !leaked(c)).length
   return (
     <div className="stat-row">
       <Stat n={certs.length} label="Archived" />
-      <Stat n={count('attested')} label="Verified" tone="ok" />
+      <Stat n={certs.filter(isVerified).length} label="Verified" tone="ok" />
       {revoked ? <Stat n={revoked} label="Revoked" /> : null}
       <Stat n={incomplete} label="Incomplete" tone={incomplete ? 'warn' : ''} />
       <Stat n={failed} label="Failed" tone={failed ? 'bad' : ''} />

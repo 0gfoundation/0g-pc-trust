@@ -63,7 +63,7 @@ export default async function CertPage({ params }: { params: Promise<{ sha: stri
   const r = envReport(env)
   const c = r.doc!.certificates.find((x) => x.cert_sha256 === sha)!
   const build = buildInputs()
-  const st = resultOf(c.status, c.revocation?.state === 'revoked', c.revocation?.reason)
+  const st = resultOf(c.status, c.revocation?.state === 'revoked', c.revocation?.reason, c.leaked_with)
   const [main, ...others] = c.records
   const code = codeLabel(main ?? null, r.labels)
   const os = osLabel(main ?? null, r.labels)
@@ -192,7 +192,7 @@ function Facts({
 function revocationShort(rv: RevocationReport | undefined): { text: string; tone: Tone } | null {
   switch (rv?.state) {
     case 'revoked':
-      return { text: `Revoked by its CA ${fmtUTC(rv.revoked_at)}${rv.reason ? ` (${rv.reason})` : ''}`, tone: 'bad' }
+      return { text: `Revoked by its CA ${fmtUTC(rv.revoked_at)}${rv.reason ? ` (${rv.reason})` : ''}${rv.recorded ? ', by its list as last read here' : ''}`, tone: 'bad' }
     case 'not_revoked':
       return { text: `Not revoked: its CA's list of ${fmtUTC(rv.this_update)}`, tone: 'ok' }
     case 'expired':
