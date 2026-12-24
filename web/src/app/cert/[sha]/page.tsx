@@ -192,7 +192,7 @@ function Facts({
 function revocationShort(rv: RevocationReport | undefined): { text: string; tone: Tone } | null {
   switch (rv?.state) {
     case 'revoked':
-      return { text: `Revoked by its CA ${fmtUTC(rv.revoked_at)}${rv.reason ? ` (${rv.reason})` : ''}${rv.recorded ? ', by its list as an earlier check read it' : ''}`, tone: 'bad' }
+      return { text: `Revoked by its CA ${fmtUTC(rv.revoked_at)}${rv.reason ? ` (${rv.reason})` : ''}${rv.reported_by ? `, as ${rv.reported_by} reports` : rv.recorded ? ', as this site has published before' : ''}`, tone: 'bad' }
     case 'not_revoked':
       return { text: `Not revoked: its CA's list of ${fmtUTC(rv.this_update)}${rv.recorded ? `, read ${fmtUTC(rv.read_at)}; it could not be read since` : ''}`, tone: 'ok' }
     case 'expired':

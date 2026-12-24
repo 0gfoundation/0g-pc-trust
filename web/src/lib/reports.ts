@@ -135,6 +135,36 @@ function leaks(env: string): Map<string, string> {
   return out
 }
 
+/**
+ * c with its CA's revocation as Cert Spotter reports it (rv), if it says more than what
+ * pcverify read: either may read the CA's list before the other, or fail to. As the
+ * monitor does (ApplyVerdicts).
+ */
+function withCT(c: CertReport, rv: CTCert['revocation'] | undefined): CertReport {
+  if (!rv || (c.revocation?.state === 'revoked' && (keyCompromised(c.revocation.reason) || !keyCompromised(rv.reason)))) return c
+  return {
+    ...c,
+    // Its evidence verifies: then what the CA says decides.
+    status: c.status === 'attested' || c.records.some((r) => r.outcome === 'pass') ? 'revoked' : c.status,
+    revocation: {
+      state: 'revoked',
+      revoked_at: rv.time,
+      reason: rv.reason || 'unspecified',
+      reported_by: 'Cert Spotter',
+      detail: `revoked, as Cert Spotter reports; pcverify: ${c.revocation?.detail ?? 'not checked'}`,
+    },
+  }
+}
+
+/** What Cert Spotter says of each certificate its CA has revoked, by SHA-256. */
+function revokedInCT(env: string): Map<string, NonNullable<CTCert['revocation']>> {
+  const out = new Map<string, NonNullable<CTCert['revocation']>>()
+  for (const c of [...(historyReport(env) ?? []), ...(ctReport(env) ?? [])])
+    if (c.revoked)
+      for (const sha of shasOf(c)) if (!keyCompromised(out.get(sha)?.reason)) out.set(sha, c.revocation ?? {})
+  return out
+}
+
 export function envReport(env: string): EnvReport {
   const domain = domainOf(env)
   const labels = labelsOf(env)
@@ -143,7 +173,9 @@ export function envReport(env: string): EnvReport {
   const doc = JSON.parse(readFileSync(p, 'utf8')) as ReportDocument
   if (doc.domain !== domain) throw new Error(`${p} is for ${doc.domain}, not ${domain}`)
   const leak = leaks(env)
-  doc.certificates = doc.certificates.map((c) => {
+  const revoked = revokedInCT(env)
+  doc.certificates = doc.certificates.map((found) => {
+    const c = withCT(found, revoked.get(found.cert_sha256))
     const own = c.revocation?.state === 'revoked' && keyCompromised(c.revocation.reason)
     const why = own ? undefined : leak.get(c.cert_sha256)
     return why === undefined ? c : { ...c, leaked_with: why }

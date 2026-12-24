@@ -146,3 +146,53 @@ func TestIssuancesReportsRateLimit(t *testing.T) {
 		t.Fatal("no error on 429")
 	}
 }
+
+// Cert Spotter gives a revocation's reason as a code; our own report gives its name,
+// which is read back (ctcheck -listed).
+func TestIssuancesRevocation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("after") != "" {
+			w.Write([]byte(`[]`))
+			return
+		}
+		expanded := false
+		for _, e := range r.URL.Query()["expand"] {
+			expanded = expanded || e == "revocation"
+		}
+		if !expanded {
+			t.Error("the revocation was not asked for")
+		}
+		w.Write([]byte(`[
+			{"id":"1","revoked":false,"revocation":{"time":null,"reason":null,"checked_at":"2026-12-24T06:49:37Z"}},
+			{"id":"2","revoked":true,"revocation":{"time":"2026-12-24T03:27:18Z","reason":1,"checked_at":"2026-12-24T06:49:37Z"}},
+			{"id":"3","revoked":true,"revocation":{"time":null,"reason":null,"checked_at":null}},
+			{"id":"4","revoked":true,"revocation":{"time":"2026-12-24T03:27:18Z","reason":7}},
+			{"id":"5","revoked":null}
+		]`))
+	}))
+	defer srv.Close()
+	iss, err := (&Client{HTTP: srv.Client(), Endpoint: srv.URL}).Issuances(context.Background(), domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(iss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back []Issuance
+	if err := json.Unmarshal(b, &back); err != nil {
+		t.Fatal(err)
+	}
+	at := "2026-12-24T03:27:18Z"
+	want := []*Revocation{nil, {at, ReasonKeyCompromise}, {"", ""}, {at, "reason 7"}, nil}
+	for _, got := range [][]Issuance{iss, back} {
+		if len(got) != len(want) {
+			t.Fatalf("%d issuances", len(got))
+		}
+		for i, w := range want {
+			if rv := got[i].Revocation; (rv == nil) != (w == nil) || rv != nil && *rv != *w || got[i].Revoked != (w != nil) {
+				t.Errorf("%s: revoked %v, %+v, want %+v", got[i].ID, got[i].Revoked, rv, w)
+			}
+		}
+	}
+}

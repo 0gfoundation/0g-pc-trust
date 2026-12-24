@@ -72,7 +72,8 @@ retired version's certificates are ended (GATEWAY-EVIDENCE.md §6.4). A revoked
 certificate whose evidence does not verify keeps its failure ("Failed, revoked").
 One revoked because its key was compromised (`keyCompromise`) is **Key compromised**,
 an alert, and never called good for any time, since when the key got out is not known.
-So is any other certificate with that key. CAs drop a certificate from their lists once
+So is any other certificate with that key. A revocation counts whether pcverify read it
+off the CA's list or Cert Spotter reports it, as the monitor has it too. CAs drop a certificate from their lists once
 it expires, and may serve a list older than the revocation, so each build carries over the revocations the site already publishes
 (`/check/data.json`), marked `recorded` in its report. They are this site's word, not
 the CA's: rerunning pcverify on an expired certificate does not show them.

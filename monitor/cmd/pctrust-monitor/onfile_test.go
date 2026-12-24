@@ -203,6 +203,16 @@ func TestCTCheckFromHistoryListed(t *testing.T) {
 			t.Errorf("%s: %+v, want revoked %v", name, rs, c.want)
 		}
 	}
+	// When and why comes along; a compromised key whichever report says so.
+	at := "2026-12-24T03:27:18Z"
+	report := filepath.Join(t.TempDir(), "history.json")
+	runCTCheck([]string{"-from-history", "-domain", domain, "-archive", root, "-json", report,
+		"-listed", write(ct.Issuance{CertSHA256: sha(pre), Revoked: true, Revocation: &ct.Revocation{Time: at, Reason: ct.ReasonRoutine}}),
+		"-listed", write(ct.Issuance{CertSHA256: sha(pre), Revoked: true, Revocation: &ct.Revocation{Time: at, Reason: ct.ReasonKeyCompromise}}),
+		"-listed", write(ct.Issuance{CertSHA256: sha(pre), Revoked: true})})
+	if rs := readReport(t, report); len(rs) != 1 || rs[0].Revocation == nil || *rs[0].Revocation != (ct.Revocation{Time: at, Reason: ct.ReasonKeyCompromise}) {
+		t.Errorf("%+v", rs)
+	}
 	if code := runCTCheck([]string{"-from-history", "-domain", domain, "-archive", root, "-listed", filepath.Join(root, "none.json")}); code != 1 {
 		t.Errorf("a report that is not there: exit %d, want 1", code)
 	}

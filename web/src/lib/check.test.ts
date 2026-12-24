@@ -379,6 +379,14 @@ describe('the answer /check/ gives', () => {
     expect(answer('revoked', true)?.headline).toBe('Its CA has revoked this certificate, which has the key of a certificate obtained inside a gateway machine.')
     expect(answer('revoked', false)?.headline).toBe('This certificate has the key of a gateway certificate that its CA has revoked.')
     expect(answer('revoked', true)?.notices).toEqual([])
+    const when = (t: string | null) => {
+      const d = withBlue({})
+      d.history.mainnet = [...d.history.mainnet!, { ...history[1]!, cert_sha256: 'sib', status: 'revoked', revoked: true, revocation: { time: REVOKED, reason: 'unspecified' } }]
+      const a = lookup(d, q('mainnet', t, 'sib'))
+      return a?.kind === 'on_file' ? a.text : ''
+    }
+    expect(when('2026-12-15T00:00:00Z')).toContain('It was revoked 2026-12-14 09:00 UTC (unspecified). A connection made since should not have been trusted.')
+    expect(when('2026-12-12T00:00:00Z')).toContain('The time you gave is before that.')
     // Where its status is about something else, a notice says it.
     for (const s of ['known', 'unexplained', 'bundle_incomplete', 'wildcard_gap'] as const) {
       expect(answer(s, true)?.notices).toEqual([{ tone: 'warn', text: expect.stringContaining('Its CA has revoked this certificate') }])

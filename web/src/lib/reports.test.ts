@@ -149,3 +149,55 @@ describe("the CA's list a certificate was not on", () => {
     expect(by).toEqual({ now: { ...list, read_at: '2026-12-24T07:00:00Z' }, before: { ...list, read_at: '2026-12-24T05:00:00Z' }, unread: undefined })
   })
 })
+
+describe('a revocation Cert Spotter reports and pcverify did not read', () => {
+  const at = '2026-12-20T00:00:00Z'
+  const cert = (sha: string, status: string, outcome: string, revocation?: object) => ({
+    domain: 'router-api.0g.ai',
+    cert_sha256: sha,
+    status,
+    records: [{ quote_sha256: 'q', outcome, steps: [], not_before: '2026-12-01T00:00:00Z', not_after: '2027-03-01T00:00:00Z' }],
+    revocation,
+  })
+  const listed = (sha: string, reason?: string, also?: string[]) => ({ ...onFile(sha, ['router-api.0g.ai']), revoked: true, revocation: { time: at, reason }, also })
+  const files = (certificates: object[], ct: object[], history: object[] = []) => ({
+    'mainnet.json': { domain: 'router-api.0g.ai', generated_at: '2026-12-24T07:00:00Z', certificates },
+    'mainnet.ct.json': ct,
+    'mainnet.history.json': history,
+  })
+  const none = { state: 'not_revoked', detail: '' }
+
+  it('is the certificate\'s, wherever it is shown', async () => {
+    const { envReport, certReport } = await withReports(
+      files(
+        [cert('a', 'attested', 'pass', none), cert('unread', 'attestation_incomplete', 'pass', { state: 'unknown', detail: '' }), cert('part', 'attestation_incomplete', 'incomplete', none), cert('gone', 'attested', 'pass', { state: 'expired', detail: '' }), cert('fine', 'attested', 'pass', none)],
+        [listed('a', 'cessationOfOperation'), listed('unread', 'keyCompromise'), listed('part')],
+        [listed('gone-pre', 'unspecified', ['gone'])],
+      ),
+    )
+    const by = Object.fromEntries(envReport('mainnet').certs.map((c) => [c.sha, [c.label, c.revokedAt, c.revocationReason]]))
+    expect(by).toEqual({
+      a: ['Revoked', at, 'cessationOfOperation'],
+      unread: ['Key compromised', at, 'keyCompromise'],
+      part: ['Incomplete, revoked', at, 'unspecified'],
+      gone: ['Revoked', at, 'unspecified'],
+      fine: ['Verified', undefined, undefined],
+    })
+    expect(certReport('mainnet', 'a')?.revocation).toMatchObject({ state: 'revoked', reported_by: 'Cert Spotter' })
+  })
+
+  it('gives way to what pcverify read, but for a compromised key', async () => {
+    const read = (reason: string) => ({ state: 'revoked', revoked_at: '2026-12-19T00:00:00Z', reason, detail: '' })
+    const { envReport } = await withReports(
+      files([cert('a', 'revoked', 'pass', read('cessationOfOperation')), cert('b', 'revoked', 'pass', read('cessationOfOperation')), cert('c', 'revoked', 'pass', read('keyCompromise'))], [listed('a'), listed('b', 'keyCompromise'), listed('c')]),
+    )
+    expect(Object.fromEntries(envReport('mainnet').certs.map((c) => [c.sha, c.revocationReason]))).toEqual({ a: 'cessationOfOperation', b: 'keyCompromise', c: 'keyCompromise' })
+  })
+
+  it('reaches the answer /check/ and the skill give', async () => {
+    const { checkData } = await withReports(files([cert('a', 'attested', 'pass', none)], [listed('a', 'cessationOfOperation')], [listed('a', 'cessationOfOperation')]))
+    const { lookup } = await import('./check')
+    const a = lookup(checkData(), { env: 'mainnet', t: new Date('2026-12-21T00:00:00Z'), fp: 'a' })
+    expect(a?.kind === 'archived' && [a.cert.label, a.notices.map((n) => n.text)]).toEqual(['Revoked', [expect.stringContaining('By that time the CA had revoked this certificate (2026-12-20 00:00 UTC)')]])
+  })
+})

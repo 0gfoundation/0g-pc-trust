@@ -17,8 +17,8 @@ const (
 	Attested Status = "attested"
 	// Revoked: as Attested, and its CA has since revoked the certificate, as happens
 	// when the release it ran is retired (0g-pc-e2ee GATEWAY-EVIDENCE.md §6.4). Ours,
-	// and dealt with: it does not fail the check. Only pcverify's `revoked` gives it,
-	// which needs a bundle that verifies: whoever hijacks the domain can revoke the
+	// and dealt with: it does not fail the check. The revocation is pcverify's word or
+	// Cert Spotter's, but a bundle has to verify by pcverify: whoever hijacks the domain can revoke the
 	// certificate they obtained, and that must not silence the alert about it.
 	// Revoked for a reason other than ReasonRoutine, it is also a warning (Warnings).
 	Revoked Status = "revoked"
@@ -56,6 +56,11 @@ type Verdict struct {
 	// RevocationReason are the CRL's, the reason "unspecified" when it gives none.
 	Revoked                     bool
 	RevokedAt, RevocationReason string
+	// passes: a bundle verifies, whatever else Status says: it is also
+	// attestation_incomplete when only the CA's CRL could not be read.
+	passes bool
+	// pcverify is pcverify's own status, when the revocation is Cert Spotter's word.
+	pcverify string
 }
 
 // Verdicts is pcverify's conclusion for each archived certificate, by cert_sha256.
@@ -71,6 +76,9 @@ func LoadVerdicts(path string) (Verdicts, error) {
 		Certificates []struct {
 			CertSHA256 string `json:"cert_sha256"`
 			Status     string `json:"status"`
+			Records    []struct {
+				Outcome string `json:"outcome"`
+			} `json:"records"`
 			Revocation *struct {
 				State     string `json:"state"`
 				RevokedAt string `json:"revoked_at"`
@@ -86,7 +94,10 @@ func LoadVerdicts(path string) (Verdicts, error) {
 		if c.CertSHA256 == "" || c.Status == "" {
 			return nil, fmt.Errorf("%s: a certificate without cert_sha256 or status", path)
 		}
-		vd := Verdict{Status: c.Status}
+		vd := Verdict{Status: c.Status, passes: c.Status == "attested" || c.Status == "revoked"}
+		for _, rec := range c.Records {
+			vd.passes = vd.passes || rec.Outcome == "pass"
+		}
 		if r := c.Revocation; r != nil && r.State == "revoked" {
 			vd.Revoked, vd.RevokedAt, vd.RevocationReason = true, r.RevokedAt, r.Reason
 			if vd.RevocationReason == "" {
@@ -109,42 +120,120 @@ func LoadVerdicts(path string) (Verdicts, error) {
 //
 // A revocation is of one certificate, not of its key, so one with the key of a revoked
 // certificate is BundleIncomplete, for someone to look at: what ended the first most
-// likely ends it too. Unless it is over already: expired by now, or revoked itself, as
-// Cert Spotter says, which makes it Revoked if a bundle for its key verifies. A compromise is of the key, so it makes every certificate with
-// that key KeyCompromised, whatever its own verdict.
+// likely ends it too. Unless it is over already: expired by now, or revoked itself,
+// which makes it Revoked if a bundle for its key verifies. A compromise is of the key,
+// so it makes every certificate with that key KeyCompromised, archived or not, whatever
+// its own verdict.
+//
+// What is revoked is what pcverify or Cert Spotter (Issuance.Revoked) says is: either
+// may read a CA's CRL before the other, or fail to, and only Cert Spotter looks at a
+// certificate that is not archived.
 func ApplyVerdicts(rs []Result, idx Index, v Verdicts, now time.Time) []Result {
+	v = v.withRevocations(rs, idx)
+	leaks := v.leaks(rs, idx)
 	out := make([]Result, len(rs))
 	for i, r := range rs {
 		if r.Status == BundleUnverified {
-			r = judge(r, idx, v, now)
+			r = judge(r, idx, v, leaks, now)
 		}
 		out[i] = r
 	}
 	return out
 }
 
-func judge(r Result, idx Index, v Verdicts, now time.Time) Result {
+// revokedByCT is what Cert Spotter says of an issuance that is Revoked, as a Verdict's.
+func (is Issuance) revokedByCT() Verdict {
+	vd := Verdict{Revoked: true, RevocationReason: "unspecified", pcverify: "not archived"}
+	if is.Revocation != nil {
+		vd.RevokedAt = is.Revocation.Time
+		if is.Revocation.Reason != "" {
+			vd.RevocationReason = string(is.Revocation.Reason)
+		}
+	}
+	return vd
+}
+
+// withRevocations is v with the revocations Cert Spotter knows of and pcverify does not,
+// and with its reason where that is a compromised key.
+func (v Verdicts) withRevocations(rs []Result, idx Index) Verdicts {
+	byTBS := map[string][]string{}
+	for c, tbs := range idx.TBS {
+		byTBS[tbs] = append(byTBS[tbs], c)
+	}
+	out := make(Verdicts, len(v))
+	for c, vd := range v {
+		out[c] = vd
+	}
+	for _, r := range rs {
+		if !r.Revoked {
+			continue
+		}
+		same := []string{r.CertSHA256}
+		if r.TBSSHA256 != "" {
+			same = append(same, byTBS[r.TBSSHA256]...)
+		}
+		is := r.revokedByCT()
+		for _, c := range same {
+			vd, ok := out[c]
+			if !ok || vd.Revoked && (vd.keyCompromised() || !is.keyCompromised()) {
+				continue
+			}
+			is.Status, is.passes, is.pcverify = vd.Status, vd.passes, v[c].Status
+			if vd.passes {
+				is.Status = "revoked"
+			}
+			out[c] = is
+		}
+	}
+	return out
+}
+
+// leak is a certificate revoked because its key was compromised, and how it is known.
+type leak struct{ cert, how string }
+
+// leaks finds one for each public key that has any.
+func (v Verdicts) leaks(rs []Result, idx Index) map[string]leak {
+	out := map[string]leak{}
+	for key, certs := range idx.SPKICerts {
+		for _, c := range certs {
+			if v[c].keyCompromised() {
+				out[key] = leak{c, v[c].revocation()}
+			}
+		}
+	}
+	for _, r := range rs {
+		if _, ok := out[r.PubkeySHA256]; ok || !r.Revoked || r.Status != BundleUnverified {
+			continue
+		}
+		if is := r.revokedByCT(); is.keyCompromised() {
+			out[r.PubkeySHA256] = leak{r.CertSHA256, is.revocation()}
+		}
+	}
+	return out
+}
+
+func judge(r Result, idx Index, v Verdicts, leaks map[string]leak, now time.Time) Result {
 	// Its own verdict: under its own hash, or under that of the certificate it is the
 	// precertificate of.
 	own, why := v[r.CertSHA256], ""
-	compromised := ""
 	for _, c := range idx.SPKICerts[r.PubkeySHA256] {
-		vd := v[c]
 		if own.Status == "" && r.TBSSHA256 != "" && idx.TBS[c] == r.TBSSHA256 {
-			own, why = vd, fmt.Sprintf(" for %.16s…, the same certificate", c)
-		}
-		if vd.keyCompromised() {
-			compromised = c
+			own, why = v[c], fmt.Sprintf(" for %.16s…, the same certificate", c)
 		}
 	}
+	lk, compromised := leaks[r.PubkeySHA256]
 	switch s := own.status(); {
-	case own.Status != "" && (s == KeyCompromised || s == BundleFailed || compromised == ""):
+	case own.Status != "" && (s == KeyCompromised || s == BundleFailed || !compromised):
 		r.Status, r.Reason, r.revocationReason = s, "pcverify: "+own.String()+why, own.RevocationReason
-	case compromised != "":
-		r.Status = KeyCompromised
-		r.Reason = fmt.Sprintf("same public key as %.16s…, which is %s", compromised, v[compromised].revocation())
+	case compromised && lk.cert == r.CertSHA256:
+		r.Status, r.Reason = KeyCompromised, lk.how+"; same public key as an archived certificate"
+	case compromised:
+		r.Status, r.Reason = KeyCompromised, fmt.Sprintf("same public key as %.16s…, which is %s", lk.cert, lk.how)
 	default:
 		r.Status, r.Reason = byKey(r, idx, v, now)
+		if r.Status == Revoked && r.Revoked {
+			r.revocationReason = r.revokedByCT().RevocationReason
+		}
 	}
 	return r
 }
@@ -171,7 +260,7 @@ func byKey(r Result, idx Index, v Verdicts, now time.Time) (Status, string) {
 		return BundleIncomplete, "pcverify reported nothing for its bundles"
 	case r.Revoked && rank(best) >= rank(Revoked):
 		// Only a bundle that verifies makes the key ours, and the revocation expected.
-		return Revoked, fmt.Sprintf("revoked by its CA, as Cert Spotter reports; pcverify: %s for %.16s…, same public key", v[from], from)
+		return Revoked, fmt.Sprintf("%s; pcverify: %s for %.16s…, same public key", r.revokedByCT().revocation(), v[from], from)
 	case revoked != "" && best != BundleFailed && !r.Revoked && !expired:
 		return BundleIncomplete, fmt.Sprintf("same public key as %.16s…, which is %s; this certificate is not known to be revoked", revoked, v[revoked].revocation())
 	}
@@ -183,6 +272,8 @@ func (v Verdict) String() string {
 	switch {
 	case !v.Revoked:
 		return v.Status
+	case v.pcverify != "":
+		return v.pcverify + "; " + v.revocation()
 	case v.Status == "revoked":
 		return v.revocation()
 	}
@@ -197,6 +288,9 @@ func (v Verdict) revocation() string {
 	}
 	if v.RevocationReason != "" {
 		s += " (" + v.RevocationReason + ")"
+	}
+	if v.pcverify != "" {
+		s += ", as Cert Spotter reports"
 	}
 	return s
 }

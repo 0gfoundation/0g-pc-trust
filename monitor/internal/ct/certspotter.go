@@ -31,7 +31,10 @@ type Issuance struct {
 	NotBefore    time.Time `json:"not_before"`
 	NotAfter     time.Time `json:"not_after"`
 	Revoked      bool      `json:"revoked"`
-	Issuer       struct {
+	// Revocation is when and why, for one that is Revoked. Nil otherwise, though Cert
+	// Spotter sends an object of nulls (Issuances).
+	Revocation *Revocation `json:"revocation,omitempty"`
+	Issuer     struct {
 		FriendlyName string `json:"friendly_name"`
 		Name         string `json:"name"`
 	} `json:"issuer"`
@@ -39,6 +42,37 @@ type Issuance struct {
 	// the certificate is not known (Cert Spotter's cert_der). Only when the client
 	// asks for it.
 	CertDER string `json:"cert_der,omitempty"`
+}
+
+// Revocation is what Cert Spotter reads off the CA's revocation data.
+type Revocation struct {
+	Time   string `json:"time,omitempty"` // RFC 3339
+	Reason Reason `json:"reason,omitempty"`
+}
+
+// Reason is an RFC 5280 CRLReason by its name, as pcverify reports it. Cert Spotter
+// sends the code, and our own reports the name: both are read.
+type Reason string
+
+var reasons = map[int]Reason{
+	0: "unspecified", 1: ReasonKeyCompromise, 2: "cACompromise", 3: "affiliationChanged",
+	4: "superseded", 5: ReasonRoutine, 6: "certificateHold",
+	8: "removeFromCRL", 9: "privilegeWithdrawn", 10: "aACompromise",
+}
+
+func (r *Reason) UnmarshalJSON(b []byte) error {
+	var code *int
+	if err := json.Unmarshal(b, &code); err != nil {
+		return json.Unmarshal(b, (*string)(r))
+	}
+	if code == nil {
+		*r = ""
+	} else if name, ok := reasons[*code]; ok {
+		*r = name
+	} else {
+		*r = Reason(fmt.Sprintf("reason %d", *code))
+	}
+	return nil
 }
 
 // Client queries Cert Spotter.
@@ -66,6 +100,7 @@ func (c *Client) Issuances(ctx context.Context, domain string) ([]Issuance, erro
 		q.Set("match_wildcards", "true")
 		q.Add("expand", "dns_names")
 		q.Add("expand", "issuer")
+		q.Add("expand", "revocation")
 		if c.CertDER {
 			q.Add("expand", "cert_der")
 		}
@@ -97,6 +132,11 @@ func (c *Client) Issuances(ctx context.Context, domain string) ([]Issuance, erro
 		}
 		if len(batch) == 0 {
 			return all, nil
+		}
+		for i := range batch {
+			if !batch[i].Revoked {
+				batch[i].Revocation = nil
+			}
 		}
 		all = append(all, batch...)
 		after = batch[len(batch)-1].ID

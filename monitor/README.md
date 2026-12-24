@@ -215,8 +215,8 @@ Each certificate gets one status:
 | --- | --- | --- |
 | `bundle_unverified` | a bundle for its certificate, or for a certificate with the same public key, is on file; **not** evidence it came from a CVM (see above). Only without `-verified` | no |
 | `attested` | as above, and pcverify verified it: its own bundle, or else the best verdict among the bundles of certificates with the same public key | no |
-| `revoked` | as `attested`, and its CA has revoked it since (pcverify's `revoked`; or Cert Spotter's, for one that shares its key with a verified bundle's certificate): ours, and dealt with | no; printed as `WARN:` unless the reason is `cessationOfOperation`, the one `certrevoke` gives |
-| `key_compromised` | its CA revoked it, or another certificate with the same public key, with the reason `keyCompromise`: someone else may hold the private key | **yes** |
+| `revoked` | as `attested`, and its CA has revoked it since (by pcverify or by Cert Spotter, whichever knows): ours, and dealt with | no; printed as `WARN:` unless the reason is `cessationOfOperation`, the one `certrevoke` gives |
+| `key_compromised` | its CA revoked it, or another certificate with the same public key, archived or not, with the reason `keyCompromise` (by pcverify or by Cert Spotter): someone else may hold the private key | **yes** |
 | `bundle_incomplete` | as above, but pcverify could not finish (or reported nothing for it); or the certificate shares its key with a revoked one, has not expired, and is not known to be revoked itself | no; printed as `WARN:` |
 | `bundle_failed` | as above, and pcverify's verdict is `attestation_failed` or `no_record`, revoked or not | **yes** |
 | `known` | listed in `ct/<domain>.json`, with a label shown publicly | no |
@@ -367,7 +367,8 @@ The JSON report adds, per entry:
 | `first_seen` | the earliest `first_seen` of its records; absent for a leaf only the archive holds |
 
 The history does not record revocation, so `revoked` is `true` there only for an
-issuance a report given with `-listed` (repeatable) lists as revoked: the live
+issuance a report given with `-listed` (repeatable) lists as revoked, with when and why
+(`revocation`): the live
 check's, and an earlier one of this list for a certificate that has expired since.
 Without it the same certificate can be `revoked` in the live check and
 `bundle_incomplete` here.

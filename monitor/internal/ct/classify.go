@@ -93,7 +93,7 @@ type Result struct {
 	// issuance. Absent for one only the archive holds.
 	FirstSeen *time.Time `json:"first_seen,omitempty"`
 
-	// revocationReason is the CRL's reason, for a certificate revoked itself: set by
+	// revocationReason is the CA's reason, for a certificate revoked itself: set by
 	// ApplyVerdicts, for Warnings. Reason says it in the report.
 	revocationReason string
 }
