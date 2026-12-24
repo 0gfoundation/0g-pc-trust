@@ -14,7 +14,6 @@ import {
   codeLabel,
   headline,
   keyCompromised,
-  leaked,
   linkOutcome,
   osLabel,
   primaryRecord,
@@ -79,7 +78,7 @@ export function summarize(env: string, c: CertReport, labels: Labels, readAt: st
     domain: c.domain,
     sha: c.cert_sha256,
     status: c.status,
-    ...resultOf(c.status, revoked, c.revocation?.reason, c.leaked_with),
+    ...resultOf(c.status, revoked, c.revocation?.reason),
     headline: headline(c, labels),
     notBefore: r?.not_before ?? '',
     notAfter: r?.not_after ?? '',
@@ -90,7 +89,6 @@ export function summarize(env: string, c: CertReport, labels: Labels, readAt: st
     instanceId: r?.instance_id ?? '',
     ...(revoked ? { revokedAt: c.revocation?.revoked_at, revocationReason: c.revocation?.reason || 'unspecified' } : {}),
     ...(rv?.state === 'not_revoked' ? { notRevoked: { read_at: rv.read_at ?? readAt, url: rv.url, this_update: rv.this_update, next_update: rv.next_update } } : {}),
-    ...(c.leaked_with !== undefined ? { leakedWith: c.leaked_with } : {}),
     links: CHAIN.map((l) => linkOutcome(r, l.steps)),
   }
 }
@@ -101,9 +99,6 @@ export function newestInForce(certs: CertSummary[], now: string): CertSummary | 
 }
 
 const isRevoked = (c: CertSummary) => c.status === 'revoked' || !!c.revokedAt || !!c.revocationReason
-
-/** Whether a certificate counts as verified: its evidence is, and its key is not reported compromised. */
-export const isVerified = (c: CertSummary) => c.status === 'attested' && !leaked(c)
 
 /** Why no certificate is in force at `now`: "every certificate …". '' when one is, or there is none at all. */
 export function noneInForce(certs: CertSummary[], now: string): string {
@@ -121,18 +116,6 @@ export function envTone(certs: CertSummary[], ct: Tone, now: string): Tone {
 export function runningVersion(certs: CertSummary[], now: string): string {
   const why = noneInForce(certs, now)
   return why ? `None: ${why}` : newestInForce(certs, now)?.code || '—'
-}
-
-/**
- * The certificates the monitor finds to share the public key of one revoked for a
- * compromised key, by SHA-256, with its words for which. pcverify judges each
- * certificate alone, so its report does not say this.
- */
-function leaks(env: string): Map<string, string> {
-  const out = new Map<string, string>()
-  for (const c of [...(ctReport(env) ?? []), ...(historyReport(env) ?? [])])
-    if (c.status === 'key_compromised') for (const sha of shasOf(c)) out.set(sha, c.reason ?? '')
-  return out
 }
 
 /**
@@ -172,14 +155,8 @@ export function envReport(env: string): EnvReport {
   if (!existsSync(p)) return { env, domain, doc: null, certs: [], labels }
   const doc = JSON.parse(readFileSync(p, 'utf8')) as ReportDocument
   if (doc.domain !== domain) throw new Error(`${p} is for ${doc.domain}, not ${domain}`)
-  const leak = leaks(env)
   const revoked = revokedInCT(env)
-  doc.certificates = doc.certificates.map((found) => {
-    const c = withCT(found, revoked.get(found.cert_sha256))
-    const own = c.revocation?.state === 'revoked' && keyCompromised(c.revocation.reason)
-    const why = own ? undefined : leak.get(c.cert_sha256)
-    return why === undefined ? c : { ...c, leaked_with: why }
-  })
+  doc.certificates = doc.certificates.map((c) => withCT(c, revoked.get(c.cert_sha256)))
   // Newest first: the order a reader looks for.
   const certs = doc.certificates.map((c) => summarize(env, c, labels, doc.generated_at)).sort((a, b) => (a.issued < b.issued ? 1 : -1))
   return { env, domain, doc, certs, labels }

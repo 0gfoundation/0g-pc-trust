@@ -337,39 +337,30 @@ describe('the answer /check/ gives', () => {
     expect(after?.kind === 'at_time' && after.tone).toBe('warn')
   })
 
-  it('distrusts a verified certificate whose key another one was revoked for', () => {
-    const reason = 'same public key as cccc…, which is revoked by its CA on 2026-12-14 (keyCompromise)'
-    const shared = withBlue({ leakedWith: reason })
-    shared.history.mainnet = [...shared.history.mainnet!, { ...history[1]!, cert_sha256: 'sib', status: 'key_compromised', reason, not_before: '2027-02-01T00:00:00Z' }]
-    const a = lookup(shared, q('mainnet', '2026-12-12T00:00:00Z', null))
-    expect(a?.kind === 'at_time' && [a.tone, a.headline]).toEqual(['warn', 'Not every gateway certificate valid then can be trusted. A fingerprint tells which one you had.'])
-    const fp = lookup(shared, q('mainnet', '2026-12-12T00:00:00Z', 'blue'))
-    expect(fp?.kind === 'archived' && fp.notices.map((n) => n.text)).toEqual([expect.stringContaining(`reported compromised (${reason})`)])
-    const noTime = lookup(shared, q('mainnet', null, 'blue'))
-    expect(noTime?.kind === 'archived' && noTime.notices).toHaveLength(1)
-    const sib = lookup(shared, q('mainnet', null, 'sib'))
-    expect(sib?.kind === 'on_file' && [sib.tone, sib.headline]).toEqual(['bad', "This certificate's private key was reported compromised."])
-  })
-
-  it('says so when the key of a certificate revoked by then was compromised, by its own revocation or another', () => {
+  it('says so when the key of a certificate revoked by then was compromised', () => {
     const t = '2026-12-15T00:00:00Z'
-    const reason = 'same public key as cccc…, which is revoked by its CA on 2026-12-14 (keyCompromise)'
-    for (const extra of [{ revocationReason: 'cessationOfOperation', leakedWith: reason }, { revocationReason: 'keyCompromise' }]) {
-      const d = withBlue({ status: 'revoked', revokedAt: REVOKED, ...extra })
-      const a = lookup(d, q('mainnet', t, null))
-      expect(a?.kind === 'at_time' && [a.revoked.map((c) => c.sha), a.tone]).toEqual([['blue'], 'warn'])
-      expect(a?.kind === 'at_time' && a.text).toContain('The private key of that certificate has been reported compromised.')
-      const archive = lookup({ ...d, history: {} }, q('mainnet', t, null))
-      expect(archive?.kind === 'archived_at_time' && [archive.tone, archive.text]).toEqual(['warn', expect.stringContaining('The private key of that certificate has been reported compromised.')])
-    }
-    const fp = lookup(withBlue({ status: 'revoked', revokedAt: REVOKED, revocationReason: 'cessationOfOperation', leakedWith: reason }), q('mainnet', t, 'blue'))
-    expect(fp?.kind === 'archived' && fp.notices.map((n) => n.text)).toEqual([
-      `This certificate's private key was reported compromised (${reason}).`,
-      expect.stringContaining('By that time the CA had revoked this certificate'),
-    ])
+    const d = withBlue({ status: 'revoked', revokedAt: REVOKED, revocationReason: 'keyCompromise' })
+    const a = lookup(d, q('mainnet', t, null))
+    expect(a?.kind === 'at_time' && [a.revoked.map((c) => c.sha), a.tone]).toEqual([['blue'], 'warn'])
+    expect(a?.kind === 'at_time' && a.text).toContain('The private key of that certificate has been reported compromised.')
+    const archive = lookup({ ...d, history: {} }, q('mainnet', t, null))
+    expect(archive?.kind === 'archived_at_time' && [archive.tone, archive.text]).toEqual(['warn', expect.stringContaining('The private key of that certificate has been reported compromised.')])
   })
 
-  it('says of a certificate not archived whether it or the one with its key was revoked', () => {
+  it('never calls a certificate that is not archived good once its key is compromised', () => {
+    const d = withBlue({})
+    const reason = 'revoked by its CA on 2026-12-14 (keyCompromise), as Cert Spotter reports; known: failover (non-TEE)'
+    d.history.mainnet = [...d.history.mainnet!, { ...history[1]!, cert_sha256: 'failover', status: 'key_compromised', revoked: true, revocation: { time: REVOKED, reason: 'keyCompromise' }, reason }]
+    const a = lookup(d, q('mainnet', '2026-12-12T00:00:00Z', 'failover'))
+    expect(a?.kind === 'on_file' && [a.tone, a.headline]).toEqual(['bad', "This certificate's private key was reported compromised."])
+    expect(a?.kind === 'on_file' && a.text).toBe(`Someone else may hold the key, and since when is not known, so a connection that used it is not to be trusted, whenever it was made. Why: ${reason}.`)
+    // Not "since the revocation" as well.
+    expect(a?.kind === 'on_file' && a.notices).toEqual([])
+    const byTime = lookup(d, q('mainnet', '2026-12-12T00:00:00Z', null))
+    expect(byTime?.kind === 'at_time' && [byTime.tone, byTime.others.some((c) => c.cert_sha256 === 'failover')]).toEqual(['bad', true])
+  })
+
+  it('says of a certificate not archived that it was revoked, and when', () => {
     const answer = (status: CTStatus, revoked: boolean) => {
       const d = withBlue({})
       d.history.mainnet = [...d.history.mainnet!, { ...history[1]!, cert_sha256: 'sib', status, revoked, reason: 'why' }]
@@ -377,7 +368,6 @@ describe('the answer /check/ gives', () => {
       return a?.kind === 'on_file' ? a : null
     }
     expect(answer('revoked', true)?.headline).toBe('Its CA has revoked this certificate, which has the key of a certificate obtained inside a gateway machine.')
-    expect(answer('revoked', false)?.headline).toBe('This certificate has the key of a gateway certificate that its CA has revoked.')
     expect(answer('revoked', true)?.notices).toEqual([])
     const when = (t: string | null) => {
       const d = withBlue({})

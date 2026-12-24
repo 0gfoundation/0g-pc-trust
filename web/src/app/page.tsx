@@ -7,7 +7,7 @@ import { chainValues, TrustChain } from '@/components/TrustChain'
 import { EnvBlock, Kicker, StatusIcon } from '@/components/ui'
 import { NEW_TAB, PC, PCVERIFY_REPO } from '@/lib/links'
 import { certView } from '@/lib/ct'
-import { allReports, buildInputs, ctReport, envTone, isVerified, newestInForce, noneInForce, runningVersion, type EnvReport } from '@/lib/reports'
+import { allReports, buildInputs, ctReport, envTone, newestInForce, noneInForce, runningVersion, type EnvReport } from '@/lib/reports'
 import { environments } from '@/lib/site'
 import { CHAIN_CLAIM, primaryRecord } from '@/lib/verdict'
 
@@ -113,7 +113,7 @@ function Stats({ r, fallback }: { r: EnvReport; fallback: string }) {
     <>
       <div className="stats">
         <Stat n={String(v ? v.valid : r.certs.length)} label={v ? 'Valid certificates' : 'Archived certificates'} />
-        <Stat n={String(v ? v.verified : r.certs.filter(isVerified).length)} label="Verified in a TEE" />
+        <Stat n={String(v ? v.verified : r.certs.filter((c) => c.status === 'attested').length)} label="Verified in a TEE" />
         <Stat n={checked ? checked.slice(11, 16) : '—'} label={checked ? `Last check · ${checked.slice(0, 10)} UTC` : 'Last check'} />
       </div>
       {checked ? <Stale at={checked} /> : null}
@@ -214,12 +214,12 @@ function Stat({ n, label }: { n: string; label: string }) {
 function countText(certs: EnvReport['certs']): string {
   if (!certs.length) return 'no results yet'
   const by = new Map<string, number>()
-  for (const c of certs) if (!isVerified(c)) by.set(c.label, (by.get(c.label) ?? 0) + 1)
+  for (const c of certs) if (c.status !== 'attested') by.set(c.label, (by.get(c.label) ?? 0) + 1)
   return ['verified', ...[...by].map(([label, n]) => `${n} ${label.toLowerCase()}`)].join(' · ')
 }
 
 function EnvCard({ r, hasRegistry, now }: { r: EnvReport; hasRegistry: boolean; now: string }) {
-  const ok = r.certs.filter(isVerified).length
+  const ok = r.certs.filter((c) => c.status === 'attested').length
   const ct = ctReport(r.env)
   const v = ct ? certView(ct, r.certs, buildInputs()?.built_at || r.doc?.generated_at || '') : null
   // A certificate nothing explains outweighs every archived one that verifies.

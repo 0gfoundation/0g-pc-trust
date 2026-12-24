@@ -3,6 +3,8 @@ package ct
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -26,7 +28,7 @@ func TestApplyVerdicts(t *testing.T) {
 	known := []KnownCert{{CertSHA256: "c-failover", Label: "failover (non-TEE)"}}
 	v := Verdicts{"c-ok": {Status: "attested"}, "c-bad": {Status: "attestation_failed"}, "c-partial": {Status: "attestation_incomplete"}}
 
-	rs := ApplyVerdicts(Classify(domain, iss, idx, known), idx, v, day("2026-12-25"))
+	rs := ApplyVerdicts(Classify(domain, iss, idx, known), idx, v)
 	want := map[string]Status{
 		"c-ok": Attested, "c-bad": BundleFailed, "c-partial": BundleIncomplete, "c-gone": BundleIncomplete,
 		"c-renewed": Attested, "c-renewed-bad": BundleFailed, "c-failover": Known, "c-rogue": Unexplained,
@@ -79,13 +81,14 @@ func TestApplyVerdictsRevoked(t *testing.T) {
 		{"the precertificate of ours", "ours-pre", "k1", "t1", Revoked, "pcverify: " + on + " for ours…, the same certificate"},
 		{"the precertificate of a live one, beside a revoked one", "live-pre", "k4", "t4", Attested, "pcverify: attested for live…, the same certificate"},
 		{"the precertificate of a failing one, beside a live one", "failed-pre", "k4", "t5", BundleFailed, "pcverify: attestation_failed for failed-too…, the same certificate"},
-		{"another certificate for a revoked one's key", "sibling", "k1", "t9", BundleIncomplete, "same public key as ours…, which is " + on + "; this certificate is not known to be revoked"},
-		{"the same beside a live one", "sibling4", "k4", "t9", BundleIncomplete, "same public key as ours…, which is " + on + "; this certificate is not known to be revoked"},
-		{"no tbs_sha256 matches none", "no-tbs", "k1", "", BundleIncomplete, "same public key as ours…, which is " + on + "; this certificate is not known to be revoked"},
+		// The bundle shows whose the key is; the revocation is the other certificate's.
+		{"another certificate for a revoked one's key", "sibling", "k1", "t9", Attested, "pcverify: " + on + " for ours…, same public key"},
+		{"the same beside a live one", "sibling4", "k4", "t9", Attested, "pcverify: attested for live…, same public key"},
+		{"no tbs_sha256 matches none", "no-tbs", "k1", "", Attested, "pcverify: " + on + " for ours…, same public key"},
 		{"another certificate for a failing one's key", "sibling2", "k2", "t9", BundleFailed, "pcverify: attestation_failed, and " + on + " for failed…, same public key"},
 	} {
 		iss := []Issuance{{CertSHA256: c.cert, PubkeySHA256: c.key, TBSSHA256: c.tbs, DNSNames: []string{domain}, NotBefore: day("2026-12-08")}}
-		rs := ApplyVerdicts(Classify(domain, iss, idx, nil), idx, v, day("2026-12-25"))
+		rs := ApplyVerdicts(Classify(domain, iss, idx, nil), idx, v)
 		if rs[0].Status != c.status || rs[0].Reason != c.reason {
 			t.Errorf("%s: %s (%s), want %s (%s)", c.name, rs[0].Status, rs[0].Reason, c.status, c.reason)
 		}
@@ -99,7 +102,7 @@ func TestApplyVerdictsRevoked(t *testing.T) {
 }
 
 // The reason decides how a revocation is reported: only the one certrevoke gives is
-// expected, and a compromised key is an alert for every certificate that has it.
+// expected, and a compromised key is an alert.
 func TestApplyVerdictsRevocationReason(t *testing.T) {
 	revoked := func(status, reason string) Verdict {
 		return Verdict{Status: status, Revoked: true, RevokedAt: "2026-12-24T03:27:18Z", RevocationReason: reason}
@@ -107,11 +110,10 @@ func TestApplyVerdictsRevocationReason(t *testing.T) {
 	v := Verdicts{
 		"routine": revoked("revoked", "cessationOfOperation"), "unspecified": revoked("revoked", "unspecified"), "superseded": revoked("revoked", "superseded"),
 		"leaked": revoked("revoked", "keyCompromise"), "leaked-partial": revoked("attestation_incomplete", "keyCompromise"), "leaked-failed": revoked("attestation_failed", "keyCompromise"),
-		"same-key": {Status: "attested"}, "same-key-failed": {Status: "attestation_failed"},
 	}
 	idx := Index{Certs: map[string]int{}, SPKIs: map[string]bool{}, SPKICerts: map[string][]string{}, TBS: map[string]string{}}
 	for c, key := range map[string]string{
-		"routine": "k1", "unspecified": "k2", "superseded": "k3", "leaked": "k4", "same-key": "k4", "same-key-failed": "k4", "leaked-partial": "k5", "leaked-failed": "k6",
+		"routine": "k1", "unspecified": "k2", "superseded": "k3", "leaked": "k4", "leaked-partial": "k5", "leaked-failed": "k6",
 	} {
 		idx.Certs[c], idx.SPKIs[key], idx.TBS[c] = 1, true, "t-"+c
 		idx.SPKICerts[key] = append(idx.SPKICerts[key], c)
@@ -132,14 +134,9 @@ func TestApplyVerdictsRevocationReason(t *testing.T) {
 		{"leaked-partial", "k5", "", KeyCompromised, "pcverify: attestation_incomplete, and " + leak, true, false},
 		// Its evidence fails: that it is not ours is the alert.
 		{"leaked-failed", "k6", "", BundleFailed, "pcverify: attestation_failed, and " + leak, true, false},
-		// Others with the leaked key: not archived, archived and verified, or failing.
-		{"sibling", "k4", "t9", KeyCompromised, "same public key as leaked…, which is " + leak, true, false},
-		{"same-key", "k4", "", KeyCompromised, "same public key as leaked…, which is " + leak, true, false},
-		{"same-key-failed", "k4", "", BundleFailed, "pcverify: attestation_failed", true, false},
-		{"sibling-of-failed", "k6", "t9", KeyCompromised, "same public key as leaked-failed…, which is " + leak, true, false},
 	} {
 		iss := []Issuance{{CertSHA256: c.cert, PubkeySHA256: c.key, TBSSHA256: c.tbs, DNSNames: []string{domain}, NotBefore: day("2026-12-08")}}
-		rs := ApplyVerdicts(Classify(domain, iss, idx, nil), idx, v, day("2026-12-25"))
+		rs := ApplyVerdicts(Classify(domain, iss, idx, nil), idx, v)
 		if rs[0].Status != c.status || rs[0].Reason != c.reason {
 			t.Errorf("%s: %s (%s), want %s (%s)", c.cert, rs[0].Status, rs[0].Reason, c.status, c.reason)
 		}
@@ -154,41 +151,76 @@ func TestApplyVerdictsRevocationReason(t *testing.T) {
 	}
 }
 
-// A certificate with a revoked one's key is worth a look only while it is in force.
-func TestApplyVerdictsRevokedKeyOver(t *testing.T) {
-	gone := Verdict{Status: "revoked", Revoked: true, RevokedAt: "2026-12-24T03:27:18Z", RevocationReason: "cessationOfOperation"}
+// A certificate that is not archived and was revoked itself is as good as the bundles
+// for its key: only one that verifies makes it ours, and the revocation expected.
+func TestApplyVerdictsRevokedByKey(t *testing.T) {
 	idx := Index{
-		Certs: map[string]int{"gone": 1, "live": 1, "part": 1, "bad": 1}, SPKIs: map[string]bool{"k1": true, "k2": true, "k3": true, "k4": true, "k5": true},
-		SPKICerts: map[string][]string{"k1": {"gone"}, "k2": {"gone", "live"}, "k3": {"part"}, "k4": {"bad"}, "k5": {"live"}}, TBS: map[string]string{},
+		Certs: map[string]int{"gone": 1, "live": 1, "unread": 1, "part": 1, "bad": 1}, SPKIs: map[string]bool{"k1": true, "k2": true, "k3": true, "k4": true, "k5": true, "k6": true},
+		SPKICerts: map[string][]string{"k1": {"gone"}, "k2": {"live"}, "k3": {"part"}, "k4": {"bad"}, "k5": {"unread"}, "k6": {"unreported"}}, TBS: map[string]string{},
 	}
 	v := Verdicts{
-		"gone": gone, "live": {Status: "attested"}, "bad": {Status: "attestation_failed", Revoked: true, RevocationReason: "unspecified"},
-		"part": {Status: "attestation_incomplete", Revoked: true, RevokedAt: "2026-12-24T03:27:18Z", RevocationReason: "cessationOfOperation"},
+		"gone": {Status: "revoked", passes: true, Revoked: true, RevocationReason: ReasonRoutine}, "live": {Status: "attested", passes: true},
+		"unread": {Status: "attestation_incomplete", passes: true}, "part": {Status: "attestation_incomplete"}, "bad": {Status: "attestation_failed"},
 	}
-	now := day("2026-12-25")
 	for _, c := range []struct {
-		name     string
-		key      string
-		revoked  bool
-		notAfter string
-		status   Status
+		name, key, reason string
+		status            Status
 	}{
-		{"in force", "k1", false, "2027-03-01", BundleIncomplete},
-		{"revoked itself", "k1", true, "2027-03-01", Revoked},
-		// Revoked, but nothing verified shows its key is ours.
-		{"revoked itself, the evidence incomplete", "k3", true, "2027-03-01", BundleIncomplete},
-		{"revoked itself, the evidence failing", "k4", true, "2027-03-01", BundleFailed},
-		{"revoked itself, beside a live one", "k5", true, "2027-03-01", Revoked},
-		{"expired", "k1", false, "2026-12-24", Revoked},
-		{"expired, beside a live one", "k2", false, "2026-12-24", Attested},
+		{"beside a revoked one", "k1", ReasonRoutine, Revoked},
+		{"beside a live one", "k2", ReasonRoutine, Revoked},
+		{"the evidence incomplete", "k3", ReasonRoutine, BundleIncomplete},
+		{"the evidence failing", "k4", ReasonRoutine, BundleFailed},
+		{"only the CRL of the archived one unread", "k5", ReasonRoutine, Revoked},
+		{"no verdict", "k6", ReasonRoutine, BundleIncomplete},
+		{"its key compromised", "k2", ReasonKeyCompromise, KeyCompromised},
+		{"its key compromised, the evidence incomplete", "k3", ReasonKeyCompromise, KeyCompromised},
+		{"its key compromised, the evidence failing", "k4", ReasonKeyCompromise, BundleFailed},
+		{"its key compromised, no verdict", "k6", ReasonKeyCompromise, KeyCompromised},
 	} {
-		iss := []Issuance{{CertSHA256: "sibling", PubkeySHA256: c.key, DNSNames: []string{domain}, Revoked: c.revoked, Revocation: &Revocation{Reason: ReasonRoutine}, NotBefore: day("2026-12-01"), NotAfter: day(c.notAfter)}}
-		rs := ApplyVerdicts(Classify(domain, iss, idx, nil), idx, v, now)
+		iss := []Issuance{{CertSHA256: "sibling", PubkeySHA256: c.key, DNSNames: []string{domain}, Revoked: true, Revocation: &Revocation{Reason: Reason(c.reason)}, NotBefore: day("2026-12-01")}}
+		rs := ApplyVerdicts(Classify(domain, iss, idx, nil), idx, v)
 		if rs[0].Status != c.status {
 			t.Errorf("%s: %s (%s), want %s", c.name, rs[0].Status, rs[0].Reason, c.status)
 		}
-		if got := len(Warnings(rs)) > 0; got != (c.status == BundleIncomplete) || (len(Failing(rs)) > 0) != (c.status == BundleFailed) {
-			t.Errorf("%s: warns %v, fails %v", c.name, got, len(Failing(rs)) > 0)
+	}
+}
+
+// A certificate revoked for a compromised key is an alert whatever else accounts for
+// it, with verdicts or without: most browsers go on accepting it.
+func TestKeyCompromisedWhateverExplainsIt(t *testing.T) {
+	idx := Index{Certs: map[string]int{"ours": 1}, SPKIs: map[string]bool{"k1": true}, SPKICerts: map[string][]string{"k1": {"ours"}}, TBS: map[string]string{}}
+	known := []KnownCert{{CertSHA256: "failover", Label: "failover (non-TEE)"}}
+	v := Verdicts{"ours": {Status: "attested", passes: true}}
+	const how = "revoked by its CA on 2026-12-24 (keyCompromise), as Cert Spotter reports; "
+	for _, c := range []struct {
+		cert, key, name string
+		// Not revoked for that: without verdicts and with them.
+		plain, verified Status
+		// Revoked for it: the reason without verdicts and with them. Unexplained is an alert as it is.
+		reason, verifiedReason string
+	}{
+		{"ours", "k1", domain, BundleUnverified, Revoked, how + "bundle_unverified", "pcverify: attested; revoked by its CA on 2026-12-24 (keyCompromise), as Cert Spotter reports"},
+		{"failover", "k2", domain, Known, Known, how + "known: failover (non-TEE)", how + "known: failover (non-TEE)"},
+		{"wild", "k3", "*.0g.ai", WildcardGap, WildcardGap, how + "wildcard_gap: *.0g.ai", how + "wildcard_gap: *.0g.ai"},
+		{"rogue", "k4", domain, Unexplained, Unexplained, "", ""},
+	} {
+		run := func(reason Reason) (plain, verified Result) {
+			rs := Classify(domain, []Issuance{{CertSHA256: c.cert, PubkeySHA256: c.key, DNSNames: []string{c.name}, Revoked: true, Revocation: &Revocation{Time: "2026-12-24T03:27:18Z", Reason: reason}}}, idx, known)
+			return rs[0], ApplyVerdicts(rs, idx, v)[0]
+		}
+		if p, w := run(ReasonRoutine); p.Status != c.plain || w.Status != c.verified {
+			t.Errorf("%s, routine: %s, %s, want %s, %s", c.cert, p.Status, w.Status, c.plain, c.verified)
+		}
+		want := KeyCompromised
+		if c.plain == Unexplained {
+			want = Unexplained
+		}
+		p, w := run(ReasonKeyCompromise)
+		if p.Status != want || p.Reason != c.reason || w.Status != want || w.Reason != c.verifiedReason {
+			t.Errorf("%s, its key compromised: %s (%s), %s (%s)", c.cert, p.Status, p.Reason, w.Status, w.Reason)
+		}
+		if len(Failing([]Result{p, w})) != 2 {
+			t.Errorf("%s, its key compromised: no alert", c.cert)
 		}
 	}
 }
@@ -239,7 +271,7 @@ func TestApplyVerdictsCertSpotterRevocation(t *testing.T) {
 			iss = append(iss, is)
 		}
 		out := map[string]Result{}
-		for _, r := range ApplyVerdicts(Classify(domain, iss, idx, nil), idx, v, day("2026-12-25")) {
+		for _, r := range ApplyVerdicts(Classify(domain, iss, idx, nil), idx, v) {
 			out[r.CertSHA256] = r
 		}
 		return out
@@ -247,19 +279,15 @@ func TestApplyVerdictsCertSpotterRevocation(t *testing.T) {
 	at := "2026-12-24T03:27:18Z"
 	leaked := &Revocation{Time: at, Reason: ReasonKeyCompromise}
 
-	// The key is what is compromised: archived or not, every certificate with it is.
-	for _, c := range []string{"sib", "a", "pre-a"} {
-		got := run(c, leaked)
-		for _, x := range []string{"a", "b", "sib", "pre-a"} {
-			if got[x].Status != KeyCompromised || len(Failing([]Result{got[x]})) != 1 {
-				t.Errorf("%s revoked for keyCompromise: %s is %s (%s)", c, x, got[x].Status, got[x].Reason)
+	// The same issuance is compromised with it, and no other.
+	for c, same := range map[string][]string{"sib": {"sib"}, "a": {"a", "pre-a"}, "pre-a": {"a", "pre-a"}} {
+		for x, r := range run(c, leaked) {
+			if want := slices.Contains(same, x); (r.Status == KeyCompromised) != want {
+				t.Errorf("%s revoked for keyCompromise: %s is %s (%s)", c, x, r.Status, r.Reason)
 			}
 		}
-		if got["part"].Status != BundleIncomplete {
-			t.Errorf("another key: %+v", got["part"])
-		}
 	}
-	if got := run("sib", leaked)["sib"].Reason; got != "revoked by its CA on 2026-12-24 (keyCompromise), as Cert Spotter reports; same public key as an archived certificate" {
+	if got := run("sib", leaked)["sib"].Reason; !strings.HasPrefix(got, "revoked by its CA on 2026-12-24 (keyCompromise), as Cert Spotter reports; pcverify: attested for ") {
 		t.Errorf("reason %q", got)
 	}
 

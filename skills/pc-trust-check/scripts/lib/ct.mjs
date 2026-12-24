@@ -4,7 +4,7 @@
 // included, each sorted by what explains it. The same check 0g-pc-records runs on
 // its archive; CI (.github/workflows/web.yml) runs it at build time. Pure, so client
 // components can import it.
-import { leaked, resultOf, worstTone } from './verdict.mjs';
+import { keyCompromised, resultOf, worstTone } from './verdict.mjs';
 export const CT_STATUS = {
     attested: { label: 'Archived, verified', tone: 'ok' },
     revoked: { label: 'Archived, revoked', tone: 'off' },
@@ -71,7 +71,7 @@ export function expiredAt(c, now) {
 }
 /** The group an archived certificate belongs in by pcverify's verdict, where CT does not list it. */
 export function groupOfArchived(c) {
-    if (leaked(c))
+    if (keyCompromised(c.revocationReason))
         return 'attention';
     return c.status === 'attested' ? 'verified' : c.status === 'revoked' ? 'revoked' : 'attention';
 }
@@ -97,6 +97,6 @@ export function certView(ct, archived, now) {
         verified: t.by.verified + pendingIn('verified').length,
         revoked: t.by.revoked + pendingIn('revoked').length,
         attention: t.alerts.length + pendingBad.length,
-        tone: worstTone([t.tone, ...pendingBad.map((c) => resultOf(c.status, !!c.revokedAt, c.revocationReason, c.leakedWith).tone)]),
+        tone: worstTone([t.tone, ...pendingBad.map((c) => resultOf(c.status, !!c.revokedAt, c.revocationReason).tone)]),
     };
 }

@@ -214,18 +214,18 @@ Each certificate gets one status:
 | Status | Meaning | Fails the run |
 | --- | --- | --- |
 | `bundle_unverified` | a bundle for its certificate, or for a certificate with the same public key, is on file; **not** evidence it came from a CVM (see above). Only without `-verified` | no |
-| `attested` | as above, and pcverify verified it: its own bundle, or else the best verdict among the bundles of certificates with the same public key | no |
+| `attested` | as above, and pcverify verified it: its own bundle, or else the best among the bundles of certificates with the same public key, whether or not those have been revoked | no |
 | `revoked` | as `attested`, and its CA has revoked it since (by pcverify or by Cert Spotter, whichever knows): ours, and dealt with | no; printed as `WARN:` unless the reason is `cessationOfOperation`, the one `certrevoke` gives |
-| `key_compromised` | its CA revoked it, or another certificate with the same public key, archived or not, with the reason `keyCompromise` (by pcverify or by Cert Spotter): someone else may hold the private key | **yes** |
-| `bundle_incomplete` | as above, but pcverify could not finish (or reported nothing for it); or the certificate shares its key with a revoked one, has not expired, and is not known to be revoked itself | no; printed as `WARN:` |
+| `key_compromised` | its CA revoked it with the reason `keyCompromise` (by pcverify or by Cert Spotter), whatever else explains it, `known` and wildcard certificates included: someone else may hold the private key, and most browsers accept the certificate until it expires | **yes**, until it expires |
+| `bundle_incomplete` | as above, but pcverify could not finish (or reported nothing for it) | no; printed as `WARN:` |
 | `bundle_failed` | as above, and pcverify's verdict is `attestation_failed` or `no_record`, revoked or not | **yes** |
 | `known` | listed in `ct/<domain>.json`, with a label shown publicly | no |
 | `wildcard_gap` | a wildcard certificate covering the domain, a documented gap ([trust model](../docs/trust-model.md#known-gaps)) | no |
 | `unexplained` | none of the above | **yes** |
 
 `-verified <file>` reads the output of `pcverify cert -all -json` over the same
-archive and replaces `bundle_unverified` with one of the five statuses after it. A certificate
-that is an archived one's precertificate takes that one's verdict.
+archive and replaces `bundle_unverified` with one of the five statuses after it. A
+certificate that is an archived one's precertificate takes that one's verdict.
 It cannot be combined with `-write-baseline`: a baseline lists only `unexplained`
 certificates, never one whose evidence fails.
 
@@ -368,10 +368,9 @@ The JSON report adds, per entry:
 
 The history does not record revocation, so `revoked` is `true` there only for an
 issuance a report given with `-listed` (repeatable) lists as revoked, with when and why
-(`revocation`): the live
-check's, and an earlier one of this list for a certificate that has expired since.
-Without it the same certificate can be `revoked` in the live check and
-`bundle_incomplete` here.
+(`revocation`): the live check's, and an earlier one of this list for a certificate that
+has expired since. Without it a certificate whose revocation only Cert Spotter reports is
+`revoked` in the live check and `attested` here.
 
 A history record that does not load fails the run, and the report lists the rest;
 an alert fails it as in the live check, so the exit status alone does not say
@@ -392,6 +391,12 @@ be incomplete. The verification website says so for such a moment.
 - **Short-lived CVMs.** A CVM that obtains a certificate and is gone before the
   next run is never archived and shows up the same way. Triggering the workflow
   after each deploy narrows the window.
+- **One key, one certificate.** A revocation counts for the certificate it is of, not
+  for others with the same public key, even when the key was compromised. The gateway
+  generates a new key for every certificate (dstack-ingress's certbot neither reuses one
+  on renewal nor, without `DETERMINISTIC_TLS_KEY`, derives it), so no two share one. A
+  deployment whose certificates keep one key, as a KMS-derived one does, needs a rule for
+  this first.
 - **Wildcard certificates** are reported but do not fail the run, because they are
   a known gap until the gateway's name is no longer covered by them.
 - **Unauthenticated Cert Spotter use is rate limited.** One query every 15 minutes
