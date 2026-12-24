@@ -20,7 +20,8 @@ registry/
     ├── os-image/…          OS_IMAGE files
     ├── gateway/…           GATEWAY files
     ├── provider-os-image/… PROVIDER_OS_IMAGE files
-    └── provider/<operator>/<deployment>-<hash>.json   PROVIDER_COMPOSE files
+    ├── provider/<operator>/<deployment>-<hash>.json   PROVIDER_COMPOSE files
+    └── provider-teetls/<line>-<hash>.json             PROVIDER_TEETLS_COMPOSE files
 ```
 
 Each line of `records.json` is one record:
@@ -30,6 +31,7 @@ Each line of `records.json` is one record:
 {"kind": "GATEWAY", "version": "release-2026.12.03.1", "file": "gateway/release-2026.12.03.1.json"}
 {"kind": "PROVIDER_COMPOSE", "version": "glm-5.3-26314ed0", "file": "provider/0g-foundation/glm-5.3-26314ed0.json", "provider": "0x…"}
 {"kind": "PROVIDER_OS_IMAGE", "version": "dstack-nvidia-0.5.15", "file": "provider-os-image/dstack-nvidia-0.5.15.json"}
+{"kind": "PROVIDER_TEETLS_COMPOSE", "version": "<line>-<hash>", "file": "provider-teetls/<line>-<hash>.json"}
 ```
 
 - **What decides trust** is the file's content (its digest is computed from it, never
@@ -247,12 +249,93 @@ observes (counted, logged, alerted on; routing unchanged) unless `-provider-enfo
 on, which is to be turned on once every provider routed to has a record.
 `pcverify -provider 0x… -registry <environment>` makes the same lookup.
 
+## TeeTLS line (`PROVIDER_TEETLS_COMPOSE`)
+
+The compose of a TeeTLS line (0g-serving-broker `api/teetls`): a forwarder 0G runs in a
+CVM, which unseals a request and sends it on over HTTPS to an outside vendor. The vendor
+reads it in plaintext. Trusting a line is trusting 0G and the vendor it chose; what the
+record approves, and why it is a kind of its own, is in
+[contracts/README.md](../contracts/README.md#what-a-provider_teetls_compose-record-approves).
+Proposed by the provider admin.
+
+**No record of this kind yet.** 0g-serving-broker's `main` takes the vendors' domains from
+the environment variable `TEETLS_UPSTREAMS`, which fails check 3 below. The first record
+waits for the version that reads them from a contract.
+
+**The file**, `provider-teetls/<line>-<hash>.json`: the CVM's `app-compose.json`, byte for
+byte. `<line>` is the supply line's name in the router and `<hash>` the first 8 hex digits
+of the compose hash; use the same `<line>-<hash>` as the `version`. The line has no
+`provider`: it has no account in the InferenceServing contract.
+
+**Checked before merging:**
+
+1. **The file is what will run.** Its SHA-256 is the hash Phala Cloud's provision step
+   returned, or, for a CVM already running, the one its quote carries.
+2. **Its images are ours or reviewed.** Each is pinned by digest. `registry-check` checks
+   the images of `GATEWAY` records only, so check ours by hand:
+
+   ```sh
+   gh attestation verify oci://ghcr.io/0gfoundation/teetls@sha256:… \
+     --repo 0gfoundation/0g-serving-broker \
+     --signer-workflow 0gfoundation/0g-serving-broker/.github/workflows/teetls-publish.yml \
+     --source-ref refs/heads/main --deny-self-hosted-runners
+   ```
+
+   A third party's image that handles requests (New API) reads them in plaintext. It must
+   be on internal networks only, so that Egress is the one way out for plaintext.
+3. **The vendors' domains come from 0G's contract, and from nowhere else.** The record
+   does not name who runs the machine, and anyone can boot an approved compose, so this
+   is all that keeps an approved line from sending requests to a vendor 0G did not
+   choose. All of these must hold in the compose and the code it runs:
+   - Egress, inside the CVM, reads the contract itself. A list something outside reads
+     and passes in is an environment variable again.
+   - The contract's address, the chain id and the RPC URLs are literals in the compose or
+     the image, and the RPC is HTTPS. An RPC URL a variable can set can answer with any
+     domain.
+   - Egress sends a request only to a domain the contract lists, over TLS with the
+     certificate chain and the hostname verified. It reads the list again while running,
+     so that a domain taken off it stops being used without a restart.
+   - When it cannot read the contract, or its last reading is too old, it refuses
+     requests. It never falls back to a variable.
+4. **`allowed_envs` is accounted for**, as for any compose (above). Beyond check 3, none of
+   its variables may name a contract, a chain, an RPC or a proxy, or turn on logging of
+   requests.
+5. **The OS image** is a `PROVIDER_OS_IMAGE` record in force.
+
+**The description also states**, because the record does not say it and it can change
+later without a new record:
+
+- **the contract**: its chain and address, its verified source, and the domains it lists
+  now;
+- **who can change what it returns**: every account that can write the domains and, if the
+  contract is upgradeable, every account that can upgrade it, each with whether it is a
+  multisig. An upgrade can make the contract return any domain, so the upgrade key should
+  be held at least as strictly as the write key, and neither should be the key the model
+  API uses. These keys can redirect the plaintext, and the vendors' API keys with it;
+- **how a change shows**: the event a change of domain emits, and for an upgradeable
+  contract the proxy's `Upgraded` event (EIP-1967);
+- **the KMS**: its root public key and its owner. The key a line signs its answers with
+  comes from it, and the compose need not name it.
+
+**What needs a new record.** Anything in the compose: a new image, or a new variable (each
+vendor's API key is one, so a new vendor usually is). A domain changed in the contract
+does not.
+
+**Ending one.** To stop using a vendor, take its domain off the contract. To stop a line
+whose code or contract can no longer be trusted, the guardian revokes the compose record.
+
+**Where it is read: not yet.** The gateway's TeeTLS support
+([0g-pc-e2ee#296](https://github.com/0gfoundation/0g-pc-e2ee/pull/296)) checks a line
+against a compose hash in its own configuration. Until it reads these records, one here
+changes nothing the gateway does. The line's address comes from the router alone, and is
+not in the record.
+
 ## Provider OS image (`PROVIDER_OS_IMAGE`)
 
-The guest OS a provider CVM may boot: a list of its own, apart from `OS_IMAGE`, so
-that what providers run never widens what the gateway may boot (contracts/README.md,
-Which kind a new thing gets). Proposed by the provider admin, when a provider is to
-run an image the list lacks, and by us as dstack versions are adopted.
+The guest OS a provider CVM (a broker's or a TeeTLS line's) may boot: a list of its own,
+apart from `OS_IMAGE`, so that what providers run never widens what the gateway may boot
+(contracts/README.md, Which kind a new thing gets). Proposed by the provider admin, when
+a provider is to run an image the list lacks, and by us as dstack versions are adopted.
 
 **The file**, `provider-os-image/<image>.json`, has the fields of an `OS_IMAGE` file. An
 image on both lists has two files with the same content, and two records.
@@ -266,8 +349,9 @@ holds. `pcverify
 entry's registers are the file's; or it prints the registers when none matches.
 
 **What it approves**: that a provider on this image can be sealed to, as far as the OS
-goes. Nothing about what runs on it: that is the provider's `PROVIDER_COMPOSE` record.
-Retire an image once no provider routed to runs it.
+goes. Nothing about what runs on it: that is the provider's `PROVIDER_COMPOSE` record, or
+the TeeTLS line's `PROVIDER_TEETLS_COMPOSE` one. Retire an image once no provider routed
+to runs it.
 
 **Where it is read: not yet.** The gateway's hop 3 and `pcverify -provider` still check
 a provider's OS against that built-in list, and the gateway refuses a provider whose

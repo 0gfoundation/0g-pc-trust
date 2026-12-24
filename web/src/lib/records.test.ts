@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { DSTACK, PROVIDER_LIMIT, countStates, digestOf, foldRecords, groupByCode, groupRecords, kindInSection, platformName, providerOf, rawContentURL, recordId, scopeOf, splitProviders, stateOf } from './records'
+import { DSTACK, KINDS, PROVIDER_LIMIT, countStates, digestOf, foldRecords, groupByCode, groupRecords, kindInSection, kindOf, platformName, providerOf, rawContentURL, recordId, scopeOf, splitProviders, stateOf } from './records'
 
 const file = (p: string) => new Uint8Array(readFileSync(new URL(`../../../registry/staging/${p}`, import.meta.url)))
 
@@ -24,6 +24,19 @@ describe('digestOf', () => {
     const d = digestOf(3, f)
     expect(d).toBe(digestOf(1, f))
     expect(recordId(3, DSTACK, d, scopeOf())).not.toBe(recordId(1, DSTACK, d, scopeOf()))
+  })
+  it('PROVIDER_TEETLS_COMPOSE: kind 4, the compose rule, its own id', () => {
+    expect(kindOf('PROVIDER_TEETLS_COMPOSE')).toBe(4)
+    const f = file('gateway/release-2026.12.03.1.json')
+    const d = digestOf(4, f)
+    expect(d).toBe(digestOf(0, f))
+    const ids = [0, 2, 4].map((k) => recordId(k, DSTACK, d, scopeOf()))
+    expect(new Set(ids).size).toBe(3)
+  })
+  it('has a rule for every kind this page names', () => {
+    const f = file('os-image/dstack-0.6.5.json')
+    for (const k of KINDS.keys()) expect(digestOf(k, f)).toMatch(/^0x[0-9a-f]{64}$/)
+    expect(() => digestOf(KINDS.length, f)).toThrow(/no digest rule/)
   })
   it('refuses OS measurements that are not 96 lowercase hex digits', () => {
     const bad = new TextEncoder().encode(JSON.stringify({ mrtd: 'AB', rtmr1: '', rtmr2: '' }))
@@ -96,13 +109,15 @@ describe('providerOf', () => {
 
 describe('groupRecords', () => {
   it('groups by side and kind, newest first, folding what is retired', () => {
-    // Published in this order: OS, provider code, gateway, provider OS, provider code, gateway again (the first retired), OS again.
+    // Published in this order: OS, provider code, gateway, provider OS, TeeTLS code, provider code, TeeTLS code again (the first retired), gateway again (the first retired), OS again.
     const sections = groupRecords(
       [
         rec('os1', 1, 10n),
         rec('pa', 2, 20n),
         rec('gw1', 0, 30n, { ret: 50n }),
         rec('pos', 3, 35n),
+        rec('tls1', 4, 36n, { ret: 45n }),
+        rec('tls2', 4, 45n),
         rec('pb', 2, 40n),
         rec('gw2', 0, 50n),
         rec('new', 9, 70n),
@@ -112,7 +127,7 @@ describe('groupRecords', () => {
     )
     expect(sections.map((s) => [s.title, s.groups.map((g) => [kindInSection(g.kind), ids(g.shown), ids(g.folded)])])).toEqual([
       ['Gateway', [['Code', ['gw2'], ['gw1']], ['OS image', ['os2', 'os1'], []]]],
-      ['Provider', [['OS image', ['pos'], []], ['Code', ['pb', 'pa'], []]]],
+      ['Provider', [['OS image', ['pos'], []], ['Code', ['pb', 'pa'], []], ['TeeTLS code', ['tls2'], ['tls1']]]],
       ['Other', [['kind 9', ['new'], []]]],
     ])
   })
