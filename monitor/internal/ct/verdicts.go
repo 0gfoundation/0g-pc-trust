@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 )
 
 // Statuses that replace BundleUnverified once pcverify's verdicts are applied
@@ -13,8 +14,15 @@ const (
 	// certificate with the same public key: Intel's signature, the binding to the
 	// certificate, and approved code and OS image.
 	Attested Status = "attested"
-	// BundleFailed: the bundles on file do not verify. A bundle anyone could have
-	// filed explains nothing, so this fails the check like Unexplained.
+	// Revoked: as Attested, and its CA has since revoked the certificate, as happens
+	// when the release it ran is retired (0g-pc-e2ee GATEWAY-EVIDENCE.md §6.4). Ours,
+	// and dealt with: it does not fail the check. Only pcverify's `revoked` gives it,
+	// which needs a bundle that verifies: whoever hijacks the domain can revoke the
+	// certificate they obtained, and that must not silence the alert about it.
+	Revoked Status = "revoked"
+	// BundleFailed: the bundles on file do not verify, or are incomplete for a
+	// certificate its CA has revoked, which pcverify fails too. A bundle anyone could
+	// have filed explains nothing, so this fails the check like Unexplained.
 	BundleFailed Status = "bundle_failed"
 	// BundleIncomplete: pcverify could not finish (an unsupported quote, a source it
 	// could not read). Reported as a warning; it does not fail the check, so that a
@@ -22,9 +30,19 @@ const (
 	BundleIncomplete Status = "bundle_incomplete"
 )
 
-// Verdicts is pcverify's conclusion for each archived certificate, by cert_sha256:
-// attested, attestation_failed, attestation_incomplete or no_record.
-type Verdicts map[string]string
+// Verdict is pcverify's conclusion for one archived certificate.
+type Verdict struct {
+	// Status is attested, revoked, attestation_failed, attestation_incomplete or
+	// no_record.
+	Status string
+	// Revoked: its CA's CRL lists it, whatever Status says; RevokedAt (RFC 3339) and
+	// RevocationReason are the CRL's.
+	Revoked                     bool
+	RevokedAt, RevocationReason string
+}
+
+// Verdicts is pcverify's conclusion for each archived certificate, by cert_sha256.
+type Verdicts map[string]Verdict
 
 // LoadVerdicts reads the report of `pcverify cert -all -json`.
 func LoadVerdicts(path string) (Verdicts, error) {
@@ -36,6 +54,11 @@ func LoadVerdicts(path string) (Verdicts, error) {
 		Certificates []struct {
 			CertSHA256 string `json:"cert_sha256"`
 			Status     string `json:"status"`
+			Revocation *struct {
+				State     string `json:"state"`
+				RevokedAt string `json:"revoked_at"`
+				Reason    string `json:"reason"`
+			} `json:"revocation"`
 		} `json:"certificates"`
 	}
 	if err := json.Unmarshal(b, &doc); err != nil {
@@ -46,7 +69,11 @@ func LoadVerdicts(path string) (Verdicts, error) {
 		if c.CertSHA256 == "" || c.Status == "" {
 			return nil, fmt.Errorf("%s: a certificate without cert_sha256 or status", path)
 		}
-		v[c.CertSHA256] = c.Status
+		vd := Verdict{Status: c.Status}
+		if r := c.Revocation; r != nil && r.State == "revoked" {
+			vd.Revoked, vd.RevokedAt, vd.RevocationReason = true, r.RevokedAt, r.Reason
+		}
+		v[c.CertSHA256] = vd
 	}
 	return v, nil
 }
@@ -56,6 +83,13 @@ func LoadVerdicts(path string) (Verdicts, error) {
 // the best verdict among the archived certificates with that key: obtaining a
 // certificate for a key takes its private key, so an attested certificate shows the
 // key was held by an approved CVM. Other results are returned unchanged.
+//
+// Two of those matches are not about the key alone. A result that is the same
+// issuance as an archived certificate (its precertificate: idx.TBS) takes that
+// certificate's verdict, whatever others share the key. And a revocation is of one
+// certificate, not of its key: one with the key of a revoked certificate, itself not
+// known to be revoked, is BundleIncomplete, so that someone looks at it, since what
+// ended the first most likely ends it too.
 func ApplyVerdicts(rs []Result, idx Index, v Verdicts) []Result {
 	out := make([]Result, len(rs))
 	for i, r := range rs {
@@ -63,39 +97,85 @@ func ApplyVerdicts(rs []Result, idx Index, v Verdicts) []Result {
 		if r.Status != BundleUnverified {
 			continue
 		}
-		if s, ok := v[r.CertSHA256]; ok {
-			out[i].Status, out[i].Reason = fromVerdict(s), "pcverify: "+s
+		if vd, ok := v[r.CertSHA256]; ok {
+			out[i].Status, out[i].Reason = vd.status(), "pcverify: "+vd.String()
 			continue
 		}
-		best, from := Status(""), ""
-		for _, c := range idx.SPKICerts[r.PubkeySHA256] {
-			if s, ok := v[c]; ok && rank(fromVerdict(s)) > rank(best) {
-				best, from = fromVerdict(s), c
-			}
-		}
-		if best == "" {
-			out[i].Status, out[i].Reason = BundleIncomplete, "pcverify reported nothing for its bundles"
-			continue
-		}
-		out[i].Status, out[i].Reason = best, fmt.Sprintf("pcverify: %s for %.16s…, same public key", v[from], from)
+		out[i].Status, out[i].Reason = byKey(r, idx, v)
 	}
 	return out
 }
 
-func fromVerdict(s string) Status {
-	switch s {
+// byKey judges a certificate that is not archived itself by the archived ones with
+// its public key.
+func byKey(r Result, idx Index, v Verdicts) (Status, string) {
+	best, from, revoked := Status(""), "", ""
+	for _, c := range idx.SPKICerts[r.PubkeySHA256] {
+		vd, ok := v[c]
+		if !ok {
+			continue
+		}
+		if r.TBSSHA256 != "" && idx.TBS[c] == r.TBSSHA256 {
+			return vd.status(), fmt.Sprintf("pcverify: %s for %.16s…, the same certificate", vd, c)
+		}
+		if vd.Revoked {
+			revoked = c
+		}
+		if s := vd.status(); rank(s) > rank(best) {
+			best, from = s, c
+		}
+	}
+	switch {
+	case best == "":
+		return BundleIncomplete, "pcverify reported nothing for its bundles"
+	case revoked != "" && best != BundleFailed:
+		return BundleIncomplete, fmt.Sprintf("same public key as %.16s…, which is %s; this certificate is not known to be revoked", revoked, v[revoked].revocation())
+	}
+	return best, fmt.Sprintf("pcverify: %s for %.16s…, same public key", v[from], from)
+}
+
+// String is the verdict as a report shows it.
+func (v Verdict) String() string {
+	switch {
+	case !v.Revoked:
+		return v.Status
+	case v.Status == "revoked":
+		return v.revocation()
+	}
+	return v.Status + ", and " + v.revocation()
+}
+
+// revocation is the CA's revocation, for a Verdict that is Revoked.
+func (v Verdict) revocation() string {
+	s := "revoked by its CA"
+	if day, _, ok := strings.Cut(v.RevokedAt, "T"); ok {
+		s += " on " + day
+	}
+	if v.RevocationReason != "" {
+		s += " (" + v.RevocationReason + ")"
+	}
+	return s
+}
+
+func (v Verdict) status() Status {
+	switch v.Status {
 	case "attested":
 		return Attested
+	case "revoked":
+		return Revoked
 	case "attestation_failed", "no_record":
 		return BundleFailed
-	default: // attestation_incomplete, or a status this version does not know
-		return BundleIncomplete
 	}
+	// attestation_incomplete, or a status this version does not know.
+	if v.Revoked {
+		return BundleFailed
+	}
+	return BundleIncomplete
 }
 
 func rank(s Status) int {
 	switch s {
-	case Attested:
+	case Attested, Revoked:
 		return 3
 	case BundleIncomplete:
 		return 2

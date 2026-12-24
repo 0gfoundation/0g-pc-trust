@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"fmt"
 	"os"
@@ -70,21 +71,9 @@ func loadOnFile(root, domain string, archived []archive.Entry) (*onFile, error) 
 			continue
 		}
 		listed[sha] = true
-		p := filepath.Join(e.Dir, "bundle", bundle.CertName(domain))
-		pemChain, err := os.ReadFile(p)
+		leaf, tbs, err := archivedLeaf(e, domain)
 		if err != nil {
 			return nil, err
-		}
-		leaf, err := bundle.LeafCertificate(pemChain)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", p, err)
-		}
-		if sum := sha256.Sum256(leaf.Raw); hex.EncodeToString(sum[:]) != sha {
-			return nil, fmt.Errorf("%s: the leaf's SHA-256 is %x, the archive files it under %s", p, sum, sha)
-		}
-		tbs, err := cthistory.TBSSHA256(leaf.Raw)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", p, err)
 		}
 		is := ct.Issuance{
 			ID:           "archive",
@@ -103,6 +92,25 @@ func loadOnFile(root, domain string, archived []archive.Entry) (*onFile, error) 
 		f.archiveOnly++
 	}
 	return f, nil
+}
+
+// archivedLeaf is the leaf certificate archived with a bundle, and its tbs_sha256.
+func archivedLeaf(e archive.Entry, domain string) (leaf *x509.Certificate, tbs string, err error) {
+	p := filepath.Join(e.Dir, "bundle", bundle.CertName(domain))
+	pemChain, err := os.ReadFile(p)
+	if err != nil {
+		return nil, "", err
+	}
+	if leaf, err = bundle.LeafCertificate(pemChain); err != nil {
+		return nil, "", fmt.Errorf("%s: %w", p, err)
+	}
+	if sum := sha256.Sum256(leaf.Raw); hex.EncodeToString(sum[:]) != e.Summary.CertSHA256 {
+		return nil, "", fmt.Errorf("%s: the leaf's SHA-256 is %x, the archive files it under %s", p, sum, e.Summary.CertSHA256)
+	}
+	if tbs, err = cthistory.TBSSHA256(leaf.Raw); err != nil {
+		return nil, "", fmt.Errorf("%s: %w", p, err)
+	}
+	return leaf, tbs, nil
 }
 
 // annotate sets what only the files say on each result, ahead of
