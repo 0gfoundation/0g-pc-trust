@@ -275,11 +275,23 @@ of the compose hash; use the same `<line>-<hash>` as the `version`. The line has
    the images of `GATEWAY` records only, so check ours by hand:
 
    ```sh
-   gh attestation verify oci://ghcr.io/0gfoundation/teetls@sha256:… \
+   commit=$(gh attestation verify oci://ghcr.io/0gfoundation/teetls@sha256:… \
      --repo 0gfoundation/0g-serving-broker \
      --signer-workflow 0gfoundation/0g-serving-broker/.github/workflows/teetls-publish.yml \
-     --source-ref refs/heads/main --deny-self-hosted-runners
+     --source-ref refs/heads/main --deny-self-hosted-runners \
+     --format json --jq '.[0].verificationResult.signature.certificate.sourceRepositoryDigest')
+   echo "$commit"
+   gh api "repos/0gfoundation/0g-serving-broker/compare/e3748f38c110e3247eace7b07ae1f131766559a5...$commit" \
+     --jq .status | grep -xE 'ahead|identical'
    ```
+
+   It must print `ahead` or `identical` and exit 0. Verifying the provenance is not enough:
+   before that commit
+   ([0g-serving-broker#820](https://github.com/0gfoundation/0g-serving-broker/pull/820))
+   the workflow ran on `main` but could build any branch, and the provenance of such an
+   image, `teetls-preview` ones among them, says `main` as well. Since then it builds the
+   commit the provenance names, printed first: that is the code to review. If the workflow
+   has changed since, check that this still holds.
 
    A third party's image that handles requests (New API) reads them in plaintext. It must
    be on internal networks only, so that Egress is the one way out for plaintext.
@@ -302,7 +314,17 @@ of the compose hash; use the same `<line>-<hash>` as the `version`. The line has
 4. **`allowed_envs` is accounted for**, as for any compose (above). Beyond check 3, none of
    its variables may name a contract, a chain, an RPC or a proxy, or turn on logging of
    requests.
-5. **The OS image** is a `PROVIDER_OS_IMAGE` record in force.
+5. **The rest of the file is accounted for.** The hash covers it, but reading the compose
+   does not show it. The description lists every field other than `docker_compose_file`,
+   or, for a new version of a line, those that differ from its newest record. Among them:
+   - `pre_launch_script`, if there is one, runs as root before the compose. The
+     description names it by version and SHA-256, and it is read before merging: in full,
+     or as a diff against the one in an earlier record.
+   - `public_logs` is `false`. If it is true, anyone can read the containers' logs, and
+     these containers handle requests in plaintext.
+   - `runner` is `docker-compose`, and any other field that can carry a script
+     (`init_script`, `bash_script`) is absent or empty.
+6. **The OS image** is a `PROVIDER_OS_IMAGE` record in force.
 
 **The contract keeps its past readable.** It emits an event for every change to the list,
 and one view call returns the whole list, so that the list at any past block can be read
