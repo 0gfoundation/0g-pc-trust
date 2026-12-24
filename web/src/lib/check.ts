@@ -410,19 +410,15 @@ function onFileAnswer(q: CheckQuery, domain: string, found: { env: string; c: On
       if (c.status === 'unexplained') {
         headline = 'Nothing explains this certificate.'
         text = `It is logged in Certificate Transparency for ${names}, but it was neither obtained inside a gateway machine nor listed with a reason. If your connection used it, report it.`
-      } else if (c.status === 'key_compromised') {
-        headline = "This certificate's private key was reported compromised."
-        // Not archived itself: a listed or wildcard one, most likely, which the reason says.
-        text = `Someone else may hold the key, and since when is not known, so a connection that used it is not to be trusted, whenever it was made.${c.reason ? ` Why: ${c.reason}.` : ''}`
       } else {
         headline = st.label
         text = c.reason || ''
       }
   }
   const o = outside(q.t, c.not_before, c.not_after)
-  // The answer above is about where it came from, not this, unless its status says it.
+  // The answer above is about where it came from, not this.
   const revoked: Notice[] =
-    c.revoked && c.status !== 'revoked' && c.status !== 'key_compromised'
+    c.revoked && c.status !== 'revoked'
       ? [{ tone: 'warn', text: `Its CA has revoked this certificate, as Cert Spotter reports. ${ctRevocation(c, q.t)}` }]
       : []
   const other: Notice[] = found.env !== q.env ? [{ tone: 'info', text: `This certificate is on file for the ${found.env} service, not the one you chose.` }] : []

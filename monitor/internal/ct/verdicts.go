@@ -24,8 +24,7 @@ const (
 	// KeyCompromised: the CA revoked the certificate because its private key was
 	// reported compromised (ReasonKeyCompromise). Most browsers go on accepting it, so
 	// whoever has the key can impersonate the domain until it expires. This fails the
-	// check whatever else accounts for the certificate: a bundle that verifies, the
-	// known-certificates file, or being a wildcard. Classify sets it too.
+	// check, though its bundles may well verify.
 	KeyCompromised Status = "key_compromised"
 	// BundleFailed: the bundles on file do not verify, whether or not the CA has
 	// revoked the certificate. A bundle anyone could have filed explains nothing, so
@@ -109,8 +108,8 @@ func LoadVerdicts(path string) (Verdicts, error) {
 	return v, nil
 }
 
-// ApplyVerdicts replaces every result an archived bundle accounts for with what pcverify
-// concluded about it. Other results are returned unchanged.
+// ApplyVerdicts replaces every BundleUnverified result with what pcverify concluded about
+// the bundles behind it. Other results are returned unchanged, revoked or not.
 //
 // A certificate that is archived, or the same issuance as an archived one (its
 // precertificate: idx.TBS), takes that certificate's verdict. One matched by its public
@@ -128,7 +127,7 @@ func ApplyVerdicts(rs []Result, idx Index, v Verdicts) []Result {
 	v = v.withRevocations(rs, idx)
 	out := make([]Result, len(rs))
 	for i, r := range rs {
-		if idx.Certs[r.CertSHA256] > 0 || idx.SPKIs[r.PubkeySHA256] {
+		if r.Status == BundleUnverified {
 			r = judge(r, idx, v)
 		}
 		out[i] = r
@@ -179,7 +178,7 @@ func (v Verdicts) withRevocations(rs []Result, idx Index) Verdicts {
 		}
 		for _, c := range same {
 			vd, ok := out[c]
-			if !ok || vd.Revoked && (vd.keyCompromised() || !r.compromised()) {
+			if !ok || vd.Revoked && (vd.keyCompromised() || !r.revokedByCT().keyCompromised()) {
 				continue
 			}
 			out[c] = v[c].revokedAs(r.Issuance)

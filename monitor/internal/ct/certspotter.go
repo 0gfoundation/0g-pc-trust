@@ -50,11 +50,6 @@ type Revocation struct {
 	Reason Reason `json:"reason,omitempty"`
 }
 
-// compromised: revoked because its private key was reported compromised.
-func (is Issuance) compromised() bool {
-	return is.Revoked && is.Revocation != nil && is.Revocation.Reason == ReasonKeyCompromise
-}
-
 // Reason is an RFC 5280 CRLReason by its name, as pcverify reports it. Cert Spotter
 // sends the code, and our own reports the name: both are read.
 type Reason string
