@@ -12,10 +12,32 @@ import { CT_GROUPS } from './ct'
 
 const SCRIPT = path.join(OUT, '..', 'check.mjs')
 const SKILL_MD = path.join(OUT, '..', '..', 'SKILL.md')
+const VERIFY_MD = path.join(OUT, '..', '..', 'references', 'verify-yourself.md')
+const WORKFLOW = path.join(OUT, '..', '..', '..', '..', '.github', 'workflows', 'web.yml')
 
 describe('the lookup the skill carries', () => {
   it.each(MODULES)('is src/lib/%s.ts as it is now (pnpm skill)', (name) => {
     expect(readFileSync(path.join(OUT, `${name}.mjs`), 'utf8')).toBe(transpile(name))
+  })
+})
+
+describe('the steps to rebuild the data', () => {
+  /** Each command that makes a report, and the flags it is given. */
+  const reports = (script: string) =>
+    script
+      .replace(/\\\n\s*/g, ' ')
+      .split('\n')
+      .filter((l) => !/^\s*#/.test(l))
+      .flatMap((l) => {
+        const command = /pcverify-report\.sh|\bpcverify cert\b|pctrust-monitor"? ctcheck\b/.exec(l)
+        return command ? [[command[0].replace('"', ''), ...[...l.matchAll(/ (-[a-z][a-z-]*)/g)].map((m) => m[1]!).sort()].join(' ')] : []
+      })
+
+  it('run what the build runs, or they give another answer', () => {
+    const build = reports(readFileSync(WORKFLOW, 'utf8'))
+    expect(build).toHaveLength(3)
+    const steps = /```bash\n([^]*?)```/.exec(readFileSync(VERIFY_MD, 'utf8'))![1]!
+    expect(reports(steps)).toEqual(build)
   })
 })
 
