@@ -16,7 +16,7 @@ type Revocation = { state: string; [k: string]: unknown }
 /** A report with one certificate that is fine, and b, whose evidence passes unless outcome says otherwise. */
 const report = (revocation: Revocation, status: string, outcome = 'pass') => ({
   status,
-  generated_at: new Date().toISOString(),
+  generated_at: '2026-12-24T07:00:00Z',
   certificates: [
     { cert_sha256: sha.a, status: 'attested', records: [{ outcome: 'pass' }], revocation: { state: 'not_revoked', detail: '' } },
     { cert_sha256: sha.b, status, records: [{ outcome }], revocation },
@@ -60,9 +60,10 @@ describe('pcverify-report.sh', () => {
   it('tries again when a verified certificate would go out as incomplete', () => {
     const r = run([
       { exit: 3, body: unread },
-      { exit: 0, body: good },
+      { exit: 0, body: { ...good, generated_at: '2026-12-24T07:01:00Z' } },
     ])
     expect([r.code, r.args.length]).toEqual([0, 2])
+    // Made when the first run was: a list it read is no newer than that.
     expect(JSON.parse(r.out)).toEqual(good)
   })
 
