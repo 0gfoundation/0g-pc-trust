@@ -2,16 +2,21 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/archive"
-	"github.com/0gfoundation/0g-pc-trust/monitor/internal/bundle"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/ct"
+	"github.com/0gfoundation/0g-pc-trust/monitor/internal/cthistory"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/revocation"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/stamp"
 )
@@ -33,7 +38,11 @@ var newFetcher = func() *revocation.Fetcher { return &revocation.Fetcher{} }
 // that is not on file fails the run, whatever the CRL says, because it cannot be filed
 // after the certificate has expired. So does a keyCompromise that is on file only with
 // an earlier reason.
-func recordRevocations(ctx context.Context, root, domain string, archived []archive.Entry, iss []ct.Issuance, f *revocation.Fetcher, signer stamp.Signer, now time.Time) int {
+//
+// For the same reason nothing else may keep a revocation from being filed: it runs with
+// no answer from Cert Spotter (iss empty) and with bundles that no longer check, which
+// fail the run on their own.
+func recordRevocations(ctx context.Context, root, archiveRoot, domain string, iss []ct.Issuance, f *revocation.Fetcher, signer stamp.Signer, now time.Time) int {
 	bad := 0
 	report := reporter("revocations "+domain, &bad)
 	entries, broken, err := revocation.Load(root, domain)
@@ -55,6 +64,9 @@ func recordRevocations(ctx context.Context, root, domain string, archived []arch
 			continue
 		}
 		for _, k := range []string{"cert:" + is.CertSHA256, "tbs:" + is.TBSSHA256} {
+			if strings.HasSuffix(k, ":") {
+				continue
+			}
 			revoked[k] = true
 			if is.Revocation != nil && is.Revocation.Reason == ct.ReasonKeyCompromise {
 				compromised[k] = true
@@ -62,58 +74,67 @@ func recordRevocations(ctx context.Context, root, domain string, archived []arch
 		}
 	}
 
-	// A certificate's bundles each carry a chain, and any of them may be the good one.
-	type certificate struct {
-		leaf   *x509.Certificate
-		tbs    string
-		chains [][]*x509.Certificate
+	files, err := archive.CertFiles(archiveRoot, "dstack", domain)
+	if err != nil {
+		report(true, "archive: %v", err)
+		return bad
 	}
-	certs := map[string]*certificate{}
+	// Any bundle's chain may be the good one. A certificate whose own are all damaged can
+	// still be linked to its root by the others'.
 	var order []string
-	for _, e := range archived {
-		sha := e.Summary.CertSHA256
-		if !now.Before(e.Summary.NotAfter) || onFile[sha][ct.ReasonKeyCompromise] {
-			continue
-		}
-		leaf, tbs, err := archivedLeaf(e, domain)
-		if err != nil {
-			report(true, "%v", err)
-			continue
-		}
-		c := certs[sha]
-		if c == nil {
-			c = &certificate{leaf: leaf, tbs: tbs}
-			certs[sha] = c
-			order = append(order, sha)
-		}
-		p := filepath.Join(e.Dir, "bundle", bundle.CertName(domain))
-		if b, err := os.ReadFile(p); err != nil {
-			report(true, "%v", err)
-		} else if chain, err := revocation.ParseChain(b); err != nil {
-			report(false, "%s: %v", p, err)
-		} else {
-			c.chains = append(c.chains, chain)
+	chains := map[string][][]*x509.Certificate{}
+	var all []*x509.Certificate
+	for sha, paths := range files {
+		order = append(order, sha)
+		for _, p := range paths {
+			b, err := os.ReadFile(p)
+			if err != nil {
+				report(false, "archive: %v", err)
+				continue
+			}
+			certs := readableCerts(b)
+			chains[sha] = append(chains[sha], certs)
+			all = append(all, certs...)
 		}
 	}
+	sort.Strings(order)
 
 	written := map[string]bool{}
 	for _, sha := range order {
-		c := certs[sha]
-		ev, src, err := f.Fetch(ctx, c.leaf, c.chains, now)
+		if onFile[sha][ct.ReasonKeyCompromise] {
+			continue
+		}
+		leaf := findLeaf(sha, chains[sha], root, domain)
+		if leaf == nil {
+			report(true, "%s: no copy of the certificate on file can be read, so its revocation cannot be looked for", sha)
+			continue
+		}
+		if !now.Before(leaf.NotAfter) {
+			continue
+		}
+		tbs, err := cthistory.TBSSHA256(leaf.Raw)
+		if err != nil {
+			report(false, "%s: tbs_sha256: %v", sha, err)
+		}
+		ev, src, err := f.Fetch(ctx, leaf, append(chains[sha], all), now)
 		if err == nil && !onFile[sha][ev.Reason] {
-			dir, err := revocation.Store(root, domain, ev, src, now)
+			dir, wrote, err := revocation.Store(root, domain, ev, src, now)
 			if err != nil {
 				report(true, "%s: %v", sha, err)
 				continue
 			}
-			written[dir] = true
-			if onFile[sha] == nil {
-				onFile[sha] = map[ct.Reason]bool{}
+			// Not written: the same CRL is on file in a record that no longer checks,
+			// reported below. The CA's next CRL makes a new one.
+			if wrote {
+				written[dir] = true
+				if onFile[sha] == nil {
+					onFile[sha] = map[ct.Reason]bool{}
+				}
+				onFile[sha][ev.Reason] = true
+				fmt.Printf("%s: RECORDED revocation of %s at %s (%s)\n", dir, sha, ev.RevokedAt.Format(time.RFC3339), ev.Reason)
 			}
-			onFile[sha][ev.Reason] = true
-			fmt.Printf("%s: RECORDED revocation of %s at %s (%s)\n", dir, sha, ev.RevokedAt.Format(time.RFC3339), ev.Reason)
 		}
-		said := func(m map[string]bool) bool { return m["cert:"+sha] || m["tbs:"+c.tbs] }
+		said := func(m map[string]bool) bool { return m["cert:"+sha] || m["tbs:"+tbs] }
 		switch {
 		case said(compromised) && !onFile[sha][ct.ReasonKeyCompromise]:
 			why := err
@@ -148,4 +169,37 @@ func recordRevocations(ctx context.Context, root, domain string, archived []arch
 		fmt.Printf("%s/%s: updated\n", revocation.DomainDir(root, domain), revocation.IndexName)
 	}
 	return bad
+}
+
+// readableCerts returns the certificates of a PEM file that parse, leaving out what does
+// not.
+func readableCerts(b []byte) []*x509.Certificate {
+	var out []*x509.Certificate
+	for {
+		var block *pem.Block
+		if block, b = pem.Decode(b); block == nil {
+			return out
+		}
+		if c, err := x509.ParseCertificate(block.Bytes); err == nil {
+			out = append(out, c)
+		}
+	}
+}
+
+// findLeaf is the certificate with SHA-256 sha: from the bundles it is filed with, or
+// else from the Certificate Transparency history under root. Nil if neither has it.
+func findLeaf(sha string, chains [][]*x509.Certificate, root, domain string) *x509.Certificate {
+	if der, err := os.ReadFile(cthistory.CertPath(cthistory.Dir(root, domain, sha))); err == nil {
+		if c, err := x509.ParseCertificate(der); err == nil {
+			chains = append(chains[:len(chains):len(chains)], []*x509.Certificate{c})
+		}
+	}
+	for _, chain := range chains {
+		for _, c := range chain {
+			if sum := sha256.Sum256(c.Raw); hex.EncodeToString(sum[:]) == sha {
+				return c
+			}
+		}
+	}
+	return nil
 }

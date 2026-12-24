@@ -416,44 +416,47 @@ func runCTCheck(args []string) int {
 	}
 
 	var iss []ct.Issuance
+	var issErr error
 	historyBad, revocationsBad := 0, 0
 	if !*fromHistory {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		c := &ct.Client{HTTP: &http.Client{Timeout: 60 * time.Second}, Endpoint: *endpoint, Token: os.Getenv("CERTSPOTTER_API_TOKEN"),
 			CertDER: *history != ""}
-		var err error
-		if iss, err = c.Issuances(ctx, *domain); err != nil {
-			fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
-			return 1
+		if iss, issErr = c.Issuances(ctx, *domain); issErr != nil {
+			fmt.Fprintf(os.Stderr, "FAIL: %v\n", issErr)
+			iss = nil // not a part of the answer
 		}
 	}
 	// Filed before anything else is loaded or judged, so that a file that does not
 	// load (the known certificates, a bundle record, the verdicts) keeps no
 	// certificate off the history, and the certificates an alert is about are on
-	// file whatever the rest of the run does.
-	var signer stamp.Signer
-	hctx, hcancel := context.WithTimeout(context.Background(), *historyTimeout)
-	defer hcancel()
+	// file whatever the rest of the run does. Revocations are filed without Cert
+	// Spotter's answer too: they come from the CAs, and only until a certificate expires.
 	if *history != "" {
+		var signer stamp.Signer
 		if *cosign != "" {
 			signer = stamp.Cosign{Path: *cosign, Timeout: *cosignTimeout}
 		}
-		historyBad = recordHistory(hctx, *history, *domain, iss, signer, time.Now())
+		hctx, hcancel := context.WithTimeout(context.Background(), *historyTimeout)
+		if issErr == nil {
+			historyBad = recordHistory(hctx, *history, *domain, iss, signer, time.Now())
+		}
+		revocationsBad = recordRevocations(hctx, *history, *root, *domain, iss, newFetcher(), signer, time.Now())
+		hcancel()
 	}
-
-	entries, err := archive.Load(*root, "dstack", *domain)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "FAIL: archive: %v\n", err)
+	if issErr != nil {
 		return 1
 	}
-	if *history != "" {
-		revocationsBad = recordRevocations(hctx, *history, *domain, entries, iss, newFetcher(), signer, time.Now())
-	}
-	hcancel()
+
 	known, err := ct.LoadKnown(*knownPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
+		return 1
+	}
+	entries, err := archive.Load(*root, "dstack", *domain)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "FAIL: archive: %v\n", err)
 		return 1
 	}
 	idx := ct.Index{Certs: map[string]int{}, SPKIs: map[string]bool{}, SPKICerts: map[string][]string{}, TBS: map[string]string{}}

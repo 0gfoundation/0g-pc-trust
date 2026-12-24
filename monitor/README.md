@@ -369,9 +369,13 @@ revocations/<domain>/                      (on the evidence branch)
   every run checks them again and fails if one no longer holds. The reader decides
   whether the root `chain.pem` ends in is one to trust. With OpenSSL,
   `openssl crl -inform DER -in crl.der -CAfile chain.pem -noout -text` checks the CRL's
-  signature and prints it.
+  signature and prints it. A record that no longer holds keeps its last listing in
+  `index.json`, marked with a `problem`, so damage does not hide a revocation.
 - **One record per reason.** The CA may change the reason to `keyCompromise` later, so
   a revoked certificate's CRL is read until that is on file or the certificate expires.
+- **Filed whatever else fails.** The CRLs are read without Cert Spotter's answer and with
+  bundles that no longer check, which fail the run on their own. A certificate whose
+  archived file is damaged is taken from the history instead.
 - **Only certificates with a bundle on file.** The known and wildcard certificates were
   never vouched for here, revoked or not.
 - **What fails the run.** A CRL that cannot be read, is out of date or is not the one
