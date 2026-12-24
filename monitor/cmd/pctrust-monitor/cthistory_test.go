@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0gfoundation/0g-pc-trust/monitor/internal/bundle"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/ct"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/cthistory"
 )
@@ -205,6 +206,38 @@ func TestCTCheckHistory(t *testing.T) {
 	args[len(args)-1] = t.TempDir()
 	if code := runCTCheck(args); code != 1 {
 		t.Fatalf("exit %d with a certificate the history lacks, want 1", code)
+	}
+}
+
+// A bundle on file explains its certificate only if pcverify finished with it: whoever
+// files one can see to it that pcverify does not.
+func TestCTCheckFailsWhatPcverifyCouldNotFinish(t *testing.T) {
+	root := t.TempDir()
+	s, err := bundle.Verify(domain, readSide(t, "side-b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeSide(t, root, "side-b")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("after") != "" {
+			w.Write([]byte("[]"))
+			return
+		}
+		json.NewEncoder(w).Encode([]ct.Issuance{{ID: "1", CertSHA256: s.CertSHA256, PubkeySHA256: s.SPKISHA256, DNSNames: []string{domain}}})
+	}))
+	defer srv.Close()
+	for report, want := range map[string]int{
+		`{"certificates":[{"cert_sha256":"` + s.CertSHA256 + `","status":"attested"}]}`:               0,
+		`{"certificates":[{"cert_sha256":"` + s.CertSHA256 + `","status":"attestation_incomplete"}]}`: 1,
+		`{"certificates":[]}`: 1, // pcverify said nothing of it
+	} {
+		p := filepath.Join(t.TempDir(), "verified.json")
+		if err := os.WriteFile(p, []byte(report), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if code := runCTCheck([]string{"-domain", domain, "-archive", root, "-certspotter", srv.URL, "-verified", p}); code != want {
+			t.Errorf("%s: exit %d, want %d", report, code, want)
+		}
 	}
 }
 

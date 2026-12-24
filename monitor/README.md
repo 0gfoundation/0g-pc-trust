@@ -217,7 +217,7 @@ Each certificate gets one status:
 | `attested` | as above, and pcverify verified it: its own bundle, or else the best among the bundles of certificates with the same public key, whether or not those have been revoked | no |
 | `revoked` | as `attested`, and its CA has revoked it since (by pcverify or by Cert Spotter, whichever knows): ours, and dealt with | no; printed as `WARN:` unless the reason is `cessationOfOperation`, the one `certrevoke` gives |
 | `key_compromised` | its CA revoked it with the reason `keyCompromise` (by pcverify or by Cert Spotter): someone else may hold the private key, and most browsers accept the certificate until it expires | **yes**, until it expires |
-| `bundle_incomplete` | as above, but pcverify could not finish (or reported nothing for it) | no; printed as `WARN:` |
+| `bundle_incomplete` | as above, but pcverify could not finish (or reported nothing for it): a source it could not read, or a bundle made so that it never finishes, which whoever files one can do | **yes**, as `FAIL:`, not `ALERT:`, since an outage does it too |
 | `bundle_failed` | as above, and pcverify's verdict is `attestation_failed` or `no_record`, revoked or not | **yes** |
 | `known` | listed in `ct/<domain>.json`, with a label shown publicly, revoked by its CA or not | no |
 | `wildcard_gap` | a wildcard certificate covering the domain, a documented gap ([trust model](../docs/trust-model.md#known-gaps)), revoked by its CA or not | no |
@@ -373,7 +373,7 @@ has expired since. Without it a certificate whose revocation only Cert Spotter r
 `revoked` in the live check and `attested` here.
 
 A history record that does not load fails the run, and the report lists the rest;
-an alert fails it as in the live check, so the exit status alone does not say
+an alert or an incomplete bundle fails it as in the live check, so the exit status alone does not say
 whether the report was written. Neither `-history` nor `-write-baseline` goes with
 it: the history is filed from Cert Spotter's answer, and a baseline excuses what
 is unexplained now, not what once was.

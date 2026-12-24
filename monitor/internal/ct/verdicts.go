@@ -31,9 +31,10 @@ const (
 	// this fails the check like Unexplained.
 	BundleFailed Status = "bundle_failed"
 	// BundleIncomplete: pcverify could not finish (an unsupported quote, a source it
-	// could not read), whether or not the CA has revoked the certificate. Reported as a
-	// warning; it does not fail the check, so that a passing outage does not raise an
-	// alert.
+	// could not read), whether or not the CA has revoked the certificate. This fails the
+	// check (Unfinished), though not as an alert, since an outage does it too: whoever
+	// files a bundle can make it one pcverify never finishes, so passing it would let a
+	// made-up bundle explain any certificate.
 	BundleIncomplete Status = "bundle_incomplete"
 )
 
@@ -297,13 +298,24 @@ func rank(e Verdict) int {
 	return 1
 }
 
-// Warnings returns the results to report without failing the check: those pcverify
-// could not finish, and those revoked for a reason nobody here revokes with.
+// Unfinished returns the results that fail the check because pcverify could not finish
+// with their bundles: they are neither explained nor shown to be false.
+func Unfinished(rs []Result) []Result {
+	var u []Result
+	for _, r := range rs {
+		if r.Status == BundleIncomplete {
+			u = append(u, r)
+		}
+	}
+	return u
+}
+
+// Warnings returns the results to report without failing the check: those revoked for a
+// reason nobody here revokes with.
 func Warnings(rs []Result) []Result {
 	var w []Result
 	for _, r := range rs {
-		unexpected := r.Status == Revoked && r.revocationReason != "" && r.revocationReason != ReasonRoutine
-		if r.Status == BundleIncomplete || unexpected {
+		if r.Status == Revoked && r.revocationReason != "" && r.revocationReason != ReasonRoutine {
 			w = append(w, r)
 		}
 	}

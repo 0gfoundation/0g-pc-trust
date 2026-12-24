@@ -519,7 +519,7 @@ func runCTCheck(args []string) int {
 	if verdicts == nil {
 		md.WriteString("Quotes are not verified here: `bundle_unverified` means a bundle is on file, not that the certificate came from a CVM.\n\n")
 	} else {
-		md.WriteString("Each bundle on file counts as far as pcverify verified it: `attested`, `revoked` (verified, and revoked by its CA since), `key_compromised` (its private key is reported compromised; fails the check), `bundle_failed` (fails the check) or `bundle_incomplete` (a warning).\n\n")
+		md.WriteString("Each bundle on file counts as far as pcverify verified it: `attested`, `revoked` (verified, and revoked by its CA since), `key_compromised` (its private key is reported compromised; fails the check), `bundle_failed` (fails the check) or `bundle_incomplete` (pcverify could not finish; fails the check).\n\n")
 	}
 	md.WriteString("| not before | issuer | names | status | cert sha256 |\n|---|---|---|---|---|\n")
 	for _, r := range results {
@@ -549,6 +549,11 @@ func runCTCheck(args []string) int {
 	for _, r := range ct.Warnings(results) {
 		fmt.Fprintf(os.Stderr, "WARN: %s for %s: %s (%s)\n", r.Status, *domain, r.CertSHA256, r.Reason)
 	}
+	unfinished := ct.Unfinished(results)
+	for _, r := range unfinished {
+		fmt.Fprintf(os.Stderr, "FAIL: certificate whose bundles pcverify could not finish checking for %s: %s issued %s by %s (%s)\n",
+			*domain, r.CertSHA256, r.NotBefore.Format(time.RFC3339), r.Issuer.Name, r.Reason)
+	}
 	if f := ct.Failing(results); len(f) > 0 {
 		for _, r := range f {
 			fmt.Fprintf(os.Stderr, "ALERT: %s for %s: %s issued %s by %s (spki %s)\n",
@@ -558,6 +563,8 @@ func runCTCheck(args []string) int {
 	}
 	if historyBad > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: %d error(s) filing the Certificate Transparency history\n", historyBad)
+	}
+	if historyBad > 0 || len(unfinished) > 0 {
 		return 1
 	}
 	return 0
