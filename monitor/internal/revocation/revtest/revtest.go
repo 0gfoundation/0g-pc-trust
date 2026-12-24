@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"math/big"
 	"net/http"
@@ -98,11 +99,36 @@ func (ca *CA) Leaf(domain string, serial int64) *x509.Certificate {
 	return Sign(ca.t, ca.LeafTemplate(domain, serial), ca.Intermediate, Key(ca.t), ca.key)
 }
 
-// CRL signs a CRL issued an hour before now that lists entries.
+// CRL signs a CRL issued an hour before now that lists entries. Like Let's Encrypt's, it
+// names the URL it is served from.
 func (ca *CA) CRL(now time.Time, entries ...x509.RevocationListEntry) []byte {
 	ca.t.Helper()
+	return ca.CRLWith(now, []pkix.Extension{IssuingDistributionPoint(ca.t, ca.URL)}, entries...)
+}
+
+// IssuingDistributionPoint is the extension of a CRL shard served from url.
+func IssuingDistributionPoint(t *testing.T, url string) pkix.Extension {
+	t.Helper()
+	var v struct {
+		DistributionPoint struct {
+			FullName []asn1.RawValue `asn1:"tag:0"`
+		} `asn1:"tag:0"`
+		OnlyUserCerts bool `asn1:"tag:1"`
+	}
+	v.DistributionPoint.FullName = []asn1.RawValue{{Class: asn1.ClassContextSpecific, Tag: 6, Bytes: []byte(url)}}
+	v.OnlyUserCerts = true
+	b, err := asn1.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pkix.Extension{Id: asn1.ObjectIdentifier{2, 5, 29, 28}, Critical: true, Value: b}
+}
+
+// CRLWith is CRL with these extensions.
+func (ca *CA) CRLWith(now time.Time, ext []pkix.Extension, entries ...x509.RevocationListEntry) []byte {
+	ca.t.Helper()
 	der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{Number: big.NewInt(now.Unix()),
-		ThisUpdate: now.Add(-time.Hour), NextUpdate: now.AddDate(0, 0, 7), RevokedCertificateEntries: entries}, ca.Intermediate, ca.key)
+		ThisUpdate: now.Add(-time.Hour), NextUpdate: now.AddDate(0, 0, 7), RevokedCertificateEntries: entries, ExtraExtensions: ext}, ca.Intermediate, ca.key)
 	if err != nil {
 		ca.t.Fatal(err)
 	}

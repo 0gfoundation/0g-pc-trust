@@ -135,6 +135,14 @@ func TestRecordRevocationsThatCannotBeFiled(t *testing.T) {
 		check("Cert Spotter lists it as revoked", run(now, revoked(ct.Issuance{CertSHA256: sha}, ct.ReasonRoutine)), 1)
 		check("Cert Spotter lists its precertificate as revoked", run(now, revoked(ct.Issuance{CertSHA256: "ab", TBSSHA256: tbs}, "")), 1)
 	}
+	// The old reason is filed all the same.
+	old := t.TempDir()
+	ca.Body = ca.CRL(now, ca.Entry(leaf, 5))
+	check("filed with the old reason in the same run", recordRevocations(context.Background(), old, domain, arch,
+		revoked(ct.Issuance{CertSHA256: sha}, ct.ReasonKeyCompromise), &revocation.Fetcher{Roots: ca.Roots}, nil, now), 1)
+	if e, _, err := revocation.Load(old, domain); err != nil || len(e) != 1 || e[0].Reason != ct.ReasonRoutine {
+		t.Errorf("filed %+v, %v", e, err)
+	}
 	check("expired", run(leaf.NotAfter, revoked(ct.Issuance{CertSHA256: sha}, ct.ReasonRoutine)), 0)
 
 	ca.Body = ca.CRL(now, ca.Entry(leaf, 5))
@@ -142,6 +150,12 @@ func TestRecordRevocationsThatCannotBeFiled(t *testing.T) {
 	ca.Body = unreadable
 	check("on file", run(now, revoked(ct.Issuance{CertSHA256: sha}, ct.ReasonRoutine)), 0)
 	check("on file with another reason than keyCompromise", run(now, revoked(ct.Issuance{CertSHA256: sha}, ct.ReasonKeyCompromise)), 1)
+
+	// The CRL is still the one from before the reason changed.
+	ca.Body = ca.CRL(now, ca.Entry(leaf, 5))
+	check("the CRL gives the old reason", run(now, revoked(ct.Issuance{CertSHA256: sha}, ct.ReasonKeyCompromise)), 1)
+	check("the CRL gives the old reason, and Cert Spotter the precertificate", run(now, revoked(ct.Issuance{TBSSHA256: tbs}, ct.ReasonKeyCompromise)), 1)
+	check("the CRL gives another reason than Cert Spotter", run(now, revoked(ct.Issuance{CertSHA256: sha}, "superseded")), 0)
 
 	// A record that no longer checks fails every run.
 	entries, _, err := revocation.Load(root, domain)

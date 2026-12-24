@@ -374,9 +374,11 @@ revocations/<domain>/                      (on the evidence branch)
   a revoked certificate's CRL is read until that is on file or the certificate expires.
 - **Only certificates with a bundle on file.** The known and wildcard certificates were
   never vouched for here, revoked or not.
-- **What fails the run.** A CRL that cannot be read only warns, since the next run reads
-  it again. Once Cert Spotter says the certificate is revoked, a revocation not on file
-  fails the run: there is only until the certificate expires to file it. Timestamps
+- **What fails the run.** A CRL that cannot be read, is out of date or is not the one
+  the certificate names only warns, since the next run reads it again. Once Cert Spotter
+  says the certificate is revoked, a revocation not on file fails the run, and so does a
+  `keyCompromise` on file only with an earlier reason: there is only until the
+  certificate expires to file it. Timestamps
   follow the history's rules and share its `-history-timeout`.
 
 A CRL is read only for a certificate that chains to a root the system trusts, and a
