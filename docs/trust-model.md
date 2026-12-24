@@ -135,11 +135,8 @@ given connection-time guarantees without running verification code.
 - **For a model served over TeeTLS: 0G and the vendor.** Such a model runs at an outside
   vendor, reached through a forwarder 0G runs in a TEE. The vendor reads the request and
   writes the answer, in plaintext, on machines nothing attests. Which vendors are used is
-  0G's choice, made in a contract the forwarder reads: whoever holds that contract's
-  keys, or can upgrade it, can send later requests elsewhere. That is public on chain,
-  but not prevented, and the forwarder reads the contract through RPC nodes, which it
-  trusts as the gateway does its own (above). The registry entry covers only the
-  forwarder's code.
+  0G's choice, public in a contract the forwarder reads (through RPC nodes it trusts, as
+  the gateway does its own). The registry entry covers only the forwarder's code.
 - **The verification code you run**: `pcverify` is open source and is built from
   source at a pinned commit (the website names the commit behind every result);
   it has no signed releases yet. The Node SDK is a prototype, also built from
