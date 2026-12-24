@@ -13,7 +13,8 @@
 #   later to a certificate it has revoked for another.
 # - A list that cannot be read leaves a certificate that verifies "incomplete". pcverify
 #   is run again a few times if the site shows it as verified. Then what the list said
-#   last stands for MAX_AGE from when it was read, and no longer than the list itself.
+#   last stands for MAX_AGE from when it was read, and no longer than the list itself. It
+#   is put into the report whatever the evidence says, or the next build would not have it.
 #
 # Neither touches what the evidence says, and an unread list never fails the build: a
 # certificate that stopped verifying, or an alert about another, must not wait for it.
@@ -56,7 +57,7 @@ for ((i = 1; ; i++)); do
           ($c.revocationReason == "keyCompromise" and .revocation.reason != "keyCompromise")) then
           .revocation = {
             state: "revoked", revoked_at: $c.revokedAt, reason: $c.revocationReason, recorded: true,
-            detail: "read off the CA'\''s list by an earlier build of this site; this one: \(.revocation.detail)"
+            detail: "read off the CA'\''s list by an earlier build of this site; this one: \(.revocation.detail // "not checked")"
           }
           | if passes then .status = "revoked" else . end
         else . end))' "$out.new" > "$out"
@@ -73,11 +74,12 @@ done
 jq --slurpfile last "$last" --argjson max "$max_age" "$defs"'
   last as $was | .certificates |= map(
     $was[.cert_sha256].notRevoked as $n
-    | if unread and $n.next_update and now - ($n.read_at | time) < $max and now < ($n.next_update | time) then
-        .status = "attested"
+    | if (.revocation.state // "unknown") == "unknown" and $n.next_update
+        and now - ($n.read_at | time) < $max and now < ($n.next_update | time) then
+        (if unread then .status = "attested" else . end)
         | .revocation = ($n + {
             state: "not_revoked", recorded: true,
-            detail: "read off the CA'\''s list by an earlier build of this site; this one: \(.revocation.detail)"
+            detail: "read off the CA'\''s list by an earlier build of this site; this one: \(.revocation.detail // "not checked")"
           })
       else . end)' "$out" > "$out.new"
 mv "$out.new" "$out"
