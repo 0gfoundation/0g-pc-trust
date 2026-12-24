@@ -16,7 +16,10 @@
 #   last stands for MAX_AGE from when it was read, and no longer than the list itself. It
 #   is put into the report whatever the evidence says, or the next build would not have it.
 #
-# Neither touches what the evidence says, and an unread list never fails the build: a
+# Runs are put together certificate by certificate the same way: what one found, a later
+# one that reads less, or an older list, does not undo.
+#
+# None of this touches what the evidence says, and an unread list never fails the build: a
 # certificate that stopped verifying, or an alert about another, must not wait for it.
 #
 # pcverify exits 1 (a certificate failed or is revoked) and 3 (one is incomplete) with a
@@ -35,9 +38,22 @@ defs='
   def last: $last[0].certs | map({key: .sha, value: .}) | from_entries;
   def passes: any(.records[]?; .outcome == "pass");
   def unread: .status == "attestation_incomplete" and passes and .revocation.state == "unknown";
+  # What a run read last, but a revocation is final (above), and unread is no reading.
+  def reading($old; $new):
+    if $old.state == "revoked" and ($new.state != "revoked" or ($old.reason == "keyCompromise" and $new.reason != "keyCompromise")) then $old
+    elif ($new.state | IN("revoked", "not_revoked", "expired") | not) and $old.state then $old
+    else $new end;
+  # A certificate in two runs: the evidence of the first that checked it to the end.
+  def merge($old; $new):
+    (if ($old | passes) or ($old.status | IN("attestation_failed", "no_record")) then $old else $new end)
+    + {revocation: reading($old.revocation; $new.revocation)}
+    | if .revocation == null then del(.revocation)
+      elif passes then .status = ({revoked: "revoked", not_revoked: "attested", expired: "attested"}[.revocation.state] // "attestation_incomplete")
+      else . end;
   def time: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
 '
 
+echo '{"certificates": []}' > "$out"
 jq -e '.certs | type == "array"' "$last" > /dev/null || { echo "::error::$last is not what the site publishes"; exit 1; }
 
 for ((i = 1; ; i++)); do
@@ -46,21 +62,27 @@ for ((i = 1; ; i++)); do
   echo "$domain: pcverify exit $rc, $(jq -r .status "$out.new" 2>/dev/null || echo 'no report')"
   case $rc in
     0 | 1 | 3) ;;
-    # The report of the run before is whole, but for the list.
+    # The report of the runs before is whole, but for the list.
     *) [ "$i" -gt 1 ] && break || exit 1 ;;
   esac
 
-  jq --slurpfile last "$last" "$defs"'
-    last as $was | .certificates |= ((. // []) | map(
-      $was[.cert_sha256] as $c
+  # What the runs before found stays: another may read less, or an older list.
+  jq --slurpfile last "$last" --slurpfile runs "$out" "$defs"'
+    last as $was
+    | ($runs[0].certificates | map({key: .cert_sha256, value: .}) | from_entries) as $before
+    | .generated_at = ($runs[0].generated_at // .generated_at)
+    | .certificates |= ((. // []) | map(
+      . as $new | (if $before[.cert_sha256] then merge($before[$new.cert_sha256]; $new) else . end)
+      | $was[.cert_sha256] as $c
       | if $c.revocationReason and (.revocation.state != "revoked" or
           ($c.revocationReason == "keyCompromise" and .revocation.reason != "keyCompromise")) then
           .revocation = {
             state: "revoked", revoked_at: $c.revokedAt, reason: $c.revocationReason, recorded: true,
-            detail: "read off the CA'\''s list by an earlier build of this site; this one: \(.revocation.detail // "not checked")"
+            detail: "published by an earlier build of this site; this one: \(.revocation.detail // "not checked")"
           }
           | if passes then .status = "revoked" else . end
-        else . end))' "$out.new" > "$out"
+        else . end))' "$out.new" > "$out.merged"
+  mv "$out.merged" "$out"
 
   unread=$(jq -r --slurpfile last "$last" "$defs"'
     last as $was | .certificates[] | select(unread)

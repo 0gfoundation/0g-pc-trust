@@ -120,7 +120,7 @@ func archivedLeaf(e archive.Entry, domain string) (leaf *x509.Certificate, tbs s
 // issuance is matched by its tbs_sha256 too: one may list the certificate and the
 // other its precertificate.
 func (f *onFile) markRevoked(paths []string) error {
-	revoked := map[string]bool{}
+	revoked := map[string]*ct.Revocation{}
 	for _, p := range paths {
 		b, err := os.ReadFile(p)
 		if err != nil {
@@ -131,16 +131,27 @@ func (f *onFile) markRevoked(paths []string) error {
 			return fmt.Errorf("%s: %w", p, err)
 		}
 		for _, is := range listed {
-			if is.Revoked {
-				revoked["cert:"+is.CertSHA256] = true
-				if is.TBSSHA256 != "" {
-					revoked["tbs:"+is.TBSSHA256] = true
+			if !is.Revoked {
+				continue
+			}
+			for _, k := range []string{"cert:" + is.CertSHA256, "tbs:" + is.TBSSHA256} {
+				// The first report that knows when; a compromised key over that.
+				rv := is.Revocation
+				if rv == nil {
+					rv = &ct.Revocation{}
+				}
+				if was := revoked[k]; was == nil || was.Time == "" && rv.Time != "" || rv.Reason == ct.ReasonKeyCompromise {
+					revoked[k] = rv
 				}
 			}
 		}
 	}
 	for i, is := range f.iss {
-		f.iss[i].Revoked = revoked["cert:"+is.CertSHA256] || revoked["tbs:"+is.TBSSHA256]
+		rv := revoked["cert:"+is.CertSHA256]
+		if rv == nil && is.TBSSHA256 != "" {
+			rv = revoked["tbs:"+is.TBSSHA256]
+		}
+		f.iss[i].Revoked, f.iss[i].Revocation = rv != nil, rv
 	}
 	return nil
 }

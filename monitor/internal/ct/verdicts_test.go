@@ -182,7 +182,7 @@ func TestApplyVerdictsRevokedKeyOver(t *testing.T) {
 		{"expired", "k1", false, "2026-12-24", Revoked},
 		{"expired, beside a live one", "k2", false, "2026-12-24", Attested},
 	} {
-		iss := []Issuance{{CertSHA256: "sibling", PubkeySHA256: c.key, DNSNames: []string{domain}, Revoked: c.revoked, NotBefore: day("2026-12-01"), NotAfter: day(c.notAfter)}}
+		iss := []Issuance{{CertSHA256: "sibling", PubkeySHA256: c.key, DNSNames: []string{domain}, Revoked: c.revoked, Revocation: &Revocation{Reason: ReasonRoutine}, NotBefore: day("2026-12-01"), NotAfter: day(c.notAfter)}}
 		rs := ApplyVerdicts(Classify(domain, iss, idx, nil), idx, v, now)
 		if rs[0].Status != c.status {
 			t.Errorf("%s: %s (%s), want %s", c.name, rs[0].Status, rs[0].Reason, c.status)
@@ -204,11 +204,87 @@ func TestLoadVerdicts(t *testing.T) {
 		{"cert_sha256":"aa","status":"revoked","revocation":{"state":"revoked","revoked_at":"2026-12-24T03:27:18Z","reason":"superseded","detail":"d"}},
 		{"cert_sha256":"bb","status":"attested","revocation":{"state":"not_revoked","detail":"d"}}]}`), 0o644)
 	v, err = LoadVerdicts(p)
-	if err != nil || v["aa"] != (Verdict{"revoked", true, "2026-12-24T03:27:18Z", "superseded"}) || v["bb"] != (Verdict{Status: "attested"}) {
+	if err != nil || v["aa"] != (Verdict{Status: "revoked", Revoked: true, RevokedAt: "2026-12-24T03:27:18Z", RevocationReason: "superseded", passes: true}) || v["bb"] != (Verdict{Status: "attested", passes: true}) {
 		t.Fatalf("%+v %v", v, err)
 	}
 	os.WriteFile(p, []byte(`{"certificates":[{"cert_sha256":"aa"}]}`), 0o644)
 	if _, err := LoadVerdicts(p); err == nil {
 		t.Fatal("accepted a certificate without a status")
+	}
+}
+
+// What Cert Spotter says is revoked counts as what pcverify says does: the only word
+// there is for a certificate that is not archived, and one more for one that is.
+func TestApplyVerdictsCertSpotterRevocation(t *testing.T) {
+	idx := Index{
+		Certs: map[string]int{"a": 1, "b": 1, "part": 1, "unread": 1, "bad": 1}, SPKIs: map[string]bool{"k": true, "k2": true, "k3": true, "k4": true},
+		SPKICerts: map[string][]string{"k": {"a", "b"}, "k2": {"part"}, "k3": {"unread"}, "k4": {"bad"}},
+		TBS:       map[string]string{"a": "tbs-a", "b": "tbs-b"},
+	}
+	v := Verdicts{
+		"a": {Status: "attested", passes: true}, "b": {Status: "attested", passes: true}, "part": {Status: "attestation_incomplete"},
+		"unread": {Status: "attestation_incomplete", passes: true}, "bad": {Status: "attestation_failed"},
+	}
+	keys := map[string]string{"a": "k", "b": "k", "sib": "k", "pre-a": "k", "part": "k2", "unread": "k3", "bad": "k4"}
+	run := func(revoked string, rv *Revocation) map[string]Result {
+		var iss []Issuance
+		for c, k := range keys {
+			is := Issuance{CertSHA256: c, PubkeySHA256: k, DNSNames: []string{domain}, NotAfter: day("2027-03-01"), TBSSHA256: "tbs-" + c}
+			if c == "pre-a" {
+				is.TBSSHA256 = "tbs-a"
+			}
+			if c == revoked {
+				is.Revoked, is.Revocation = true, rv
+			}
+			iss = append(iss, is)
+		}
+		out := map[string]Result{}
+		for _, r := range ApplyVerdicts(Classify(domain, iss, idx, nil), idx, v, day("2026-12-25")) {
+			out[r.CertSHA256] = r
+		}
+		return out
+	}
+	at := "2026-12-24T03:27:18Z"
+	leaked := &Revocation{Time: at, Reason: ReasonKeyCompromise}
+
+	// The key is what is compromised: archived or not, every certificate with it is.
+	for _, c := range []string{"sib", "a", "pre-a"} {
+		got := run(c, leaked)
+		for _, x := range []string{"a", "b", "sib", "pre-a"} {
+			if got[x].Status != KeyCompromised || len(Failing([]Result{got[x]})) != 1 {
+				t.Errorf("%s revoked for keyCompromise: %s is %s (%s)", c, x, got[x].Status, got[x].Reason)
+			}
+		}
+		if got["part"].Status != BundleIncomplete {
+			t.Errorf("another key: %+v", got["part"])
+		}
+	}
+	if got := run("sib", leaked)["sib"].Reason; got != "revoked by its CA on 2026-12-24 (keyCompromise), as Cert Spotter reports; same public key as an archived certificate" {
+		t.Errorf("reason %q", got)
+	}
+
+	for _, c := range []struct {
+		name, cert string
+		rv         *Revocation
+		status     Status
+		warns      bool
+	}{
+		{"not archived, routine", "sib", &Revocation{Time: at, Reason: ReasonRoutine}, Revoked, false},
+		{"not archived, another reason", "sib", &Revocation{Time: at, Reason: "unspecified"}, Revoked, true},
+		{"not archived, no reason known", "sib", nil, Revoked, true},
+		{"archived, routine", "a", &Revocation{Time: at, Reason: ReasonRoutine}, Revoked, false},
+		{"archived, no reason known", "a", nil, Revoked, true},
+		// The bundle verifies: only the CRL could not be read.
+		{"archived, its CRL unread", "unread", &Revocation{Time: at, Reason: ReasonRoutine}, Revoked, false},
+		{"archived, the evidence incomplete", "part", &Revocation{Time: at, Reason: ReasonRoutine}, BundleIncomplete, true},
+		{"archived, the evidence failing", "bad", leaked, BundleFailed, false},
+	} {
+		r := run(c.cert, c.rv)[c.cert]
+		if r.Status != c.status || (len(Warnings([]Result{r})) > 0) != c.warns {
+			t.Errorf("%s: %s (%s), warns %v", c.name, r.Status, r.Reason, len(Warnings([]Result{r})) > 0)
+		}
+	}
+	if got := run("a", nil)["pre-a"]; got.Status != Revoked {
+		t.Errorf("the precertificate of a revoked certificate: %+v", got)
 	}
 }

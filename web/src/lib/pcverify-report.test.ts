@@ -123,7 +123,7 @@ describe('pcverify-report.sh', () => {
 
     it('publishes the failure of another certificate at once', () => {
       const body = structuredClone(unread)
-      body.certificates[0]!.status = 'attestation_failed'
+      Object.assign(body.certificates[0]!, { status: 'attestation_failed', records: [{ outcome: 'fail' }] })
       const r = run(always(body, 1), site(read(1)))
       expect([r.code, JSON.parse(r.out).certificates[0].status, b(r.out).status]).toEqual([0, 'attestation_failed', 'attested'])
     })
@@ -170,6 +170,44 @@ describe('pcverify-report.sh', () => {
       const leaked = { ...routine, reason: 'keyCompromise' }
       expect(b(run([{ exit: 1, body: report(leaked, 'revoked') }], site({ ...was, revocationReason: 'cessationOfOperation' })).out).revocation).toEqual(leaked)
     })
+  })
+
+  it('keeps what an earlier run found when a later one reads less', () => {
+    // a verified and b revoked; then b unread, and a the other way round.
+    const two = (a: Revocation, b: Revocation) => {
+      const status = (r: Revocation) => ({ revoked: 'revoked', not_revoked: 'attested' })[r.state] ?? 'attestation_incomplete'
+      const doc = report(b, status(b))
+      Object.assign(doc.certificates[0]!, { status: status(a), revocation: a })
+      return doc
+    }
+    const none = { state: 'unknown', detail: 'CRL not obtained: timeout' }
+    const ok = { state: 'not_revoked', detail: '' }
+    const gone = (reason: string) => ({ state: 'revoked', revoked_at: '2026-12-24T03:27:18Z', reason, detail: '' })
+    const go = (...docs: unknown[]) => {
+      const r = run(docs.map((body) => ({ exit: 3, body })))
+      return [r.args.length, ...JSON.parse(r.out).certificates.slice(0, 2).flatMap((c: { status: string; revocation: Revocation }) => [c.status, c.revocation.reason])]
+    }
+    // Lost to a run that could not read its list, and to an older list.
+    expect(go(two(none, gone('keyCompromise')), two(ok, none))).toEqual([2, 'attested', undefined, 'revoked', 'keyCompromise'])
+    expect(go(two(none, gone('keyCompromise')), two(ok, ok))).toEqual([2, 'attested', undefined, 'revoked', 'keyCompromise'])
+    expect(go(two(none, gone('keyCompromise')), two(ok, gone('unspecified')))).toEqual([2, 'attested', undefined, 'revoked', 'keyCompromise'])
+    // Lists read in different runs add up, and so does a revocation only the last one has.
+    expect(go(two(none, ok), two(ok, none))).toEqual([2, 'attested', undefined, 'attested', undefined])
+    expect(go(two(none, ok), two(ok, gone('keyCompromise')))).toEqual([2, 'attested', undefined, 'revoked', 'keyCompromise'])
+  })
+
+  it('keeps the evidence an earlier run checked to the end', () => {
+    const withB = (status: string, outcome: string) => {
+      const doc = report({ state: 'not_revoked', detail: '' }, status, outcome)
+      Object.assign(doc.certificates[0]!, { status: 'attestation_incomplete', revocation: { state: 'unknown', detail: 'CRL not obtained: timeout' } })
+      return doc
+    }
+    const b = (...docs: unknown[]) => JSON.parse(run(docs.map((body) => ({ exit: 3, body }))).out).certificates[1].status
+    const [fail, part, pass] = [withB('attestation_failed', 'fail'), withB('attestation_incomplete', 'incomplete'), withB('attested', 'pass')]
+    expect(b(fail, part, part)).toBe('attestation_failed')
+    expect(b(pass, part, part)).toBe('attested')
+    expect(b(part, part, pass)).toBe('attested')
+    expect(b(part, fail, part)).toBe('attestation_failed')
   })
 
   it('fails at once on a broken run, or without what the site publishes', () => {

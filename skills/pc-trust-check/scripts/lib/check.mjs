@@ -185,6 +185,15 @@ export function lookup(data, q) {
         return atTimeAnswer(q.env, domain, q.t, onFile, data.certs, data.generated_at);
     return archivedAtAnswer(q.env, domain, q.t, data.certs, data.generated_at);
 }
+/** When Cert Spotter says a certificate that is not archived was revoked, and what that means for a request at t. */
+function ctRevocation(c, t) {
+    const { time, reason } = c.revocation ?? {};
+    const after = 'connection made since should not have been trusted.';
+    if (!time)
+        return `When is not on file${reason ? ` (${reason})` : ''}. A ${after}`;
+    const when = `It was revoked ${fmtUTC(time)}${reason ? ` (${reason})` : ''}.`;
+    return t && t.getTime() < Date.parse(time) ? `${when} The time you gave is before that.` : `${when} A ${after}`;
+}
 function onFileAnswer(q, domain, found) {
     const c = found.c;
     const st = CT_STATUS[c.status];
@@ -202,7 +211,7 @@ function onFileAnswer(q, domain, found) {
             // has no report of it. The reason says which, and what was revoked when.
             if (c.revoked) {
                 headline = 'Its CA has revoked this certificate, which has the key of a certificate obtained inside a gateway machine.';
-                text = `When it was revoked is not on file. A connection made since should not have been trusted. ${c.reason ?? ''}`.trim();
+                text = `${ctRevocation(c, q.t)} ${c.reason ?? ''}`.trim();
                 break;
             }
             headline = 'This certificate has the key of a gateway certificate that its CA has revoked.';
@@ -233,7 +242,7 @@ function onFileAnswer(q, domain, found) {
     const o = outside(q.t, c.not_before, c.not_after);
     // The answer above is about where it came from, not this.
     const revoked = c.revoked && c.status !== 'revoked'
-        ? [{ tone: 'warn', text: 'Its CA has revoked this certificate, as Cert Spotter reports. When is not on file. A connection made since should not have been trusted.' }]
+        ? [{ tone: 'warn', text: `Its CA has revoked this certificate, as Cert Spotter reports. ${ctRevocation(c, q.t)}` }]
         : [];
     const other = found.env !== q.env ? [{ tone: 'info', text: `This certificate is on file for the ${found.env} service, not the one you chose.` }] : [];
     return {

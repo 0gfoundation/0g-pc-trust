@@ -23,7 +23,10 @@ export interface CTCert {
   dns_names: string[]
   not_before: string
   not_after: string
+  /** Its CA has revoked it, by Cert Spotter. */
   revoked: boolean
+  /** When, and the RFC 5280 CRLReason, as far as Cert Spotter knows. */
+  revocation?: { time?: string; reason?: string }
   issuer: { friendly_name: string; name: string }
   status: CTStatus
   /** For a listed certificate, its label in ct/<domain>.json; otherwise why. */

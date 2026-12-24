@@ -61,6 +61,8 @@ export interface RevocationReport {
    * not_revoked (scripts/pcverify-report.sh says when that stands).
    */
   recorded?: boolean
+  /** Set by lib/reports: the revocation is Cert Spotter's word, which pcverify's own reading of the CA's list does not have. */
+  reported_by?: 'Cert Spotter'
   read_at?: string
 }
 
