@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { certView, groupOf, lastExpiry, tallyCT, type CTCert, type CTStatus } from './ct'
+import type { CertStatus } from './verdict'
 
 const cert = (status: CTStatus, sha = status): CTCert => ({
   cert_sha256: sha,
@@ -19,6 +20,7 @@ describe('Certificate Transparency', () => {
     expect(groupOf('bundle_incomplete')).toBe('attention')
     expect(groupOf('attested')).toBe('verified')
     expect(groupOf('bundle_unverified')).toBe('verified')
+    expect(groupOf('revoked')).toBe('revoked')
     expect(groupOf('known')).toBe('listed')
     expect(groupOf('wildcard_gap')).toBe('wildcard')
   })
@@ -33,6 +35,17 @@ describe('Certificate Transparency', () => {
     expect(tallyCT([cert('attested'), cert('bundle_incomplete')]).tone).toBe('warn')
     expect(tallyCT([cert('bundle_incomplete'), cert('unexplained')]).tone).toBe('bad')
     expect(tallyCT([cert('bundle_failed')]).alerts.map((c) => c.status)).toEqual(['bundle_failed'])
+  })
+
+  it('counts a revoked certificate as neither verified nor needing attention', () => {
+    expect(tallyCT([cert('attested'), cert('revoked')])).toMatchObject({ total: 2, tone: 'ok', by: { verified: 1, revoked: 1, attention: 0 }, alerts: [] })
+    const na = '2027-03-01T00:00:00Z'
+    const at = '2026-12-24T00:00:00Z'
+    const pending = (status: CertStatus, revokedAt?: string) => certView([cert('revoked')], [{ sha: 'new', status, notAfter: na, revokedAt }], '2026-12-25T00:00:00Z')
+    expect(pending('revoked', at)).toMatchObject({ total: 2, verified: 0, revoked: 2, attention: 0, tone: 'ok' })
+    expect(pending('attestation_incomplete')).toMatchObject({ revoked: 1, attention: 1, tone: 'warn' })
+    // Revoked, and its evidence does not account for it.
+    expect(pending('attestation_incomplete', at)).toMatchObject({ revoked: 1, attention: 1, tone: 'bad' })
   })
 
   it('finds when the last of a group expires', () => {

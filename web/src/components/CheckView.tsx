@@ -247,6 +247,25 @@ function rowNote(c: OnFileCert): string | undefined {
   return c.precert ? 'on file as its precertificate' : undefined
 }
 
+/** Gateway certificates that had not expired at the time, but that the CA had revoked by then. */
+function RevokedThen({ certs }: { certs: CertSummary[] }) {
+  if (!certs.length) return null
+  return (
+    <>
+      <h3>Revoked by then</h3>
+      <p className="muted small">
+        Obtained inside a gateway machine, and revoked at the CA before that time. Most browsers do not check, and accept
+        one until it expires.
+      </p>
+      <div className="cert-list">
+        {certs.map((c) => (
+          <CertRow key={c.sha} c={c} note={`Revoked ${fmtUTC(c.revokedAt)}`} />
+        ))}
+      </div>
+    </>
+  )
+}
+
 /** A lookup by time, over everything on file. */
 function OnFileAt({ a, certs, generatedAt }: { a: AtTimeAnswer; certs: CertSummary[]; generatedAt: string }) {
   const start = a.historyStart
@@ -293,6 +312,7 @@ function OnFileAt({ a, certs, generatedAt }: { a: AtTimeAnswer; certs: CertSumma
           <CertRow key={c.sha} c={c} />
         ))}
       </div>
+      <RevokedThen certs={a.revoked} />
       {a.others.length ? (
         <>
           <h3>Other certificates valid then</h3>
@@ -351,6 +371,7 @@ function ArchivedAt({ a, certs, generatedAt }: { a: ArchivedAtAnswer; certs: Cer
           <CertRow key={c.sha} c={c} />
         ))}
       </div>
+      <RevokedThen certs={a.revoked} />
       <p className="muted small">
         Only archived certificates, obtained inside a gateway machine, are listed here. Every certificate valid now for
         this domain, and what accounts for each, is on <Link href="/certificates/#ct">Certificates</Link>; every one ever

@@ -19,12 +19,14 @@ import {
   fmtUTC,
   headline,
   osLabel,
+  resultOf,
   short,
-  STATUS,
   STEP_OUTCOME,
   STEPS,
   type Approval,
   type RecordReport,
+  type RevocationReport,
+  type Tone,
 } from '@/lib/verdict'
 
 export const dynamicParams = false
@@ -61,7 +63,7 @@ export default async function CertPage({ params }: { params: Promise<{ sha: stri
   const r = envReport(env)
   const c = r.doc!.certificates.find((x) => x.cert_sha256 === sha)!
   const build = buildInputs()
-  const st = STATUS[c.status]
+  const st = resultOf(c.status, c.revocation?.state === 'revoked')
   const [main, ...others] = c.records
   const code = codeLabel(main ?? null, r.labels)
   const os = osLabel(main ?? null, r.labels)
@@ -89,7 +91,7 @@ export default async function CertPage({ params }: { params: Promise<{ sha: stri
           <div className="panel">
             <TrustChain record={main} values={chainValues(main, sha, code, os)} certPath="" />
           </div>
-          <Facts env={env} r={main} code={code} os={os} sha={sha} domain={c.domain} />
+          <Facts env={env} r={main} code={code} os={os} sha={sha} domain={c.domain} revocation={c.revocation} />
           <h2>The six steps</h2>
           <Steps r={main} />
           <OpenOnHash />
@@ -132,7 +134,24 @@ export default async function CertPage({ params }: { params: Promise<{ sha: stri
   )
 }
 
-function Facts({ env, r, code, os, sha, domain }: { env: string; r: RecordReport; code: string; os: string; sha: string; domain: string }) {
+function Facts({
+  env,
+  r,
+  code,
+  os,
+  sha,
+  domain,
+  revocation,
+}: {
+  env: string
+  r: RecordReport
+  code: string
+  os: string
+  sha: string
+  domain: string
+  revocation?: RevocationReport
+}) {
+  const rv = revocationShort(revocation)
   const live = [
     { what: 'Code version', a: r.compose_approval },
     { what: 'OS image', a: r.os_image_approval },
@@ -144,7 +163,7 @@ function Facts({ env, r, code, os, sha, domain }: { env: string; r: RecordReport
     <>
       <div className="tiles">
         <Tile k="Issued" v={fmtUTC(r.issued)} sub="first seen in CT; approval is judged here" />
-        <Tile k="Expires" v={fmtUTC(r.not_after)} />
+        <Tile k="Expires" v={fmtUTC(r.not_after)} sub={rv?.text} tone={rv?.tone} />
         <Tile k="Machine" v={r.app_id ? `app ${short(r.app_id, 12)}…` : 'unknown'} sub={r.instance_id ? `instance ${short(r.instance_id, 12)}…` : undefined} mono />
         <Tile k="Code version" v={code || '—'} sub={approvalShort(r.compose_approval)} mono tone={tileTone(r.compose_approval)} />
         <Tile k="OS image" v={os || '—'} sub={approvalShort(r.os_image_approval)} mono tone={tileTone(r.os_image_approval)} />
@@ -167,6 +186,22 @@ function Facts({ env, r, code, os, sha, domain }: { env: string; r: RecordReport
       </div>
     </>
   )
+}
+
+/** What the CA's revocation list says of the certificate, for a tile. */
+function revocationShort(rv: RevocationReport | undefined): { text: string; tone: Tone } | null {
+  switch (rv?.state) {
+    case 'revoked':
+      return { text: `Revoked by its CA ${fmtUTC(rv.revoked_at)}${rv.reason ? ` (${rv.reason})` : ''}`, tone: 'bad' }
+    case 'not_revoked':
+      return { text: `Not revoked: its CA's list of ${fmtUTC(rv.this_update)}`, tone: 'ok' }
+    case 'expired':
+      return { text: 'CAs drop expired certificates from their revocation lists', tone: '' }
+    case 'unknown':
+    case 'not_checked':
+      return { text: `Whether its CA has revoked it was not determined: ${rv.detail}`, tone: 'warn' }
+  }
+  return null
 }
 
 function approvalShort(a: Approval | undefined): string {

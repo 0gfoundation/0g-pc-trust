@@ -16,10 +16,8 @@ import {
   linkOutcome,
   osLabel,
   primaryRecord,
-  STATUS,
-  worstStatus,
+  resultOf,
   type CertReport,
-  type CertStatus,
   type Labels,
   type ReportDocument,
   type StepOutcome,
@@ -48,7 +46,6 @@ export interface EnvReport {
   domain: string
   doc: ReportDocument | null
   certs: CertSummary[]
-  status: CertStatus | null
   labels: Labels
 }
 
@@ -71,13 +68,13 @@ export function labelsOf(env: string): Labels {
 
 export function summarize(env: string, c: CertReport, labels: Labels): CertSummary {
   const r = primaryRecord(c)
+  const revoked = c.revocation?.state === 'revoked'
   return {
     env,
     domain: c.domain,
     sha: c.cert_sha256,
     status: c.status,
-    label: STATUS[c.status].label,
-    tone: STATUS[c.status].tone,
+    ...resultOf(c.status, revoked),
     headline: headline(c, labels),
     notBefore: r?.not_before ?? '',
     notAfter: r?.not_after ?? '',
@@ -86,6 +83,7 @@ export function summarize(env: string, c: CertReport, labels: Labels): CertSumma
     os: osLabel(r, labels),
     appId: r?.app_id ?? '',
     instanceId: r?.instance_id ?? '',
+    ...(revoked ? { revokedAt: c.revocation?.revoked_at } : {}),
     links: CHAIN.map((l) => linkOutcome(r, l.steps)),
   }
 }
@@ -94,12 +92,12 @@ export function envReport(env: string): EnvReport {
   const domain = domainOf(env)
   const labels = labelsOf(env)
   const p = path.join(DIR, `${env}.json`)
-  if (!existsSync(p)) return { env, domain, doc: null, certs: [], status: null, labels }
+  if (!existsSync(p)) return { env, domain, doc: null, certs: [], labels }
   const doc = JSON.parse(readFileSync(p, 'utf8')) as ReportDocument
   if (doc.domain !== domain) throw new Error(`${p} is for ${doc.domain}, not ${domain}`)
   // Newest first: the order a reader looks for.
   const certs = doc.certificates.map((c) => summarize(env, c, labels)).sort((a, b) => (a.issued < b.issued ? 1 : -1))
-  return { env, domain, doc, certs, status: doc.certificates.length ? worstStatus(doc.certificates.map((c) => c.status)) : null, labels }
+  return { env, domain, doc, certs, labels }
 }
 
 /**

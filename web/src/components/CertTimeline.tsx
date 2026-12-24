@@ -10,8 +10,8 @@ import { short } from '@/lib/verdict'
 const fmtDay = (t: number) => new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
 
 /**
- * Each machine is a lane; each certificate a bar from its issuance to now (or its expiry),
- * coloured by its result. It shows WINDOW_DAYS days at a time (lib/timeline.ts), the
+ * Each machine is a lane; each certificate a bar from its issuance to now (or its expiry,
+ * or its revocation), coloured by its result. It shows WINDOW_DAYS days at a time (lib/timeline.ts), the
  * newest first, so a long history does not squeeze every bar into a sliver; "Earlier"
  * pages back. With `mark` (a moment a visitor asked about) it opens on the window that
  * holds it.
@@ -33,11 +33,13 @@ export function CertTimeline({ env, certs, now, mark }: { env: string; certs: Ce
   for (const c of certs) {
     const from = new Date(c.issued || c.notBefore).getTime()
     const exp = new Date(c.notAfter).getTime()
-    const to = Number.isNaN(exp) ? end : Math.min(exp, end)
+    const revoked = c.revokedAt ? Date.parse(c.revokedAt) : NaN
+    const over = Math.min(Number.isNaN(exp) ? Infinity : exp, Number.isNaN(revoked) ? Infinity : revoked)
+    const to = Math.min(over, end)
     const seen = clip(from, to, w)
     if (!seen) continue
     const k = c.appId || 'unknown'
-    lanes.set(k, [...(lanes.get(k) ?? []), { c, from: seen[0], to: seen[1], open: (Number.isNaN(exp) || exp > end) && seen[1] === to }])
+    lanes.set(k, [...(lanes.get(k) ?? []), { c, from: seen[0], to: seen[1], open: over > end && seen[1] === to }])
   }
   const days = Math.round(total / DAY)
   const every = days <= 16 ? 2 : 5

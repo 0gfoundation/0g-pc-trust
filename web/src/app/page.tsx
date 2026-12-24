@@ -9,7 +9,7 @@ import { NEW_TAB, PC, PCVERIFY_REPO } from '@/lib/links'
 import { certView } from '@/lib/ct'
 import { allReports, buildInputs, ctReport, type EnvReport } from '@/lib/reports'
 import { environments } from '@/lib/site'
-import { CHAIN_CLAIM, primaryRecord, STATUS, type Tone } from '@/lib/verdict'
+import { CHAIN_CLAIM, primaryRecord, worstTone } from '@/lib/verdict'
 
 export default function Home() {
   // One block per environment; the selected one shows (EnvBlock). Mainnet, unless an
@@ -112,7 +112,7 @@ function Stats({ r, fallback }: { r: EnvReport; fallback: string }) {
   return (
     <>
       <div className="stats">
-        <Stat n={String(v ? v.total : r.certs.length)} label={v ? 'Valid certificates' : 'Archived certificates'} />
+        <Stat n={String(v ? v.total - v.revoked : r.certs.length)} label={v ? 'Valid certificates' : 'Archived certificates'} />
         <Stat n={String(v ? v.verified : r.certs.filter((c) => c.status === 'attested').length)} label="Verified in a TEE" />
         <Stat n={checked ? checked.slice(11, 16) : '—'} label={checked ? `Last check · ${checked.slice(0, 10)} UTC` : 'Last check'} />
       </div>
@@ -181,6 +181,9 @@ function EnvHome({ r, hasRegistry, now }: { r: EnvReport; hasRegistry: boolean; 
               <span title="Something contradicts the claim.">
                 <i className="sw tone-bad" /> Failed
               </span>
+              <span title="It verified, and its CA has revoked it since, as when its version is retired. The bar ends there.">
+                <i className="sw tone-off" /> Revoked
+              </span>
               <Link href="/verify/#faq" className="legend-more">
                 What these mean
               </Link>
@@ -200,15 +203,20 @@ function Stat({ n, label }: { n: string; label: string }) {
   )
 }
 
-const TONE_RANK: Record<Tone, number> = { '': 0, ok: 1, warn: 2, bad: 3 }
+/** "verified · 1 failed · 1 revoked": the certificates that are not verified, by result. */
+function countText(certs: EnvReport['certs']): string {
+  if (!certs.length) return 'no results yet'
+  const by = new Map<string, number>()
+  for (const c of certs) if (c.status !== 'attested') by.set(c.label, (by.get(c.label) ?? 0) + 1)
+  return ['verified', ...[...by].map(([label, n]) => `${n} ${label.toLowerCase()}`)].join(' · ')
+}
 
 function EnvCard({ r, hasRegistry }: { r: EnvReport; hasRegistry: boolean }) {
   const ok = r.certs.filter((c) => c.status === 'attested').length
   const ct = ctReport(r.env)
   const v = ct ? certView(ct, r.certs, buildInputs()?.built_at || r.doc?.generated_at || '') : null
   // A certificate nothing explains outweighs every archived one that verifies.
-  const certTone = r.status ? STATUS[r.status].tone : ''
-  const tone = v && TONE_RANK[v.tone] > TONE_RANK[certTone] ? v.tone : certTone
+  const tone = worstTone([...r.certs.map((c) => c.tone), v?.tone ?? ''])
   const latest = r.certs[0]
   return (
     <Link href="/certificates/" className={`env-card tone-${tone}`}>
@@ -224,7 +232,7 @@ function EnvCard({ r, hasRegistry }: { r: EnvReport; hasRegistry: boolean }) {
           {ok}
           <span className="of">/{r.certs.length}</span>
         </span>
-        <span>{r.status ? (r.status === 'attested' ? 'verified' : `verified · ${r.certs.length - ok} ${STATUS[r.status].label.toLowerCase()}`) : 'no results yet'}</span>
+        <span>{countText(r.certs)}</span>
       </div>
       <div className="segments" aria-hidden>
         {[...r.certs].reverse().map((c) => (
@@ -245,7 +253,7 @@ function EnvCard({ r, hasRegistry }: { r: EnvReport; hasRegistry: boolean }) {
         <StatusIcon tone={v?.tone ?? ''} size={15} />
         <span>
           Certificate Transparency:{' '}
-          {!v ? 'not checked in this build' : v.attention ? `${v.attention} of ${v.total} need attention` : `all ${v.total} valid certificates accounted for`}
+          {!v ? 'not checked in this build' : v.attention ? `${v.attention} of ${v.total} need attention` : `all ${v.total} unexpired certificates accounted for`}
         </span>
       </div>
       <span className="more">

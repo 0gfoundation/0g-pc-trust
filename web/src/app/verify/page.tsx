@@ -67,13 +67,13 @@ export default function VerifyPage() {
       <section className="panel split">
         <div>
           <h2>Run it</h2>
-          <p className="muted">Needs Go 1.27. The Intel side runs offline from the archive; reading the registry needs the network.</p>
+          <p className="muted">Needs Go 1.27. The Intel side runs offline from the archive; reading the registry and the CA&apos;s revocation lists needs the network.</p>
           <div className="exit-codes">
             <span>
               <code className="tone-ok">0</code> all verified
             </span>
             <span>
-              <code className="tone-bad">1</code> a certificate failed or has no evidence
+              <code className="tone-bad">1</code> a certificate failed, has no evidence, or is revoked
             </span>
             <span>
               <code className="tone-warn">3</code> nothing failed, something could not be checked
@@ -122,7 +122,10 @@ export default function VerifyPage() {
             </div>
           ))}
         </div>
-        <p className="muted small">A certificate is verified when one hardware report filed for it passes all six.</p>
+        <p className="muted small">
+          A certificate is verified when one hardware report filed for it passes all six and, until it expires, the CA that
+          issued it has not revoked it: pcverify reads the CA&apos;s revocation list (CRL) as it is now.
+        </p>
       </section>
 
       <section className="split-2">
@@ -143,6 +146,7 @@ export default function VerifyPage() {
             <Claim>That every image an approved version runs was built from its published source. Build provenance is checked only for gateway versions approved after it was required: staging&apos;s current version predates it, and mainnet&apos;s stand-in rule does not check it.</Claim>
             <Claim>That the published code has no bugs. Publishing makes it reviewable, not flawless.</Claim>
             <Claim>That Intel TDX itself is unbroken. The hardware is what the scheme still trusts.</Claim>
+            <Claim>That a browser refuses a revoked certificate. Most do not check; pcverify and this site do.</Claim>
             <Claim>Anything in real time. Results are recomputed hourly.</Claim>
           </ul>
         </div>
@@ -162,12 +166,17 @@ export default function VerifyPage() {
         </Faq>
         <Faq q="How is “Incomplete” different from “Failed”?">
           “Failed” means something contradicts the claim. “Incomplete” means nothing does, but something the check needs is
-          missing: Intel’s collateral or a timestamp, the boot log, or a registry that could not be read. It is neither
+          missing: Intel’s collateral or a timestamp, the boot log, or a registry or a CA&apos;s revocation list that could not be read. It is neither
           trusted nor untrusted.
         </Faq>
-        <Faq q="What is the difference between retired and revoked?">
-          Retiring is routine: the old version is retired when a new one ships, and certificates issued before stay valid.
-          Revoking means a problem was found: nothing that rests on a revoked version is trusted, whenever it was issued.
+        <Faq q="What does “Revoked” on a certificate mean?">
+          The CA that issued it has withdrawn it, usually at our request because the version it ran was retired. The evidence
+          still shows it came from a gateway machine, and connections made before the revocation were good. From then on it
+          is not to be trusted. Most browsers do not check and accept it until it expires.
+        </Faq>
+        <Faq q="What is the difference between a retired and a revoked version?">
+          Retiring is routine: the old version is retired when a new one ships. Certificates issued before stay good until they
+          expire, or until we revoke them at the CA. Revoking means a problem was found: nothing that rests on a revoked version is trusted, whenever it was issued.
           Marking a version compromised can also name a past block from which it was not to be trusted. All of it is on
           chain.
         </Faq>

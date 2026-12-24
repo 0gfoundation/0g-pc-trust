@@ -72,13 +72,14 @@ function CTBody({
   const until = (k: string) => lastExpiry(inGroup(k)).slice(0, 10)
   // Archived and valid, but not in the CT report yet: grouped by pcverify's verdict.
   const pendingIn = (k: string) =>
-    v.pending.filter((c) => (k === 'verified' ? c.status === 'attested' : k === 'attention' && c.status !== 'attested'))
+    v.pending.filter((c) => (c.status === 'attested' ? 'verified' : c.status === 'revoked' ? 'revoked' : 'attention') === k)
   const pendingNote = 'Not in Certificate Transparency yet: Cert Spotter lists a certificate some time after it is issued.'
   return (
     <>
       <p className="muted">
         Every publicly trusted certificate is logged in Certificate Transparency, whoever obtained it. {domain} has{' '}
-        {v.total} valid now: {v.verified} verified in a gateway machine
+        {v.total} that have not expired: {v.verified} verified in a gateway machine
+        {v.revoked ? `, ${v.revoked} revoked` : ''}
         {v.ct.by.listed ? `, ${v.ct.by.listed} listed with a reason (the last expires ${until('listed')})` : ''}
         {v.ct.by.wildcard ? `, ${v.ct.by.wildcard} wildcard (the last expires ${until('wildcard')})` : ''}
         {v.attention ? `, ${v.attention} needing attention` : ''}.
@@ -88,7 +89,7 @@ function CTBody({
           {v.attention} of {v.total} {v.total === 1 ? 'certificate needs' : 'certificates need'} attention.
         </div>
       ) : (
-        <div className="notice ok">All {v.total} valid certificates are accounted for.</div>
+        <div className="notice ok">All {v.total} certificates are accounted for.</div>
       )}
       {CT_GROUPS.map((g) => {
         const rows = inGroup(g.key)

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { atTime, countByGroup, covers, findInHistory, findOnFile, historyStart, lookup, validAt, type CertSummary, type CheckData, type OnFileCert } from './check'
+import { atTime, CHECK_DATA_FORMAT, countByGroup, covers, findInHistory, findOnFile, historyStart, lookup, revokedBy, validAt, type CertSummary, type CheckData, type OnFileCert } from './check'
 import type { CTStatus } from './ct'
 
 const onFile = (sha: string, status: CTStatus, nb: string, na: string, extra: Partial<OnFileCert> = {}): OnFileCert => ({
@@ -42,9 +42,9 @@ describe('the lookup over what is on file', () => {
     onFile('stray', 'unexplained', '2026-12-02T00:00:00Z', '2027-03-02T00:00:00Z', { first_seen: '2026-12-10T00:00:00Z' }),
   ]
   const archived = [
-    { sha: 'blue', code: 'v1.4.0' },
-    { sha: 'green', code: 'v1.5.0' },
-    { sha: 'old', code: 'v1.4.0' },
+    { sha: 'blue', code: 'v1.4.0', status: 'attested' as const },
+    { sha: 'green', code: 'v1.5.0', status: 'attested' as const },
+    { sha: 'old', code: 'v1.4.0', status: 'attested' as const },
   ]
 
   it('counts both ends of a validity period', () => {
@@ -126,7 +126,7 @@ describe('the answer /check/ gives', () => {
     links: [],
   })
   const data: CheckData = {
-    format: 1,
+    format: CHECK_DATA_FORMAT,
     generated_at: '2026-12-16T10:41:00Z',
     inputs: { evidence_commit: 'e', pcverify_commit: 'p' },
     envs: [
@@ -235,6 +235,80 @@ describe('the answer /check/ gives', () => {
     expect(noTime?.kind === 'not_found' && noTime.atTime).toBeNull()
     const archiveOnly = lookup({ ...data, history: { mainnet: null } }, q('mainnet', '2026-12-12T00:00:00Z', 'nope'))
     expect(archiveOnly?.kind === 'not_found' && [archiveOnly.history, archiveOnly.atTime]).toEqual([false, null])
+  })
+
+  // The blue side's release was retired, and its certificate revoked at the CA.
+  const REVOKED = '2026-12-14T09:00:00Z'
+  const withBlue = (over: Partial<CertSummary>): CheckData => ({
+    ...data,
+    certs: data.certs.map((c) => (c.sha === 'blue' ? { ...c, ...over } : c)),
+    history: { ...data.history, mainnet: history.filter((c) => c.status !== 'unexplained') },
+  })
+  const retired = withBlue({ status: 'revoked', label: 'Revoked', tone: 'off', revokedAt: REVOKED })
+
+  it('dates a revocation from the moment the CA gives', () => {
+    expect(revokedBy({ status: 'revoked', revokedAt: REVOKED }, at('2026-12-14T08:59:59Z'))).toBe(false)
+    expect(revokedBy({ status: 'revoked', revokedAt: REVOKED }, at(REVOKED))).toBe(true)
+    // Revoked, with no time to tell by: never called good.
+    expect(revokedBy({ status: 'revoked' }, at('2026-12-01T00:00:00Z'))).toBe(true)
+    expect(revokedBy({ status: 'attested' }, at(REVOKED))).toBe(false)
+  })
+
+  it('counts a certificate revoked later as good at the time', () => {
+    const a = lookup(retired, q('mainnet', '2026-12-12T00:00:00Z', null))
+    expect(a?.kind === 'at_time' && [a.gateway.map((c) => c.sha), a.revoked, a.versions, a.tone, a.headline]).toEqual([
+      ['blue', 'green'],
+      [],
+      ['v1.4.0', 'v1.5.0'],
+      'ok',
+      'Whichever gateway machine served it, it verified.',
+    ])
+    const fp = lookup(retired, q('mainnet', '2026-12-12T00:00:00Z', 'blue'))
+    expect(fp?.kind === 'archived' && fp.notices).toEqual([
+      { tone: 'info', text: 'That time is before the CA revoked this certificate (2026-12-14 09:00 UTC), so it was still good then.' },
+    ])
+  })
+
+  it('keeps one revoked by then apart, without an alarm for the side still in force', () => {
+    const a = lookup(retired, q('mainnet', '2026-12-15T00:00:00Z', null))
+    expect(a?.kind).toBe('at_time')
+    if (a?.kind !== 'at_time') return
+    expect([a.gateway.map((c) => c.sha), a.revoked.map((c) => c.sha), a.versions, a.valid, a.tone]).toEqual([['green'], ['blue'], ['v1.5.0'], 4, 'ok'])
+    expect(a.text).toContain(
+      ' 1 gateway certificate that had not expired had been revoked at the CA by then: a connection that used it should not have been trusted, though most browsers do not check.',
+    )
+    const fp = lookup(retired, q('mainnet', '2026-12-15T00:00:00Z', 'blue'))
+    expect(fp?.kind === 'archived' && fp.notices).toEqual([
+      {
+        tone: 'warn',
+        text: 'By that time the CA had revoked this certificate (2026-12-14 09:00 UTC), so a connection that used it should not have been trusted. Most browsers do not check, and accept it until it expires.',
+      },
+    ])
+    // Outside its validity the time is wrong, and the revocation is beside the point.
+    const late = lookup(retired, q('mainnet', '2027-04-01T00:00:00Z', 'blue'))
+    expect(late?.kind === 'archived' && late.notices.map((n) => n.text)).toEqual([expect.stringContaining('after this certificate expired')])
+  })
+
+  it('says when every gateway certificate valid then had been revoked', () => {
+    const only = { ...retired, history: { ...retired.history, mainnet: [history[0]!] } }
+    const a = lookup(only, q('mainnet', '2026-12-15T00:00:00Z', null))
+    expect(a?.kind === 'at_time' && [a.gateway, a.versions, a.tone, a.headline]).toEqual([[], [], 'warn', 'Every certificate from a gateway machine that was valid then had been revoked.'])
+    const archive = lookup({ ...only, certs: retired.certs.filter((c) => c.sha !== 'green'), history: { mainnet: null } }, q('mainnet', '2026-12-15T00:00:00Z', null))
+    expect(archive?.kind === 'archived_at_time' && [archive.valid, archive.revoked.map((c) => c.sha), archive.tone, archive.headline]).toEqual([
+      [],
+      ['blue'],
+      'warn',
+      'Every archived certificate valid then had been revoked.',
+    ])
+  })
+
+  it('keeps a revoked certificate whose evidence fails in sight', () => {
+    const failed = withBlue({ status: 'attestation_failed', label: 'Failed, revoked', tone: 'bad', revokedAt: REVOKED })
+    const a = lookup(failed, q('mainnet', '2026-12-15T00:00:00Z', null))
+    expect(a?.kind === 'at_time' && [a.gateway.map((c) => c.sha), a.revoked, a.tone]).toEqual([['blue', 'green'], [], 'warn'])
+    // Nor does a failure become good for the time before the revocation.
+    const before = lookup(failed, q('mainnet', '2026-12-12T00:00:00Z', null))
+    expect(before?.kind === 'at_time' && before.tone).toBe('warn')
   })
 
   it('survives a trip through JSON, as /check/data.json carries it', () => {

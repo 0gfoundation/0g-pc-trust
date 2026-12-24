@@ -62,8 +62,9 @@ function Stats({ certs, ct, now }: { certs: CertSummary[]; ct: CTCert[] | null; 
     const other = v.ct.by.listed + v.ct.by.wildcard
     return (
       <div className="stat-row">
-        <Stat n={v.total} label="Valid" />
+        <Stat n={v.total - v.revoked} label="Valid" />
         <Stat n={v.verified} label="Verified" tone="ok" />
+        {v.revoked ? <Stat n={v.revoked} label="Revoked" /> : null}
         <Stat n={other} label="Explained otherwise" />
         <Stat n={v.attention} label="Need attention" tone={v.attention ? v.tone : ''} />
       </div>
@@ -72,10 +73,12 @@ function Stats({ certs, ct, now }: { certs: CertSummary[]; ct: CTCert[] | null; 
   const count = (s: string) => certs.filter((c) => c.status === s).length
   const failed = count('attestation_failed') + count('no_record')
   const incomplete = count('attestation_incomplete')
+  const revoked = count('revoked')
   return (
     <div className="stat-row">
       <Stat n={certs.length} label="Archived" />
       <Stat n={count('attested')} label="Verified" tone="ok" />
+      {revoked ? <Stat n={revoked} label="Revoked" /> : null}
       <Stat n={incomplete} label="Incomplete" tone={incomplete ? 'warn' : ''} />
       <Stat n={failed} label="Failed" tone={failed ? 'bad' : ''} />
     </div>

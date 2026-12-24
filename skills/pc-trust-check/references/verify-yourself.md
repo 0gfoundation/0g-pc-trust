@@ -42,8 +42,9 @@ mkdir -p reports
 node trust/skills/pc-trust-check/scripts/check.mjs --data trust/web/out/check/data.json --time <time>
 ```
 
-`pcverify` exits 1 when a certificate failed and 3 when one is incomplete. Those are
-results, not a broken run. `ctcheck` exits 1 when something is unexplained or
+`pcverify` exits 1 when a certificate failed or is revoked, and 3 when one is
+incomplete. Those are results, not a broken run. It reads the CAs' revocation lists as
+they are when it runs, so a certificate revoked since the build shows as revoked. `ctcheck` exits 1 when something is unexplained or
 failed, and still writes its report.
 
 Steps 1–3 alone are enough to check one certificate.
