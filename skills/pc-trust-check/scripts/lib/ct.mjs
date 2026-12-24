@@ -4,10 +4,11 @@
 // included, each sorted by what explains it. The same check 0g-pc-records runs on
 // its archive; CI (.github/workflows/web.yml) runs it at build time. Pure, so client
 // components can import it.
-import { resultOf, worstTone } from './verdict.mjs';
+import { keyCompromised, resultOf, worstTone } from './verdict.mjs';
 export const CT_STATUS = {
     attested: { label: 'Archived, verified', tone: 'ok' },
     revoked: { label: 'Archived, revoked', tone: 'off' },
+    key_compromised: { label: 'Key compromised', tone: 'bad' },
     bundle_failed: { label: 'Archived, failed', tone: 'bad' },
     bundle_incomplete: { label: 'Archived, incomplete', tone: 'warn' },
     bundle_unverified: { label: 'Archived', tone: '' },
@@ -20,8 +21,8 @@ export const CT_GROUPS = [
     {
         key: 'attention',
         title: 'Needs attention',
-        statuses: ['unexplained', 'bundle_failed', 'bundle_incomplete'],
-        text: 'Not explained by anything below, or archived with evidence that does not verify.',
+        statuses: ['unexplained', 'key_compromised', 'bundle_failed', 'bundle_incomplete'],
+        text: 'Not explained by anything below; or archived, but the evidence does not verify, the check could not be finished, or the private key was reported compromised. Each says which.',
     },
     {
         key: 'verified',
@@ -64,6 +65,12 @@ export function tallyCT(certs) {
 export function lastExpiry(certs) {
     return certs.reduce((m, c) => (c.not_after > m ? c.not_after : m), '');
 }
+/** The group an archived certificate belongs in by pcverify's verdict, where CT does not list it. */
+export function groupOfArchived(c) {
+    if (keyCompromised(c.revocationReason))
+        return 'attention';
+    return c.status === 'attested' ? 'verified' : c.status === 'revoked' ? 'revoked' : 'attention';
+}
 /** Splits the archive against the CT report, as of `now` (the build's time, not the reader's). */
 export function certView(ct, archived, now) {
     const t = tallyCT(ct);
@@ -73,16 +80,16 @@ export function certView(ct, archived, now) {
     const expired = (c) => !!c.notAfter && Date.parse(c.notAfter) <= at;
     const outside = archived.filter((c) => !inCT.has(c.sha));
     const pending = outside.filter((c) => !expired(c));
-    const pendingRevoked = pending.filter((c) => c.status === 'revoked');
-    const pendingBad = pending.filter((c) => c.status !== 'attested' && c.status !== 'revoked');
+    const pendingIn = (k) => pending.filter((c) => groupOfArchived(c) === k);
+    const pendingBad = pendingIn('attention');
     return {
         ct: t,
         pending,
         earlier: outside.filter(expired),
         total: t.total + pending.length,
-        verified: t.by.verified + pending.length - pendingBad.length - pendingRevoked.length,
-        revoked: t.by.revoked + pendingRevoked.length,
+        verified: t.by.verified + pendingIn('verified').length,
+        revoked: t.by.revoked + pendingIn('revoked').length,
         attention: t.alerts.length + pendingBad.length,
-        tone: worstTone([t.tone, ...pendingBad.map((c) => resultOf(c.status, !!c.revokedAt).tone)]),
+        tone: worstTone([t.tone, ...pendingBad.map((c) => resultOf(c.status, !!c.revokedAt, c.revocationReason).tone)]),
     };
 }

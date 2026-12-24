@@ -475,7 +475,7 @@ func runCTCheck(args []string) int {
 
 	results := ct.Classify(*domain, iss, idx, known)
 	if verdicts != nil {
-		results = ct.ApplyVerdicts(results, idx, verdicts)
+		results = ct.ApplyVerdicts(results, idx, verdicts, time.Now())
 	}
 	if files != nil {
 		files.annotate(results)
@@ -506,7 +506,7 @@ func runCTCheck(args []string) int {
 	if verdicts == nil {
 		md.WriteString("Quotes are not verified here: `bundle_unverified` means a bundle is on file, not that the certificate came from a CVM.\n\n")
 	} else {
-		md.WriteString("Each bundle on file counts as far as pcverify verified it: `attested`, `revoked` (verified, and revoked by its CA since), `bundle_failed` (fails the check) or `bundle_incomplete` (a warning).\n\n")
+		md.WriteString("Each bundle on file counts as far as pcverify verified it: `attested`, `revoked` (verified, and revoked by its CA since), `key_compromised` (its private key is reported compromised; fails the check), `bundle_failed` (fails the check) or `bundle_incomplete` (a warning).\n\n")
 	}
 	md.WriteString("| not before | issuer | names | status | cert sha256 |\n|---|---|---|---|---|\n")
 	for _, r := range results {
@@ -538,12 +538,8 @@ func runCTCheck(args []string) int {
 	}
 	if f := ct.Failing(results); len(f) > 0 {
 		for _, r := range f {
-			what := "unexplained certificate"
-			if r.Status == ct.BundleFailed {
-				what = "certificate whose bundles do not verify"
-			}
 			fmt.Fprintf(os.Stderr, "ALERT: %s for %s: %s issued %s by %s (spki %s)\n",
-				what, *domain, r.CertSHA256, r.NotBefore.Format(time.RFC3339), r.Issuer.Name, r.PubkeySHA256)
+				r.Alert(), *domain, r.CertSHA256, r.NotBefore.Format(time.RFC3339), r.Issuer.Name, r.PubkeySHA256)
 		}
 		return 1
 	}

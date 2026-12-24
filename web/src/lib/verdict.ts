@@ -95,14 +95,26 @@ export const STATUS: Record<CertStatus, { label: string; tone: Tone }> = {
   no_record: { label: 'No evidence', tone: 'bad' },
 }
 
+/** The reason (RFC 5280 CRLReason) our own revocations carry, as when a version is retired. */
+export const ROUTINE_REASON = 'cessationOfOperation'
+
+/**
+ * Whether a revocation's reason says that someone else may hold the private key. Unlike
+ * the others it reaches back: when the key got out is not known.
+ */
+export const keyCompromised = (reason: string | undefined) => reason === 'keyCompromise'
+
 /**
  * A certificate's result as it is shown. Its status alone does not say that the CA has
  * revoked a certificate whose evidence does not verify: `revoked` is only for one whose
- * evidence does (§6.3). pcverify fails such a certificate even if it is just incomplete.
+ * evidence does (§6.3). Nor does it say that the key was compromised, which is an alert
+ * even if the evidence verifies.
  */
-export function resultOf(status: CertStatus, revoked: boolean): { label: string; tone: Tone } {
+export function resultOf(status: CertStatus, revoked: boolean, reason?: string): { label: string; tone: Tone } {
   const st = STATUS[status]
-  return revoked && status !== 'revoked' ? { label: `${st.label}, revoked`, tone: 'bad' } : st
+  if (!revoked) return st
+  if (keyCompromised(reason)) return { label: status === 'revoked' ? 'Key compromised' : `${st.label}, key compromised`, tone: 'bad' }
+  return status === 'revoked' ? st : { label: `${st.label}, revoked`, tone: st.tone }
 }
 
 export const STEP_OUTCOME: Record<StepOutcome, { label: string; tone: Tone }> = {
@@ -224,7 +236,8 @@ function revokedOn(rv: RevocationReport | undefined): string {
 /** What a certificate's result means, in a sentence or two. */
 export function headline(c: CertReport, labels: Labels): string {
   const revoked = c.revocation?.state === 'revoked'
-  if (revoked && c.status !== 'revoked') return `${evidenceHeadline(c, labels)} Its CA has also revoked it, ${revokedOn(c.revocation)}.`
+  if (revoked && c.status !== 'revoked')
+    return `${evidenceHeadline(c, labels)} Its CA has also revoked it, ${revokedOn(c.revocation)}${keyCompromised(c.revocation?.reason) ? ': its private key was reported compromised' : ''}.`
   return evidenceHeadline(c, labels)
 }
 
@@ -237,6 +250,8 @@ function evidenceHeadline(c: CertReport, labels: Labels): string {
     case 'attested':
       return `This certificate's ${origin}`
     case 'revoked':
+      if (keyCompromised(c.revocation?.reason))
+        return `Its CA revoked this certificate ${revokedOn(c.revocation)}: its private key was reported compromised. When that happened is not known, so it is not to be trusted at any time. Its evidence still verifies: its ${origin}`
       return `Its CA revoked this certificate ${revokedOn(c.revocation)}, so it is not to be trusted from then on. Its evidence still verifies: its ${origin}`
     case 'no_record':
       return 'The archive holds no evidence for this certificate, so nothing shows it came from a trusted execution environment.'

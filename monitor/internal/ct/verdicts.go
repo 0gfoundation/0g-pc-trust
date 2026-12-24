@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 )
 
 // Statuses that replace BundleUnverified once pcverify's verdicts are applied
@@ -19,15 +20,31 @@ const (
 	// and dealt with: it does not fail the check. Only pcverify's `revoked` gives it,
 	// which needs a bundle that verifies: whoever hijacks the domain can revoke the
 	// certificate they obtained, and that must not silence the alert about it.
+	// Revoked for a reason other than ReasonRoutine, it is also a warning (Warnings).
 	Revoked Status = "revoked"
-	// BundleFailed: the bundles on file do not verify, or are incomplete for a
-	// certificate its CA has revoked, which pcverify fails too. A bundle anyone could
-	// have filed explains nothing, so this fails the check like Unexplained.
+	// KeyCompromised: the CA revoked the certificate, or another with the same public
+	// key, because its private key was reported compromised (ReasonKeyCompromise). The
+	// key is supposed never to leave a CVM, and most browsers go on accepting the
+	// certificate, so this fails the check, though its bundles may well verify.
+	KeyCompromised Status = "key_compromised"
+	// BundleFailed: the bundles on file do not verify, whether or not the CA has
+	// revoked the certificate. A bundle anyone could have filed explains nothing, so
+	// this fails the check like Unexplained.
 	BundleFailed Status = "bundle_failed"
 	// BundleIncomplete: pcverify could not finish (an unsupported quote, a source it
-	// could not read). Reported as a warning; it does not fail the check, so that a
-	// passing outage does not raise an alert.
+	// could not read), whether or not the CA has revoked the certificate. Reported as a
+	// warning; it does not fail the check, so that a passing outage does not raise an
+	// alert.
 	BundleIncomplete Status = "bundle_incomplete"
+)
+
+// The RFC 5280 CRLReason names, as pcverify reports them, that are told apart.
+const (
+	// ReasonRoutine is what 0g-pc-e2ee's certrevoke revokes with, and the only reason
+	// that is expected.
+	ReasonRoutine = "cessationOfOperation"
+	// ReasonKeyCompromise says that someone else may hold the private key.
+	ReasonKeyCompromise = "keyCompromise"
 )
 
 // Verdict is pcverify's conclusion for one archived certificate.
@@ -36,7 +53,7 @@ type Verdict struct {
 	// no_record.
 	Status string
 	// Revoked: its CA's CRL lists it, whatever Status says; RevokedAt (RFC 3339) and
-	// RevocationReason are the CRL's.
+	// RevocationReason are the CRL's, the reason "unspecified" when it gives none.
 	Revoked                     bool
 	RevokedAt, RevocationReason string
 }
@@ -72,6 +89,9 @@ func LoadVerdicts(path string) (Verdicts, error) {
 		vd := Verdict{Status: c.Status}
 		if r := c.Revocation; r != nil && r.State == "revoked" {
 			vd.Revoked, vd.RevokedAt, vd.RevocationReason = true, r.RevokedAt, r.Reason
+			if vd.RevocationReason == "" {
+				vd.RevocationReason = "unspecified"
+			}
 		}
 		v[c.CertSHA256] = vd
 	}
@@ -84,39 +104,59 @@ func LoadVerdicts(path string) (Verdicts, error) {
 // certificate for a key takes its private key, so an attested certificate shows the
 // key was held by an approved CVM. Other results are returned unchanged.
 //
-// Two of those matches are not about the key alone. A result that is the same
-// issuance as an archived certificate (its precertificate: idx.TBS) takes that
-// certificate's verdict, whatever others share the key. And a revocation is of one
-// certificate, not of its key: one with the key of a revoked certificate, itself not
-// known to be revoked, is BundleIncomplete, so that someone looks at it, since what
-// ended the first most likely ends it too.
-func ApplyVerdicts(rs []Result, idx Index, v Verdicts) []Result {
+// A result that is the same issuance as an archived certificate (its precertificate:
+// idx.TBS) takes that certificate's verdict, whatever others share the key.
+//
+// A revocation is of one certificate, not of its key, so one with the key of a revoked
+// certificate is BundleIncomplete, for someone to look at: what ended the first most
+// likely ends it too. Unless it is over already: revoked itself, as Cert Spotter says,
+// or expired by now. A compromise is of the key, so it makes every certificate with
+// that key KeyCompromised, whatever its own verdict.
+func ApplyVerdicts(rs []Result, idx Index, v Verdicts, now time.Time) []Result {
 	out := make([]Result, len(rs))
 	for i, r := range rs {
+		if r.Status == BundleUnverified {
+			r = judge(r, idx, v, now)
+		}
 		out[i] = r
-		if r.Status != BundleUnverified {
-			continue
-		}
-		if vd, ok := v[r.CertSHA256]; ok {
-			out[i].Status, out[i].Reason = vd.status(), "pcverify: "+vd.String()
-			continue
-		}
-		out[i].Status, out[i].Reason = byKey(r, idx, v)
 	}
 	return out
 }
 
+func judge(r Result, idx Index, v Verdicts, now time.Time) Result {
+	// Its own verdict: under its own hash, or under that of the certificate it is the
+	// precertificate of.
+	own, why := v[r.CertSHA256], ""
+	compromised := ""
+	for _, c := range idx.SPKICerts[r.PubkeySHA256] {
+		vd := v[c]
+		if own.Status == "" && r.TBSSHA256 != "" && idx.TBS[c] == r.TBSSHA256 {
+			own, why = vd, fmt.Sprintf(" for %.16s…, the same certificate", c)
+		}
+		if vd.keyCompromised() {
+			compromised = c
+		}
+	}
+	switch s := own.status(); {
+	case own.Status != "" && (s == KeyCompromised || s == BundleFailed || compromised == ""):
+		r.Status, r.Reason, r.revocationReason = s, "pcverify: "+own.String()+why, own.RevocationReason
+	case compromised != "":
+		r.Status = KeyCompromised
+		r.Reason = fmt.Sprintf("same public key as %.16s…, which is %s", compromised, v[compromised].revocation())
+	default:
+		r.Status, r.Reason = byKey(r, idx, v, now)
+	}
+	return r
+}
+
 // byKey judges a certificate that is not archived itself by the archived ones with
-// its public key.
-func byKey(r Result, idx Index, v Verdicts) (Status, string) {
+// its public key, none of which was revoked for a compromised key.
+func byKey(r Result, idx Index, v Verdicts, now time.Time) (Status, string) {
 	best, from, revoked := Status(""), "", ""
 	for _, c := range idx.SPKICerts[r.PubkeySHA256] {
 		vd, ok := v[c]
 		if !ok {
 			continue
-		}
-		if r.TBSSHA256 != "" && idx.TBS[c] == r.TBSSHA256 {
-			return vd.status(), fmt.Sprintf("pcverify: %s for %.16s…, the same certificate", vd, c)
 		}
 		if vd.Revoked {
 			revoked = c
@@ -125,10 +165,13 @@ func byKey(r Result, idx Index, v Verdicts) (Status, string) {
 			best, from = s, c
 		}
 	}
+	expired := !r.NotAfter.IsZero() && r.NotAfter.Before(now)
 	switch {
 	case best == "":
 		return BundleIncomplete, "pcverify reported nothing for its bundles"
-	case revoked != "" && best != BundleFailed:
+	case revoked != "" && best != BundleFailed && r.Revoked:
+		return Revoked, fmt.Sprintf("revoked by its CA, as Cert Spotter reports; same public key as %.16s…, which is %s", revoked, v[revoked].revocation())
+	case revoked != "" && best != BundleFailed && !expired:
 		return BundleIncomplete, fmt.Sprintf("same public key as %.16s…, which is %s; this certificate is not known to be revoked", revoked, v[revoked].revocation())
 	}
 	return best, fmt.Sprintf("pcverify: %s for %.16s…, same public key", v[from], from)
@@ -157,25 +200,34 @@ func (v Verdict) revocation() string {
 	return s
 }
 
+func (v Verdict) keyCompromised() bool {
+	return v.Revoked && v.RevocationReason == ReasonKeyCompromise
+}
+
 func (v Verdict) status() Status {
+	switch v.Status {
+	case "attestation_failed", "no_record":
+		// Not ours, as far as anyone can tell: that says more than why it was revoked.
+		return BundleFailed
+	}
+	if v.keyCompromised() {
+		return KeyCompromised
+	}
 	switch v.Status {
 	case "attested":
 		return Attested
 	case "revoked":
 		return Revoked
-	case "attestation_failed", "no_record":
-		return BundleFailed
 	}
 	// attestation_incomplete, or a status this version does not know.
-	if v.Revoked {
-		return BundleFailed
-	}
 	return BundleIncomplete
 }
 
 func rank(s Status) int {
 	switch s {
-	case Attested, Revoked:
+	case Attested:
+		return 4
+	case Revoked:
 		return 3
 	case BundleIncomplete:
 		return 2
@@ -185,11 +237,13 @@ func rank(s Status) int {
 	return 0
 }
 
-// Warnings returns the results to report without failing the check.
+// Warnings returns the results to report without failing the check: those pcverify
+// could not finish, and those revoked for a reason nobody here revokes with.
 func Warnings(rs []Result) []Result {
 	var w []Result
 	for _, r := range rs {
-		if r.Status == BundleIncomplete {
+		unexpected := r.Status == Revoked && r.revocationReason != "" && r.revocationReason != ReasonRoutine
+		if r.Status == BundleIncomplete || unexpected {
 			w = append(w, r)
 		}
 	}

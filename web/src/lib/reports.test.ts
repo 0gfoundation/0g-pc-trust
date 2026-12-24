@@ -57,6 +57,32 @@ describe('a certificate as a list shows it', () => {
     const { summarize } = await import('./reports')
     expect(summarize('mainnet', report('revoked', revoked), {})).toMatchObject({ label: 'Revoked', tone: 'off', revokedAt: '2026-12-24T03:27:18Z' })
     expect(summarize('mainnet', report('attestation_failed', revoked), {})).toMatchObject({ label: 'Failed, revoked', tone: 'bad', revokedAt: '2026-12-24T03:27:18Z' })
+    expect(summarize('mainnet', report('revoked', { ...revoked, reason: 'keyCompromise' }), {})).toMatchObject({ label: 'Key compromised', tone: 'bad', revocationReason: 'keyCompromise' })
     expect(summarize('mainnet', report('attested', { state: 'not_revoked', detail: '' }), {})).not.toHaveProperty('revokedAt')
+  })
+})
+
+describe('the version the gateway runs', () => {
+  const c = (sha: string, code: string, over: object = {}) => ({ sha, code, status: 'attested', ...over }) as never
+  const gone = { status: 'revoked', revokedAt: '2026-12-24T03:27:18Z' }
+
+  it('is that of the newest certificate not revoked', async () => {
+    const { newestInForce, runningVersion } = await import('./reports')
+    expect(runningVersion([c('new', 'v3'), c('old', 'v2')])).toBe('v3')
+    expect(runningVersion([c('new', 'v3', gone), c('old', 'v2')])).toBe('v2')
+    // Its evidence says something else, but its CA has revoked it all the same.
+    expect(newestInForce([c('new', 'v3', { ...gone, status: 'attestation_incomplete' }), c('old', 'v2')])).toMatchObject({ sha: 'old' })
+  })
+
+  it('is not all well when every certificate is revoked', async () => {
+    const { envTone } = await import('./reports')
+    expect(envTone([c('new', 'v3', { ...gone, tone: 'off' })], 'ok')).toBe('warn')
+    expect(envTone([c('new', 'v3', { tone: 'ok' }), c('old', 'v2', { ...gone, tone: 'off' })], 'ok')).toBe('ok')
+  })
+
+  it('is none, said outright, when every certificate is revoked', async () => {
+    const { runningVersion } = await import('./reports')
+    expect(runningVersion([c('new', 'v3', gone), c('old', 'v2', gone)])).toBe('None: every certificate is revoked')
+    expect(runningVersion([])).toBe('—')
   })
 })

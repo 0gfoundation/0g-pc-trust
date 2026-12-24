@@ -7,9 +7,9 @@ import { chainValues, TrustChain } from '@/components/TrustChain'
 import { EnvBlock, Kicker, StatusIcon } from '@/components/ui'
 import { NEW_TAB, PC, PCVERIFY_REPO } from '@/lib/links'
 import { certView } from '@/lib/ct'
-import { allReports, buildInputs, ctReport, type EnvReport } from '@/lib/reports'
+import { allReports, buildInputs, ctReport, envTone, newestInForce, runningVersion, type EnvReport } from '@/lib/reports'
 import { environments } from '@/lib/site'
-import { CHAIN_CLAIM, primaryRecord, worstTone } from '@/lib/verdict'
+import { CHAIN_CLAIM, primaryRecord } from '@/lib/verdict'
 
 export default function Home() {
   // One block per environment; the selected one shows (EnvBlock). Mainnet, unless an
@@ -123,8 +123,8 @@ function Stats({ r, fallback }: { r: EnvReport; fallback: string }) {
 
 /** Everything on the home page that belongs to one environment. */
 function EnvHome({ r, hasRegistry, now }: { r: EnvReport; hasRegistry: boolean; now: string }) {
-  // Its newest certificate, shown link by link.
-  const latest = r.certs[0]
+  // Its newest certificate not revoked, shown link by link.
+  const latest = newestInForce(r.certs)
   const latestReport = latest ? r.doc?.certificates.find((c) => c.cert_sha256 === latest.sha) : undefined
   const latestRecord = latestReport ? primaryRecord(latestReport) : null
   return (
@@ -138,7 +138,7 @@ function EnvHome({ r, hasRegistry, now }: { r: EnvReport; hasRegistry: boolean; 
             <div className="section-head">
               <h2>Every link, checked</h2>
               <p className="muted">
-                The newest {r.env} certificate,{' '}
+                The newest {r.env} certificate in force,{' '}
                 <Link href={`/cert/${latest.sha}/`} className="mono">
                   {latest.sha.slice(0, 12)}…
                 </Link>
@@ -155,6 +155,13 @@ function EnvHome({ r, hasRegistry, now }: { r: EnvReport; hasRegistry: boolean; 
               <Link href="/verify/#steps" className="more chain-more">
                 How each link is checked <ArrowRight size={14} aria-hidden />
               </Link>
+            </div>
+          </section>
+        ) : r.certs.length && !latest ? (
+          <section>
+            <div className="notice warn">
+              Every certificate archived from a {r.env} gateway machine has been revoked, so there is none in force to show
+              link by link.
             </div>
           </section>
         ) : null}
@@ -178,7 +185,7 @@ function EnvHome({ r, hasRegistry, now }: { r: EnvReport; hasRegistry: boolean; 
               <span title="Nothing contradicts it, but something the check needs is missing, so it is neither trusted nor untrusted.">
                 <i className="sw tone-warn" /> Incomplete
               </span>
-              <span title="Something contradicts the claim.">
+              <span title="Something contradicts the claim, or the private key was reported compromised.">
                 <i className="sw tone-bad" /> Failed
               </span>
               <span title="It verified, and its CA has revoked it since, as when its version is retired. The bar ends there.">
@@ -216,8 +223,7 @@ function EnvCard({ r, hasRegistry }: { r: EnvReport; hasRegistry: boolean }) {
   const ct = ctReport(r.env)
   const v = ct ? certView(ct, r.certs, buildInputs()?.built_at || r.doc?.generated_at || '') : null
   // A certificate nothing explains outweighs every archived one that verifies.
-  const tone = worstTone([...r.certs.map((c) => c.tone), v?.tone ?? ''])
-  const latest = r.certs[0]
+  const tone = envTone(r.certs, v?.tone ?? '')
   return (
     <Link href="/certificates/" className={`env-card tone-${tone}`}>
       <div className="env-top">
@@ -242,7 +248,7 @@ function EnvCard({ r, hasRegistry }: { r: EnvReport; hasRegistry: boolean }) {
       <dl className="env-facts">
         <div>
           <dt>Running</dt>
-          <dd className="mono">{latest?.code || '—'}</dd>
+          <dd className="mono">{runningVersion(r.certs)}</dd>
         </div>
         <div>
           <dt>Approved by</dt>
