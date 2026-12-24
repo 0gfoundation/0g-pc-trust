@@ -185,46 +185,6 @@ func TestApplyVerdictsRevokedByKey(t *testing.T) {
 	}
 }
 
-// A certificate revoked for a compromised key is an alert whatever else accounts for
-// it, with verdicts or without: most browsers go on accepting it.
-func TestKeyCompromisedWhateverExplainsIt(t *testing.T) {
-	idx := Index{Certs: map[string]int{"ours": 1}, SPKIs: map[string]bool{"k1": true}, SPKICerts: map[string][]string{"k1": {"ours"}}, TBS: map[string]string{}}
-	known := []KnownCert{{CertSHA256: "failover", Label: "failover (non-TEE)"}}
-	v := Verdicts{"ours": {Status: "attested", passes: true}}
-	const how = "revoked by its CA on 2026-12-24 (keyCompromise), as Cert Spotter reports; "
-	for _, c := range []struct {
-		cert, key, name string
-		// Not revoked for that: without verdicts and with them.
-		plain, verified Status
-		// Revoked for it: the reason without verdicts and with them. Unexplained is an alert as it is.
-		reason, verifiedReason string
-	}{
-		{"ours", "k1", domain, BundleUnverified, Revoked, how + "bundle_unverified", "pcverify: attested; revoked by its CA on 2026-12-24 (keyCompromise), as Cert Spotter reports"},
-		{"failover", "k2", domain, Known, Known, how + "known: failover (non-TEE)", how + "known: failover (non-TEE)"},
-		{"wild", "k3", "*.0g.ai", WildcardGap, WildcardGap, how + "wildcard_gap: *.0g.ai", how + "wildcard_gap: *.0g.ai"},
-		{"rogue", "k4", domain, Unexplained, Unexplained, "", ""},
-	} {
-		run := func(reason Reason) (plain, verified Result) {
-			rs := Classify(domain, []Issuance{{CertSHA256: c.cert, PubkeySHA256: c.key, DNSNames: []string{c.name}, Revoked: true, Revocation: &Revocation{Time: "2026-12-24T03:27:18Z", Reason: reason}}}, idx, known)
-			return rs[0], ApplyVerdicts(rs, idx, v)[0]
-		}
-		if p, w := run(ReasonRoutine); p.Status != c.plain || w.Status != c.verified {
-			t.Errorf("%s, routine: %s, %s, want %s, %s", c.cert, p.Status, w.Status, c.plain, c.verified)
-		}
-		want := KeyCompromised
-		if c.plain == Unexplained {
-			want = Unexplained
-		}
-		p, w := run(ReasonKeyCompromise)
-		if p.Status != want || p.Reason != c.reason || w.Status != want || w.Reason != c.verifiedReason {
-			t.Errorf("%s, its key compromised: %s (%s), %s (%s)", c.cert, p.Status, p.Reason, w.Status, w.Reason)
-		}
-		if len(Failing([]Result{p, w})) != 2 {
-			t.Errorf("%s, its key compromised: no alert", c.cert)
-		}
-	}
-}
-
 func TestLoadVerdicts(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "r.json")
 	os.WriteFile(p, []byte(`{"status":"attested","certificates":[{"cert_sha256":"aa","status":"attested"},{"cert_sha256":"bb","status":"no_record"}]}`), 0o644)

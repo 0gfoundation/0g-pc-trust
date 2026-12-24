@@ -216,11 +216,11 @@ Each certificate gets one status:
 | `bundle_unverified` | a bundle for its certificate, or for a certificate with the same public key, is on file; **not** evidence it came from a CVM (see above). Only without `-verified` | no |
 | `attested` | as above, and pcverify verified it: its own bundle, or else the best among the bundles of certificates with the same public key, whether or not those have been revoked | no |
 | `revoked` | as `attested`, and its CA has revoked it since (by pcverify or by Cert Spotter, whichever knows): ours, and dealt with | no; printed as `WARN:` unless the reason is `cessationOfOperation`, the one `certrevoke` gives |
-| `key_compromised` | its CA revoked it with the reason `keyCompromise` (by pcverify or by Cert Spotter), whatever else explains it, `known` and wildcard certificates included: someone else may hold the private key, and most browsers accept the certificate until it expires | **yes**, until it expires |
+| `key_compromised` | its CA revoked it with the reason `keyCompromise` (by pcverify or by Cert Spotter): someone else may hold the private key, and most browsers accept the certificate until it expires | **yes**, until it expires |
 | `bundle_incomplete` | as above, but pcverify could not finish (or reported nothing for it) | no; printed as `WARN:` |
 | `bundle_failed` | as above, and pcverify's verdict is `attestation_failed` or `no_record`, revoked or not | **yes** |
-| `known` | listed in `ct/<domain>.json`, with a label shown publicly | no |
-| `wildcard_gap` | a wildcard certificate covering the domain, a documented gap ([trust model](../docs/trust-model.md#known-gaps)) | no |
+| `known` | listed in `ct/<domain>.json`, with a label shown publicly, revoked by its CA or not | no |
+| `wildcard_gap` | a wildcard certificate covering the domain, a documented gap ([trust model](../docs/trust-model.md#known-gaps)), revoked by its CA or not | no |
 | `unexplained` | none of the above | **yes** |
 
 `-verified <file>` reads the output of `pcverify cert -all -json` over the same

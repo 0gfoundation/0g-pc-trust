@@ -101,9 +101,8 @@ A server holding one of them could have answered for the domain. Say so whenever
 Among `others`, the statuses fall in the groups the page shows, in this order:
 
 - **Needs attention** (`unexplained`, `key_compromised`, `bundle_failed`, `bundle_incomplete`):
-  nothing accounts for the certificate; or its private key was reported compromised,
-  which can be a listed or wildcard certificate's too (`reason` says so); or it is
-  archived with evidence that fails or a check that could not be finished. This is
+  nothing accounts for the certificate, its private key was reported compromised, or it
+  is archived with evidence that fails or a check that could not be finished. This is
   the alert the site exists to raise. Tell the user to report an unexplained one at https://github.com/0gfoundation/0g-pc-trust/issues.
 - **Verified in a gateway machine** (`attested`, `bundle_unverified`): the key of a
   certificate obtained inside a gateway machine, on a certificate not archived
