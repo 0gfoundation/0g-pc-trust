@@ -330,7 +330,7 @@ for c in 'unknown kind|.records[0].kind = "OTHER"' \
 	'a field other than|.records[0].retired = true'; do
 	jq "${c#*|}" "$WORK/good.json" >"$SD/records.json"
 	want=${c%%|*}
-	[ "$want" = "unknown kind" ] && want="is not GATEWAY, OS_IMAGE, PROVIDER_COMPOSE or PROVIDER_OS_IMAGE"
+	[ "$want" = "unknown kind" ] && want="is not GATEWAY, OS_IMAGE, PROVIDER_COMPOSE, PROVIDER_OS_IMAGE or PROVIDER_TEETLS_COMPOSE"
 	refuses "$want" sync check
 done
 cp "$WORK/good.json" "$SD/records.json"
@@ -624,5 +624,27 @@ commit "add a provider OS image" https://github.com/example/trust/pull/14
 out=$(sync apply 2>/dev/null) && grep -qF "| \`${POS_ID:0:10}…\` | 3 | dstack-0.6.5 | \`$D065\` | published now" <<<"$out" &&
 	[ "$(pub_events | jq -r '.[-1].topics[2]')" = "$(cast to-uint256 3)" ] &&
 	ok "apply publishes it as kind 3" || bad "publish provider OS image: $out"
+
+# A TeeTLS line's compose (PROVIDER_TEETLS_COMPOSE, kind 4): the compose digest rule, an
+# empty scope, and its own record. The same compose approved as a provider's is not
+# approved as a TeeTLS line's, nor the other way round.
+mkdir -p "$SD/provider-teetls"
+gw teetls >"$SD/provider-teetls/line-a.json"
+cp "$SD/records.json" "$WORK/before-tls.json"
+jq '.records += [{"kind":"PROVIDER_TEETLS_COMPOSE","version":"line-a","file":"provider-teetls/line-a.json"}]' "$WORK/before-tls.json" >"$SD/records.json"
+TLS=0x$(sha256sum <"$SD/provider-teetls/line-a.json" | cut -c1-64)
+TLS_ID=$(cast keccak "$(cast abi-encode 'f(uint8,bytes32,bytes32,bytes32)' 4 "$(cast format-bytes32-string dstack)" "$TLS" "$(cast keccak 0x)")")
+out=$(sync check) && grep -qF "| \`${TLS_ID:0:10}…\` | 4 | line-a | \`$TLS\` | to publish |" <<<"$out" &&
+	ok "check: a TeeTLS compose has the compose's digest, an empty scope and its own id" || bad "TeeTLS check: $out"
+jq --arg p "$GUARD" '.records += [{"kind":"PROVIDER_COMPOSE","version":"line-a","file":"provider-teetls/line-a.json","provider":$p}]' "$SD/records.json" >"$WORK/r.json"
+cp "$SD/records.json" "$WORK/tls.json" && cp "$WORK/r.json" "$SD/records.json"
+out=$(sync check) && [ "$(grep -c "| line-a | \`$TLS\` | to publish |" <<<"$out")" = 2 ] && ok "one compose under both kinds is two records" || bad "TeeTLS and provider: $out"
+jq '.records[-1].provider = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"' "$WORK/tls.json" >"$SD/records.json"
+refuses "only PROVIDER_COMPOSE records have a provider" sync check
+cp "$WORK/tls.json" "$SD/records.json"
+commit "add a TeeTLS line" https://github.com/example/trust/pull/15
+out=$(sync apply 2>/dev/null) && grep -qF "| \`${TLS_ID:0:10}…\` | 4 | line-a | \`$TLS\` | published now" <<<"$out" &&
+	[ "$(pub_events | jq -r '.[-1].topics[2]')" = "$(cast to-uint256 4)" ] &&
+	ok "apply publishes it as kind 4" || bad "publish TeeTLS: $out"
 
 exit $fail

@@ -11,7 +11,7 @@ import {
   type Hex,
 } from 'viem'
 
-export const KINDS = ['GATEWAY', 'OS_IMAGE', 'PROVIDER_COMPOSE', 'PROVIDER_OS_IMAGE'] as const
+export const KINDS = ['GATEWAY', 'OS_IMAGE', 'PROVIDER_COMPOSE', 'PROVIDER_OS_IMAGE', 'PROVIDER_TEETLS_COMPOSE'] as const
 export type KindName = (typeof KINDS)[number]
 
 export function kindName(kind: number): string {
@@ -24,6 +24,7 @@ export const KIND_LABEL: Record<KindName, string> = {
   OS_IMAGE: 'OS image',
   PROVIDER_COMPOSE: 'Provider code',
   PROVIDER_OS_IMAGE: 'Provider OS image',
+  PROVIDER_TEETLS_COMPOSE: 'TeeTLS provider code',
 }
 
 export function kindLabel(kind: number): string {
@@ -49,13 +50,18 @@ export function isOSKind(kind: number): boolean {
   return kind === 1 || kind === 3
 }
 
+/** GATEWAY, PROVIDER_COMPOSE and PROVIDER_TEETLS_COMPOSE: a deployment, by its app-compose.json. */
+export function isCodeKind(kind: number): boolean {
+  return kind === 0 || kind === 2 || kind === 4
+}
+
 /**
- * A record's digest, from the bytes of its file. GATEWAY and PROVIDER_COMPOSE:
- * SHA-256 of the file (an app-compose.json). OS_IMAGE and PROVIDER_OS_IMAGE:
- * SHA-256 of MRTD ‖ RTMR1 ‖ RTMR2, from the file's mrtd, rtmr1 and rtmr2 (48 bytes each).
+ * A record's digest, from the bytes of its file. A deployment (isCodeKind): SHA-256 of
+ * the file (an app-compose.json). An OS image (isOSKind): SHA-256 of MRTD ‖ RTMR1 ‖
+ * RTMR2, from the file's mrtd, rtmr1 and rtmr2 (48 bytes each).
  */
 export function digestOf(kind: number, bytes: Uint8Array): Hex {
-  if (kind === 0 || kind === 2) return sha256(bytes)
+  if (isCodeKind(kind)) return sha256(bytes)
   if (isOSKind(kind)) {
     const j = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>
     const parts = [j.mrtd, j.rtmr1, j.rtmr2]
@@ -156,12 +162,13 @@ export interface RecordSection<T> {
 /** Whose records each kind is, and the order they are shown in. */
 const SECTIONS = [
   { title: 'Gateway', kinds: [0, 1] },
-  { title: 'Provider', kinds: [3, 2] },
+  { title: 'Provider', kinds: [3, 2, 4] },
 ]
 
 /** What each kind is called under its section's heading, which already says whose it is. */
 export function kindInSection(kind: number): string {
-  return isOSKind(kind) ? 'OS image' : kind === 0 || kind === 2 ? 'Code' : kindLabel(kind)
+  if (isOSKind(kind)) return 'OS image'
+  return kind === 4 ? 'TeeTLS code' : isCodeKind(kind) ? 'Code' : kindLabel(kind)
 }
 
 /** The provider a PROVIDER_COMPOSE scope names: its ABI-encoded address. */
@@ -188,8 +195,9 @@ function byKey<T>(items: T[], key: (x: T) => string): Map<string, T[]> {
 
 /**
  * Records by what they approve: our side (the gateway's code, the OS image), then the
- * providers' (their OS image, their code), so the versions of one thing sit together
- * however publishing interleaved them; a kind this page does not know comes last.
+ * providers' (their OS image, their code, the TeeTLS lines' code), so the versions of
+ * one thing sit together however publishing interleaved them; a kind this page does not
+ * know comes last.
  * In each group the newest comes first, and retired or revoked ones fold (foldRecords).
  * A section or kind with no record is left out.
  */
