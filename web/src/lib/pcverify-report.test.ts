@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { summarize } from './reports'
 
 const SCRIPT = fileURLToPath(new URL('../../scripts/pcverify-report.sh', import.meta.url))
 
@@ -97,10 +98,27 @@ describe('pcverify-report.sh', () => {
     it('publishes evidence that stopped verifying at once', () => {
       const failed = report(unread.certificates[1]!.revocation!, 'attestation_failed', 'fail')
       const r = run(always(failed, 1), site(read(1)))
-      expect([r.code, r.args.length, JSON.parse(r.out)]).toEqual([0, 1, failed])
+      expect([r.code, r.args.length, b(r.out).status]).toEqual([0, 1, 'attestation_failed'])
       // Nor does it make good evidence that is incomplete itself.
       const part = report(unread.certificates[1]!.revocation!, 'attestation_incomplete', 'incomplete')
-      expect(b(run(always(part), site(read(1))).out)).toEqual(part.certificates[1])
+      expect(b(run(always(part), site(read(1))).out)).toMatchObject({ status: 'attestation_incomplete', records: [{ outcome: 'incomplete' }] })
+    })
+
+    it('keeps what the list said last over a build in which the evidence was not checked to the end', () => {
+      const was = read(3)
+      const site2 = (out: string) => {
+        // As the build publishes it.
+        const { status, revocation } = b(out)
+        const s = summarize('mainnet', { domain: 'router-api.0g.ai', cert_sha256: sha.b, status, records: [], revocation }, {}, new Date().toISOString())
+        return site({ status: s.status, notRevoked: s.notRevoked })
+      }
+      for (const revocation of [unread.certificates[1]!.revocation, undefined]) {
+        const part = report(revocation as Revocation, 'attestation_incomplete', 'incomplete')
+        const first = run(always(part), site(was))
+        const second = run(always(unread), site2(first.out))
+        expect([b(first.out).status, b(second.out).status]).toEqual(['attestation_incomplete', 'attested'])
+        expect(b(second.out).revocation).toMatchObject(was.notRevoked)
+      }
     })
 
     it('publishes the failure of another certificate at once', () => {

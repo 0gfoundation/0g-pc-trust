@@ -257,12 +257,14 @@ const UNKNOWN_SINCE = 'When it was compromised is not known, so whether a connec
 /** What a revocation, of the certificate or of another with its key, means for a request at t. */
 function revocationNotices(t: Date | null, c: CertSummary): Notice[] {
   const out: Notice[] = []
+  // Once revoked, it was not to be trusted whenever the key got out.
+  const revokedThen = !!t && !outside(t, c.notBefore, c.notAfter) && revokedBy(c, t)
   if (c.leakedWith !== undefined)
-    out.push({ tone: 'warn', text: `This certificate's private key was reported compromised${c.leakedWith ? ` (${c.leakedWith})` : ''}. ${UNKNOWN_SINCE}` })
+    out.push({ tone: 'warn', text: `This certificate's private key was reported compromised${c.leakedWith ? ` (${c.leakedWith})` : ''}.${revokedThen ? '' : ` ${UNKNOWN_SINCE}`}` })
   if (!t || outside(t, c.notBefore, c.notAfter) || !c.revokedAt) return out
   const when = fmtUTC(c.revokedAt)
   // Whatever its evidence says: from then on it was not to be trusted.
-  if (revokedBy(c, t))
+  if (revokedThen)
     out.push({ tone: 'warn', text: `By that time the CA had revoked this certificate (${when}), so a connection that used it should not have been trusted. Most browsers do not check, and accept it until it expires.` })
   else if (c.status === 'attestation_failed' || c.status === 'no_record' || c.leakedWith !== undefined)
     // Not to be trusted before it either, which the result or the notice above says.
@@ -400,6 +402,11 @@ function onFileAnswer(q: CheckQuery, domain: string, found: { env: string; c: On
     case 'revoked':
       // Not archived itself: another certificate with a revoked one's key, or the build
       // has no report of it. The reason says which, and what was revoked when.
+      if (c.revoked) {
+        headline = 'Its CA has revoked this certificate, which has the key of a certificate obtained inside a gateway machine.'
+        text = `When it was revoked is not on file. A connection made since should not have been trusted. ${c.reason ?? ''}`.trim()
+        break
+      }
       headline = 'This certificate has the key of a gateway certificate that its CA has revoked.'
       text = `A connection made since should not have been trusted. ${c.reason ?? ''}`.trim()
       break
@@ -424,6 +431,11 @@ function onFileAnswer(q: CheckQuery, domain: string, found: { env: string; c: On
       }
   }
   const o = outside(q.t, c.not_before, c.not_after)
+  // The answer above is about where it came from, not this.
+  const revoked: Notice[] =
+    c.revoked && c.status !== 'revoked'
+      ? [{ tone: 'warn', text: 'Its CA has revoked this certificate, as Cert Spotter reports. When is not on file. A connection made since should not have been trusted.' }]
+      : []
   const other: Notice[] = found.env !== q.env ? [{ tone: 'info', text: `This certificate is on file for the ${found.env} service, not the one you chose.` }] : []
   return {
     kind: 'on_file',
@@ -432,7 +444,7 @@ function onFileAnswer(q: CheckQuery, domain: string, found: { env: string; c: On
     foundIn: found.env,
     cert: c,
     outside: o,
-    notices: [...other, ...outsideNotice(o, c.not_before, c.not_after)],
+    notices: [...other, ...outsideNotice(o, c.not_before, c.not_after), ...revoked],
     tone: st.tone || 'warn',
     headline,
     text,
@@ -440,14 +452,17 @@ function onFileAnswer(q: CheckQuery, domain: string, found: { env: string; c: On
 }
 
 /** What the answers by time say about gateway certificates revoked by then, or ''. */
-function revokedSentence(n: number): string {
+function revokedSentence(revoked: CertSummary[]): string {
+  const n = revoked.length
   if (n === 0) return ''
-  return ` ${n} gateway ${plural(n, 'certificate', 'certificates')} that had not expired had been revoked at the CA by then: a connection that used ${plural(n, 'it', 'one')} should not have been trusted, though most browsers do not check.`
+  const nLeaked = revoked.filter(leaked).length
+  const key = nLeaked ? ` The private key of ${n === 1 ? 'that certificate' : `${nLeaked} of those ${n}`} has been reported compromised.` : ''
+  return ` ${n} gateway ${plural(n, 'certificate', 'certificates')} that had not expired had been revoked at the CA by then: a connection that used ${plural(n, 'it', 'one')} should not have been trusted, though most browsers do not check.${key}`
 }
 
-/** How a time's answer is shown when what was in force verified: revocations of ours are routine, others are not. */
+/** How a time's answer is shown when what was in force verified: revocations of ours are routine; others, and any of a compromised key, are not. */
 function toneBeside(revoked: CertSummary[]): Tone {
-  return revoked.every((c) => c.revocationReason === ROUTINE_REASON) ? 'ok' : 'warn'
+  return revoked.every((c) => c.revocationReason === ROUTINE_REASON && !leaked(c)) ? 'ok' : 'warn'
 }
 
 /** What the answers by time say about certificates counted as in force, their evidence not verifying, that had been revoked by then, or ''. */
@@ -514,7 +529,7 @@ function atTimeAnswer(env: string, domain: string, t: Date, onFile: OnFileCert[]
   const rest = r.others.length
     ? ` ${r.others.length} other ${plural(r.others.length, 'certificate was', 'certificates were')} valid then (${countByGroup(r.others)}): a server holding one could have answered for ${domain} instead. The fingerprint of your connection tells which certificate it used.`
     : ''
-  return { ...base, tone: bad ? 'bad' : gwOk ? toneBeside(base.revoked) : 'warn', headline, text: first + revokedSentence(r.revoked.length) + rest }
+  return { ...base, tone: bad ? 'bad' : gwOk ? toneBeside(base.revoked) : 'warn', headline, text: first + revokedSentence(base.revoked) + rest }
 }
 
 function archivedAtAnswer(env: string, domain: string, t: Date, certs: CertSummary[], generatedAt: string): ArchivedAtAnswer {
@@ -537,7 +552,7 @@ function archivedAtAnswer(env: string, domain: string, t: Date, certs: CertSumma
       ...base,
       tone: 'warn',
       headline: 'Every archived certificate valid then had been revoked.',
-      text: `At ${when}, no archived certificate was in force for ${domain}.${revokedSentence(revoked.length)}`,
+      text: `At ${when}, no archived certificate was in force for ${domain}.${revokedSentence(revoked)}`,
     }
   return {
     ...base,
@@ -549,6 +564,6 @@ function archivedAtAnswer(env: string, domain: string, t: Date, certs: CertSumma
       : nLeaked
         ? 'Not every certificate valid then can be trusted. A fingerprint tells which one you had.'
         : 'Not every certificate valid then verified. A fingerprint tells which one you had.',
-    text: `At ${when}, ${valid.length} certificate${valid.length === 1 ? ' was' : 's were'} ${revoked.length ? 'in force' : 'valid'} for ${domain}. The gateway runs blue and green sides, each with its own certificate; your connection used one of them${orRevoked(revoked.length)}.${alsoRevokedSentence(valid, t)}${compromisedSentence(nLeaked)}${revokedSentence(revoked.length)}`,
+    text: `At ${when}, ${valid.length} certificate${valid.length === 1 ? ' was' : 's were'} ${revoked.length ? 'in force' : 'valid'} for ${domain}. The gateway runs blue and green sides, each with its own certificate; your connection used one of them${orRevoked(revoked.length)}.${alsoRevokedSentence(valid, t)}${compromisedSentence(nLeaked)}${revokedSentence(revoked)}`,
   }
 }

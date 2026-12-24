@@ -351,6 +351,41 @@ describe('the answer /check/ gives', () => {
     expect(sib?.kind === 'on_file' && [sib.tone, sib.headline]).toEqual(['bad', "This certificate's private key was reported compromised."])
   })
 
+  it('says so when the key of a certificate revoked by then was compromised, by its own revocation or another', () => {
+    const t = '2026-12-15T00:00:00Z'
+    const reason = 'same public key as cccc…, which is revoked by its CA on 2026-12-14 (keyCompromise)'
+    for (const extra of [{ revocationReason: 'cessationOfOperation', leakedWith: reason }, { revocationReason: 'keyCompromise' }]) {
+      const d = withBlue({ status: 'revoked', revokedAt: REVOKED, ...extra })
+      const a = lookup(d, q('mainnet', t, null))
+      expect(a?.kind === 'at_time' && [a.revoked.map((c) => c.sha), a.tone]).toEqual([['blue'], 'warn'])
+      expect(a?.kind === 'at_time' && a.text).toContain('The private key of that certificate has been reported compromised.')
+      const archive = lookup({ ...d, history: {} }, q('mainnet', t, null))
+      expect(archive?.kind === 'archived_at_time' && [archive.tone, archive.text]).toEqual(['warn', expect.stringContaining('The private key of that certificate has been reported compromised.')])
+    }
+    const fp = lookup(withBlue({ status: 'revoked', revokedAt: REVOKED, revocationReason: 'cessationOfOperation', leakedWith: reason }), q('mainnet', t, 'blue'))
+    expect(fp?.kind === 'archived' && fp.notices.map((n) => n.text)).toEqual([
+      `This certificate's private key was reported compromised (${reason}).`,
+      expect.stringContaining('By that time the CA had revoked this certificate'),
+    ])
+  })
+
+  it('says of a certificate not archived whether it or the one with its key was revoked', () => {
+    const answer = (status: CTStatus, revoked: boolean) => {
+      const d = withBlue({})
+      d.history.mainnet = [...d.history.mainnet!, { ...history[1]!, cert_sha256: 'sib', status, revoked, reason: 'why' }]
+      const a = lookup(d, q('mainnet', null, 'sib'))
+      return a?.kind === 'on_file' ? a : null
+    }
+    expect(answer('revoked', true)?.headline).toBe('Its CA has revoked this certificate, which has the key of a certificate obtained inside a gateway machine.')
+    expect(answer('revoked', false)?.headline).toBe('This certificate has the key of a gateway certificate that its CA has revoked.')
+    expect(answer('revoked', true)?.notices).toEqual([])
+    // Where its status is about something else, a notice says it.
+    for (const s of ['known', 'unexplained', 'bundle_incomplete', 'wildcard_gap'] as const) {
+      expect(answer(s, true)?.notices).toEqual([{ tone: 'warn', text: expect.stringContaining('Its CA has revoked this certificate') }])
+      expect(answer(s, false)?.notices).toEqual([])
+    }
+  })
+
   it.each(['attestation_incomplete', 'attestation_failed'] as const)('says a certificate that is %s had been revoked by then', (status) => {
     const d = withBlue({ status, revokedAt: REVOKED, revocationReason: 'cessationOfOperation' })
     const notices = (t: string) => {
