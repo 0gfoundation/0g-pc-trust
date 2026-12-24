@@ -358,7 +358,7 @@ const KIND_TEXT: Record<number, string> = {
   1: 'The OS 0G Private Computer’s own machines boot (the gateway’s), by its measurements.',
   2: 'The deployments providers run (each an app-compose.json), and the providers each is approved for, one record per provider. The gateway checks it before it sends the provider any request.',
   3: 'The OS a provider’s machine may boot, by its measurements, which the gateway checks before it sends the provider any request.',
-  4: '0G’s own forwarders (each an app-compose.json), which pass requests on to an outside vendor over HTTPS. The forwarder runs in a TEE; the vendor does not, and reads what it is sent. 0G decides which vendors are used, in a contract the forwarder’s review links.',
+  4: '0G’s own forwarders (each an app-compose.json), which pass requests on to an outside vendor over HTTPS. The forwarder runs in a TEE; the vendor does not, and reads what it is sent. 0G decides which vendors may be used, in a contract the forwarder’s review links.',
 }
 
 /** What a record is called in a list: its version, and for provider code the provider, since many share a version. */

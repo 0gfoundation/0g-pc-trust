@@ -260,7 +260,7 @@ Proposed by the provider admin.
 
 **No record of this kind yet.** 0g-serving-broker's `main` takes the vendors' domains from
 the environment variable `TEETLS_UPSTREAMS`, which fails check 3 below. The first record
-waits for the version that reads them from a contract.
+waits for the version that checks them against a contract.
 
 **The file**, `provider-teetls/<line>-<hash>.json`: the CVM's `app-compose.json`, byte for
 byte. `<line>` is the supply line's name in the router and `<hash>` the first 8 hex digits
@@ -283,20 +283,22 @@ of the compose hash; use the same `<line>-<hash>` as the `version`. The line has
 
    A third party's image that handles requests (New API) reads them in plaintext. It must
    be on internal networks only, so that Egress is the one way out for plaintext.
-3. **The vendors' domains come from 0G's contract, and from nowhere else.** The record
-   does not name who runs the machine, and anyone can boot an approved compose, so this
-   is all that keeps an approved line from sending requests to a vendor 0G did not
-   choose. All of these must hold in the compose and the code it runs:
+3. **Requests go only to domains on the list in 0G's contract.** The record does not name
+   who runs the machine, and anyone can boot an approved compose, so this is all that
+   keeps an approved line from sending requests to a vendor 0G did not allow. Which of
+   the listed vendors a line uses may be set another way, such as an admin API; the list
+   still decides. All of these must hold in the compose and the code it runs:
    - Egress, inside the CVM, reads the contract itself. A list something outside reads
      and passes in is an environment variable again.
    - The contract's address, the chain id and the RPC URLs are literals in the compose or
      the image, and the RPC is HTTPS. An RPC URL a variable can set can answer with any
      domain.
-   - Egress sends a request only to a domain the contract lists, over TLS with the
-     certificate chain and the hostname verified. It reads the list again while running,
-     so that a domain taken off it stops being used without a restart.
+   - Egress checks the domain of every request against the list before sending it,
+     whoever chose that domain, and sends over TLS with the certificate chain and the
+     hostname verified. It reads the list again while running, so that a domain taken off
+     it stops being used without a restart.
    - When it cannot read the contract, or its last reading is too old, it refuses
-     requests. It never falls back to a variable.
+     requests. It never falls back to a variable or to what an admin API set.
 4. **`allowed_envs` is accounted for**, as for any compose (above). Beyond check 3, none of
    its variables may name a contract, a chain, an RPC or a proxy, or turn on logging of
    requests.
