@@ -387,9 +387,18 @@ func runCTCheck(args []string) int {
 	cosignTimeout := fs.Duration("cosign-timeout", stamp.DefaultTimeout, "bound on one cosign signing")
 	historyTimeout := fs.Duration("history-timeout", 3*time.Minute, "bound on filing the history, timestamps included; records left without one are taken up by the next run. Keep the job's own bound above the sum of every step's")
 	fromHistory := fs.Bool("from-history", false, "classify what is on file instead of what Cert Spotter lists: every record of the history under -archive's "+cthistory.TopDir+"/<domain>/ and every leaf archived with a bundle, expired or not, one per issuance (a certificate and its precertificate are one). Asks Cert Spotter nothing and files nothing; a history record that does not load fails the run, and the report lists the rest")
+	var listed []string
+	fs.Func("listed", "with -from-history, a report (-json) whose revoked certificates are revoked here too, since what is on file does not say so; may be repeated", func(p string) error {
+		listed = append(listed, p)
+		return nil
+	})
 	fs.Parse(args)
 	if *domain == "" || *root == "" {
 		fs.Usage()
+		return 2
+	}
+	if len(listed) > 0 && !*fromHistory {
+		fmt.Fprintln(os.Stderr, "FAIL: -listed goes only with -from-history: Cert Spotter's own answer says what is revoked")
 		return 2
 	}
 	if *verifiedPath != "" && *baselineOut != "" {
@@ -463,6 +472,10 @@ func runCTCheck(args []string) int {
 			return 1
 		}
 		reportLoad(historyReporter(*domain, &historyBad), files.entries, files.broken)
+		if err := files.markRevoked(listed); err != nil {
+			fmt.Fprintf(os.Stderr, "FAIL: -listed: %v\n", err)
+			return 1
+		}
 		iss = files.iss
 	}
 	var verdicts ct.Verdicts

@@ -56,6 +56,11 @@ export interface RevocationReport {
   this_update?: string
   next_update?: string
   detail: string
+  /**
+   * Not from this run: an earlier build read it off the CA's list, which no longer says
+   * (scripts/pcverify-report.sh). CAs drop expired certificates from their lists.
+   */
+  recorded?: boolean
 }
 
 export interface CertReport {
@@ -65,6 +70,11 @@ export interface CertReport {
   records: RecordReport[]
   /** Absent when no record holds the certificate. */
   revocation?: RevocationReport
+  /**
+   * Set by lib/reports, not pcverify: another certificate with this one's public key was
+   * revoked because the key was compromised. The monitor's words for which.
+   */
+  leaked_with?: string
 }
 
 export interface ReportDocument {
@@ -104,16 +114,22 @@ export const ROUTINE_REASON = 'cessationOfOperation'
  */
 export const keyCompromised = (reason: string | undefined) => reason === 'keyCompromise'
 
+/** Whether a certificate's private key was reported compromised, by its own revocation or by that of another with its key. */
+export function leaked(c: { revocationReason?: string; leakedWith?: string }): boolean {
+  return keyCompromised(c.revocationReason) || c.leakedWith !== undefined
+}
+
 /**
  * A certificate's result as it is shown. Its status alone does not say that the CA has
  * revoked a certificate whose evidence does not verify: `revoked` is only for one whose
  * evidence does (§6.3). Nor does it say that the key was compromised, which is an alert
  * even if the evidence verifies.
  */
-export function resultOf(status: CertStatus, revoked: boolean, reason?: string): { label: string; tone: Tone } {
+export function resultOf(status: CertStatus, revoked: boolean, reason?: string, leakedWith?: string): { label: string; tone: Tone } {
   const st = STATUS[status]
+  if (leaked({ revocationReason: revoked ? reason : undefined, leakedWith }))
+    return { label: status === 'revoked' || status === 'attested' ? 'Key compromised' : `${st.label}, key compromised`, tone: 'bad' }
   if (!revoked) return st
-  if (keyCompromised(reason)) return { label: status === 'revoked' ? 'Key compromised' : `${st.label}, key compromised`, tone: 'bad' }
   return status === 'revoked' ? st : { label: `${st.label}, revoked`, tone: st.tone }
 }
 
@@ -235,6 +251,13 @@ function revokedOn(rv: RevocationReport | undefined): string {
 
 /** What a certificate's result means, in a sentence or two. */
 export function headline(c: CertReport, labels: Labels): string {
+  if (c.leaked_with !== undefined)
+    return `Its private key was reported compromised${c.leaked_with ? ` (${c.leaked_with})` : ''}. When that happened is not known, so it is not to be trusted at any time. ${ownHeadline(c, labels)}`
+  return ownHeadline(c, labels)
+}
+
+/** The same, by the certificate's own evidence and revocation alone. */
+function ownHeadline(c: CertReport, labels: Labels): string {
   const revoked = c.revocation?.state === 'revoked'
   if (revoked && c.status !== 'revoked')
     return `${evidenceHeadline(c, labels)} Its CA has also revoked it, ${revokedOn(c.revocation)}${keyCompromised(c.revocation?.reason) ? ': its private key was reported compromised' : ''}.`

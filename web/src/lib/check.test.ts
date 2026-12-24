@@ -320,7 +320,7 @@ describe('the answer /check/ gives', () => {
       'warn',
       'Not every gateway certificate valid then can be trusted. A fingerprint tells which one you had.',
     ])
-    expect(before?.kind === 'at_time' && before.text).toContain('The private key of 1 of them has been reported compromised. When it was compromised is not known')
+    expect(before?.kind === 'at_time' && before.text).toContain('The private key of 1 of these certificates has been reported compromised. When it was compromised is not known')
     const notices = (t: string, d = leaked) => {
       const a = lookup(d, q('mainnet', t, 'blue'))
       return a?.kind === 'archived' ? a.notices : null
@@ -339,19 +339,29 @@ describe('the answer /check/ gives', () => {
 
   it('distrusts a verified certificate whose key another one was revoked for', () => {
     const reason = 'same public key as cccc…, which is revoked by its CA on 2026-12-14 (keyCompromise)'
-    const shared: CheckData = {
-      ...data,
-      history: { ...data.history, mainnet: [{ ...history[0]!, status: 'key_compromised', reason }, history[1]!, { ...history[1]!, cert_sha256: 'sib', status: 'key_compromised', reason, not_before: '2027-02-01T00:00:00Z' }] },
-    }
+    const shared = withBlue({ leakedWith: reason })
+    shared.history.mainnet = [...shared.history.mainnet!, { ...history[1]!, cert_sha256: 'sib', status: 'key_compromised', reason, not_before: '2027-02-01T00:00:00Z' }]
     const a = lookup(shared, q('mainnet', '2026-12-12T00:00:00Z', null))
-    expect(a?.kind === 'at_time' && a.tone).toBe('warn')
+    expect(a?.kind === 'at_time' && [a.tone, a.headline]).toEqual(['warn', 'Not every gateway certificate valid then can be trusted. A fingerprint tells which one you had.'])
     const fp = lookup(shared, q('mainnet', '2026-12-12T00:00:00Z', 'blue'))
     expect(fp?.kind === 'archived' && fp.notices.map((n) => n.text)).toEqual([expect.stringContaining(`reported compromised (${reason})`)])
-    // Its own result still reads Verified, so this is said without a time as well.
     const noTime = lookup(shared, q('mainnet', null, 'blue'))
     expect(noTime?.kind === 'archived' && noTime.notices).toHaveLength(1)
     const sib = lookup(shared, q('mainnet', null, 'sib'))
     expect(sib?.kind === 'on_file' && [sib.tone, sib.headline]).toEqual(['bad', "This certificate's private key was reported compromised."])
+  })
+
+  it.each(['attestation_incomplete', 'attestation_failed'] as const)('says a certificate that is %s had been revoked by then', (status) => {
+    const d = withBlue({ status, revokedAt: REVOKED, revocationReason: 'cessationOfOperation' })
+    const notices = (t: string) => {
+      const a = lookup(d, q('mainnet', t, 'blue'))
+      return a?.kind === 'archived' ? a.notices.map((n) => [n.tone, n.text]) : null
+    }
+    expect(notices('2026-12-15T00:00:00Z')).toEqual([['warn', expect.stringContaining('By that time the CA had revoked this certificate (2026-12-14 09:00 UTC)')]])
+    // Before it, only its own result speaks: it is not "still good".
+    expect(notices('2026-12-12T00:00:00Z')).toEqual([])
+    const a = lookup(d, q('mainnet', '2026-12-15T00:00:00Z', null))
+    expect(a?.kind === 'at_time' && a.text).toContain('1 of them had been revoked at the CA by then.')
   })
 
   it('says when every gateway certificate valid then had been revoked', () => {

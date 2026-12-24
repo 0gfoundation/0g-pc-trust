@@ -66,23 +66,66 @@ describe('the version the gateway runs', () => {
   const c = (sha: string, code: string, over: object = {}) => ({ sha, code, status: 'attested', ...over }) as never
   const gone = { status: 'revoked', revokedAt: '2026-12-24T03:27:18Z' }
 
+  const now = '2026-12-25T00:00:00Z'
+
   it('is that of the newest certificate not revoked', async () => {
     const { newestInForce, runningVersion } = await import('./reports')
-    expect(runningVersion([c('new', 'v3'), c('old', 'v2')])).toBe('v3')
-    expect(runningVersion([c('new', 'v3', gone), c('old', 'v2')])).toBe('v2')
+    expect(runningVersion([c('new', 'v3'), c('old', 'v2')], now)).toBe('v3')
+    expect(runningVersion([c('new', 'v3', gone), c('old', 'v2')], now)).toBe('v2')
     // Its evidence says something else, but its CA has revoked it all the same.
-    expect(newestInForce([c('new', 'v3', { ...gone, status: 'attestation_incomplete' }), c('old', 'v2')])).toMatchObject({ sha: 'old' })
+    expect(newestInForce([c('new', 'v3', { ...gone, status: 'attestation_incomplete' }), c('old', 'v2')], now)).toMatchObject({ sha: 'old' })
   })
 
-  it('is not all well when every certificate is revoked', async () => {
+  it('is not that of an expired certificate', async () => {
+    const { newestInForce, runningVersion } = await import('./reports')
+    const old = c('old', 'v1', { notAfter: '2026-12-01T00:00:00Z' })
+    expect(newestInForce([c('new', 'v3', { ...gone, notAfter: '2027-03-01T00:00:00Z' }), old], now)).toBeUndefined()
+    expect(runningVersion([c('new', 'v3', gone), old], now)).toBe('None: every certificate is revoked or has expired')
+    expect(runningVersion([old], now)).toBe('None: every certificate has expired')
+  })
+
+  it('is not all well when none is in force', async () => {
     const { envTone } = await import('./reports')
-    expect(envTone([c('new', 'v3', { ...gone, tone: 'off' })], 'ok')).toBe('warn')
-    expect(envTone([c('new', 'v3', { tone: 'ok' }), c('old', 'v2', { ...gone, tone: 'off' })], 'ok')).toBe('ok')
+    expect(envTone([c('new', 'v3', { ...gone, tone: 'off' })], 'ok', now)).toBe('warn')
+    expect(envTone([c('new', 'v3', { ...gone, tone: 'off' }), c('old', 'v2', { tone: 'ok', notAfter: '2026-12-01T00:00:00Z' })], 'ok', now)).toBe('warn')
+    expect(envTone([c('new', 'v3', { tone: 'ok' }), c('old', 'v2', { ...gone, tone: 'off' })], 'ok', now)).toBe('ok')
   })
 
   it('is none, said outright, when every certificate is revoked', async () => {
     const { runningVersion } = await import('./reports')
-    expect(runningVersion([c('new', 'v3', gone), c('old', 'v2', gone)])).toBe('None: every certificate is revoked')
-    expect(runningVersion([])).toBe('—')
+    expect(runningVersion([c('new', 'v3', gone), c('old', 'v2', gone)], now)).toBe('None: every certificate is revoked')
+    expect(runningVersion([], now)).toBe('—')
+  })
+})
+
+describe('a certificate with the key of one revoked for a compromised key', () => {
+  const doc = (certificates: object[]) => ({ domain: 'router-api.0g.ai', certificates })
+  const cert = (sha: string, extra: object = {}) => ({ domain: 'router-api.0g.ai', cert_sha256: sha, status: 'attested', records: [], ...extra })
+  const reason = 'same public key as lost…, which is revoked by its CA on 2026-12-20 (keyCompromise)'
+  const own = { state: 'revoked', revoked_at: '2026-12-20T00:00:00Z', reason: 'keyCompromise', detail: '' }
+
+  it('is compromised wherever it is shown, as the monitor says', async () => {
+    const files = {
+      'mainnet.json': doc([cert('kept'), cert('lost', { status: 'revoked', revocation: own }), cert('fine')]),
+      'mainnet.ct.json': [{ ...onFile('kept', ['router-api.0g.ai']), status: 'key_compromised', reason }],
+      'mainnet.history.json': [{ ...onFile('lost-pre', ['router-api.0g.ai']), status: 'key_compromised', reason: 'pcverify: …', also: ['lost'] }],
+    }
+    const { envReport, isVerified, certReport } = await withReports(files)
+    const by = Object.fromEntries(envReport('mainnet').certs.map((c) => [c.sha, c]))
+    expect(by.kept).toMatchObject({ label: 'Key compromised', tone: 'bad', leakedWith: reason })
+    expect(by.kept!.headline).toContain('not to be trusted at any time')
+    // The certificate page reads the report itself.
+    expect(certReport('mainnet', 'kept')).toMatchObject({ leaked_with: reason })
+    expect([isVerified(by.kept!), isVerified(by.fine!)]).toEqual([false, true])
+    // Its own revocation says it already.
+    expect(by.lost).not.toHaveProperty('leakedWith')
+  })
+
+  it('is, by the certificates on file, once Certificate Transparency no longer lists it', async () => {
+    const { envReport } = await withReports({
+      'mainnet.json': doc([cert('kept')]),
+      'mainnet.history.json': [{ ...onFile('kept-pre', ['router-api.0g.ai']), status: 'key_compromised', reason, also: ['kept'] }],
+    })
+    expect(envReport('mainnet').certs[0]).toMatchObject({ label: 'Key compromised', leakedWith: reason })
   })
 })

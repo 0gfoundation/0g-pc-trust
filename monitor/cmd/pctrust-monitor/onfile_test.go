@@ -162,6 +162,55 @@ func TestCTCheckFromHistory(t *testing.T) {
 	}
 }
 
+// What is on file does not say what is revoked: -listed does, so that the list says
+// the same of a certificate as the live check, and goes on saying it once expired.
+func TestCTCheckFromHistoryListed(t *testing.T) {
+	root := t.TempDir()
+	pre, cert := issuancePair(t)
+	if _, _, err := cthistory.Store(root, domain, pre, "test", historyNow); err != nil {
+		t.Fatal(err)
+	}
+	tbs, err := cthistory.TBSSHA256(cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(rs ...ct.Issuance) string {
+		p := filepath.Join(t.TempDir(), "listed.json")
+		b, _ := json.Marshal(rs)
+		if err := os.WriteFile(p, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	other := write(ct.Issuance{CertSHA256: "other", TBSSHA256: "other", Revoked: true}, ct.Issuance{CertSHA256: sha(pre)})
+	for name, c := range map[string]struct {
+		listed []string
+		want   bool
+	}{
+		"nothing":                   {nil, false},
+		"others":                    {[]string{other}, false},
+		"it":                        {[]string{other, write(ct.Issuance{CertSHA256: sha(pre), Revoked: true})}, true},
+		"it, by the certificate":    {[]string{write(ct.Issuance{CertSHA256: sha(cert), TBSSHA256: tbs, Revoked: true}), other}, true},
+		"an empty list (null, too)": {[]string{write()}, false},
+	} {
+		report := filepath.Join(t.TempDir(), "history.json")
+		args := []string{"-from-history", "-domain", domain, "-archive", root, "-json", report}
+		for _, p := range c.listed {
+			args = append(args, "-listed", p)
+		}
+		runCTCheck(args)
+		if rs := readReport(t, report); len(rs) != 1 || rs[0].Revoked != c.want {
+			t.Errorf("%s: %+v, want revoked %v", name, rs, c.want)
+		}
+	}
+	if code := runCTCheck([]string{"-from-history", "-domain", domain, "-archive", root, "-listed", filepath.Join(root, "none.json")}); code != 1 {
+		t.Errorf("a report that is not there: exit %d, want 1", code)
+	}
+	if code := runCTCheck([]string{"-domain", domain, "-archive", root, "-listed", other}); code != 2 {
+		t.Errorf("-listed without -from-history: exit %d, want 2", code)
+	}
+}
+
 func TestCTCheckFromHistoryUsage(t *testing.T) {
 	root := t.TempDir()
 	for _, extra := range [][]string{{"-history", t.TempDir()}, {"-write-baseline", filepath.Join(t.TempDir(), "b.json")}} {

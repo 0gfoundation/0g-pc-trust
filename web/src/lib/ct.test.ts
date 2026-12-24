@@ -54,6 +54,21 @@ describe('Certificate Transparency', () => {
     expect(pending('revoked', at, 'keyCompromise')).toMatchObject({ verified: 0, revoked: 1, attention: 1, tone: 'bad' })
   })
 
+  it('counts as valid only what no CA has revoked, whatever its group', () => {
+    const now = '2026-12-25T00:00:00Z'
+    const at = '2026-12-20T00:00:00Z'
+    const na = '2027-03-01T00:00:00Z'
+    const c = (sha: string, status: CTStatus, revoked = false) => ({ ...cert(status), cert_sha256: sha, revoked })
+    const a = (sha: string, status: CertStatus, revokedAt?: string, revocationReason?: string) => ({ sha, status, notAfter: na, revokedAt, revocationReason })
+    const v = certView(
+      [c('ok', 'attested'), c('rev', 'revoked'), c('leak', 'key_compromised'), c('part', 'bundle_incomplete'), c('fail', 'bundle_failed'), c('known', 'known', true), c('odd', 'unexplained')],
+      [a('leak', 'revoked', at, 'keyCompromise'), a('part', 'attestation_incomplete', at, 'unspecified'), a('fail', 'attestation_failed', at, 'unspecified'), a('new', 'attested'), a('new-part', 'attestation_incomplete', at, 'unspecified')],
+      now,
+    )
+    // ok, odd and new.
+    expect([v.total, v.revoked, v.valid]).toEqual([9, 1, 3])
+  })
+
   it('raises an alert for a compromised key', () => {
     expect(CT_STATUS.key_compromised.tone).toBe('bad')
     expect(tallyCT([cert('attested'), cert('key_compromised')])).toMatchObject({ tone: 'bad', by: { attention: 1, revoked: 0 } })

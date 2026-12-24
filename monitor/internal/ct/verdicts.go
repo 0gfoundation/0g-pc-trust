@@ -109,8 +109,8 @@ func LoadVerdicts(path string) (Verdicts, error) {
 //
 // A revocation is of one certificate, not of its key, so one with the key of a revoked
 // certificate is BundleIncomplete, for someone to look at: what ended the first most
-// likely ends it too. Unless it is over already: revoked itself, as Cert Spotter says,
-// or expired by now. A compromise is of the key, so it makes every certificate with
+// likely ends it too. Unless it is over already: expired by now, or revoked itself, as
+// Cert Spotter says, which makes it Revoked if a bundle for its key verifies. A compromise is of the key, so it makes every certificate with
 // that key KeyCompromised, whatever its own verdict.
 func ApplyVerdicts(rs []Result, idx Index, v Verdicts, now time.Time) []Result {
 	out := make([]Result, len(rs))
@@ -169,9 +169,10 @@ func byKey(r Result, idx Index, v Verdicts, now time.Time) (Status, string) {
 	switch {
 	case best == "":
 		return BundleIncomplete, "pcverify reported nothing for its bundles"
-	case revoked != "" && best != BundleFailed && r.Revoked:
-		return Revoked, fmt.Sprintf("revoked by its CA, as Cert Spotter reports; same public key as %.16s…, which is %s", revoked, v[revoked].revocation())
-	case revoked != "" && best != BundleFailed && !expired:
+	case r.Revoked && rank(best) >= rank(Revoked):
+		// Only a bundle that verifies makes the key ours, and the revocation expected.
+		return Revoked, fmt.Sprintf("revoked by its CA, as Cert Spotter reports; pcverify: %s for %.16s…, same public key", v[from], from)
+	case revoked != "" && best != BundleFailed && !r.Revoked && !expired:
 		return BundleIncomplete, fmt.Sprintf("same public key as %.16s…, which is %s; this certificate is not known to be revoked", revoked, v[revoked].revocation())
 	}
 	return best, fmt.Sprintf("pcverify: %s for %.16s…, same public key", v[from], from)

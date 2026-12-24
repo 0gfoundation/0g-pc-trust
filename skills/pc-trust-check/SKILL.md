@@ -67,7 +67,7 @@ means a bad argument; the message says which.
 | kind | What it means |
 |---|---|
 | `at_time` | A lookup by time, with no fingerprint. `gateway` lists the certificates obtained inside gateway machines that were valid then, each with the version it ran (`code`), its verdict (`label`, `status`) and the CVM (`appId`, `instanceId`). `versions` lists the versions the gateway could have run then; `""` means a version that is not known. `revoked` lists gateway certificates the CA had revoked by then. `others` lists every other certificate valid then, not obtained inside a gateway machine, each with a `status` and a `reason`. |
-| `archived` | The fingerprint is of a certificate obtained inside a gateway machine. `cert` is that machine: the service it served (`domain`, `env`), the version it ran (`code`), whether that was approved (`label`, `headline`, `status`), and the CVM. `cert.domain` may not be the service asked about; `notes` then says so. If `outside` is set, the time is `before` or `after` the certificate's validity, so the time or the fingerprint is wrong. If `cert.revokedAt` is set, its CA revoked it then, for `cert.revocationReason`; `notes` says what that means for the time asked about. |
+| `archived` | The fingerprint is of a certificate obtained inside a gateway machine. `cert` is that machine: the service it served (`domain`, `env`), the version it ran (`code`), whether that was approved (`label`, `headline`, `status`), and the CVM. `cert.domain` may not be the service asked about; `notes` then says so. If `outside` is set, the time is `before` or `after` the certificate's validity, so the time or the fingerprint is wrong. If `cert.revokedAt` is set, its CA revoked it then, for `cert.revocationReason`; `notes` says what that means for the time asked about. If `cert.leakedWith` is set, another certificate with the same key was revoked because the key was compromised, so treat this one as compromised too, whatever its `status`. |
 | `on_file` | The fingerprint is of a certificate that was **not** obtained inside a gateway machine. `headline` and `text` say what accounts for it. `foundIn` is the environment it is on file for. |
 | `not_found` | No certificate on file has that fingerprint. If a time was given, `atTime` is the `at_time` answer for it. |
 | `archived_at_time` | The rare fallback when the build has no Certificate Transparency history: the archived certificates valid at the time, and nothing else. |
@@ -91,7 +91,8 @@ A server holding one of them could have answered for the domain. Say so whenever
   should not have been trusted, though most browsers do not check. The exception is
   `revocationReason` `keyCompromise`: when the key got out is not known, so whether a
   connection could be trusted cannot be determined for any time before the revocation
-  either. Never call one of those good.
+  either. Never call one of those good. The same goes for a certificate of any status
+  with `leakedWith` set.
 - `attestation_failed`: the check failed. Report it plainly as a failure, whether or
   not the certificate has been revoked since.
 - `attestation_incomplete`: something the check needs is missing. This is not a

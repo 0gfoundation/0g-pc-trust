@@ -4,8 +4,8 @@
 // build) the site says there is no result yet.
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
-import { CHECK_DATA_FORMAT, covers, type CertSummary, type CheckData, type OnFileCert } from './check'
-import type { CTCert } from './ct'
+import { CHECK_DATA_FORMAT, covers, shasOf, type CertSummary, type CheckData, type OnFileCert } from './check'
+import { expiredAt, type CTCert } from './ct'
 import domains from './domains.json'
 import { environments } from './site'
 import { isInternal } from './visibility'
@@ -13,6 +13,8 @@ import {
   CHAIN,
   codeLabel,
   headline,
+  keyCompromised,
+  leaked,
   linkOutcome,
   osLabel,
   primaryRecord,
@@ -75,7 +77,7 @@ export function summarize(env: string, c: CertReport, labels: Labels): CertSumma
     domain: c.domain,
     sha: c.cert_sha256,
     status: c.status,
-    ...resultOf(c.status, revoked, c.revocation?.reason),
+    ...resultOf(c.status, revoked, c.revocation?.reason, c.leaked_with),
     headline: headline(c, labels),
     notBefore: r?.not_before ?? '',
     notAfter: r?.not_after ?? '',
@@ -85,25 +87,49 @@ export function summarize(env: string, c: CertReport, labels: Labels): CertSumma
     appId: r?.app_id ?? '',
     instanceId: r?.instance_id ?? '',
     ...(revoked ? { revokedAt: c.revocation?.revoked_at, revocationReason: c.revocation?.reason || 'unspecified' } : {}),
+    ...(c.leaked_with !== undefined ? { leakedWith: c.leaked_with } : {}),
     links: CHAIN.map((l) => linkOutcome(r, l.steps)),
   }
 }
 
-/** The newest certificate its CA has not revoked: what the gateway runs now. certs are newest first. */
-export function newestInForce(certs: CertSummary[]): CertSummary | undefined {
-  return certs.find((c) => c.status !== 'revoked' && !c.revokedAt)
+/** The newest certificate that has neither expired at `now` nor been revoked: what the gateway runs. certs are newest first. */
+export function newestInForce(certs: CertSummary[], now: string): CertSummary | undefined {
+  return certs.find((c) => !isRevoked(c) && !expiredAt(c, now))
+}
+
+const isRevoked = (c: CertSummary) => c.status === 'revoked' || !!c.revokedAt || !!c.revocationReason
+
+/** Whether a certificate counts as verified: its evidence is, and its key is not reported compromised. */
+export const isVerified = (c: CertSummary) => c.status === 'attested' && !leaked(c)
+
+/** Why no certificate is in force at `now`: "every certificate …". '' when one is, or there is none at all. */
+export function noneInForce(certs: CertSummary[], now: string): string {
+  if (!certs.length || newestInForce(certs, now)) return ''
+  const expired = certs.filter((c) => expiredAt(c, now)).length
+  return `every certificate ${expired === 0 ? 'is revoked' : expired === certs.length ? 'has expired' : 'is revoked or has expired'}`
 }
 
 /** How an environment is shown as a whole: by its certificates and what CT adds, and never all well when none is in force. */
-export function envTone(certs: CertSummary[], ct: Tone): Tone {
-  const none = certs.length > 0 && !newestInForce(certs)
-  return worstTone([...certs.map((c) => c.tone), ct, none ? 'warn' : ''])
+export function envTone(certs: CertSummary[], ct: Tone, now: string): Tone {
+  return worstTone([...certs.map((c) => c.tone), ct, noneInForce(certs, now) ? 'warn' : ''])
 }
 
-/** The version the gateway runs, by its newest certificate that is not revoked, or why none is named. */
-export function runningVersion(certs: CertSummary[]): string {
-  if (certs.length && !newestInForce(certs)) return 'None: every certificate is revoked'
-  return newestInForce(certs)?.code || '—'
+/** The version the gateway runs, by its newest certificate in force at `now`, or why none is named. */
+export function runningVersion(certs: CertSummary[], now: string): string {
+  const why = noneInForce(certs, now)
+  return why ? `None: ${why}` : newestInForce(certs, now)?.code || '—'
+}
+
+/**
+ * The certificates the monitor finds to share the public key of one revoked for a
+ * compromised key, by SHA-256, with its words for which. pcverify judges each
+ * certificate alone, so its report does not say this.
+ */
+function leaks(env: string): Map<string, string> {
+  const out = new Map<string, string>()
+  for (const c of [...(ctReport(env) ?? []), ...(historyReport(env) ?? [])])
+    if (c.status === 'key_compromised') for (const sha of shasOf(c)) out.set(sha, c.reason ?? '')
+  return out
 }
 
 export function envReport(env: string): EnvReport {
@@ -113,6 +139,12 @@ export function envReport(env: string): EnvReport {
   if (!existsSync(p)) return { env, domain, doc: null, certs: [], labels }
   const doc = JSON.parse(readFileSync(p, 'utf8')) as ReportDocument
   if (doc.domain !== domain) throw new Error(`${p} is for ${doc.domain}, not ${domain}`)
+  const leak = leaks(env)
+  doc.certificates = doc.certificates.map((c) => {
+    const own = c.revocation?.state === 'revoked' && keyCompromised(c.revocation.reason)
+    const why = own ? undefined : leak.get(c.cert_sha256)
+    return why === undefined ? c : { ...c, leaked_with: why }
+  })
   // Newest first: the order a reader looks for.
   const certs = doc.certificates.map((c) => summarize(env, c, labels)).sort((a, b) => (a.issued < b.issued ? 1 : -1))
   return { env, domain, doc, certs, labels }

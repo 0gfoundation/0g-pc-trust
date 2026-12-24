@@ -103,12 +103,24 @@ jobs:
       - name: Build pctrust-monitor
         working-directory: monitor
         run: go build -trimpath -o "$RUNNER_TEMP/pctrust-monitor" ./cmd/pctrust-monitor
+      - name: Fetch what the site publishes now
+        # /check/data.json: which certificates it shows as verified or revoked. The next
+        # two steps keep what their sources stop saying (CAs and Cert Spotter forget
+        # expired certificates), so a build without it fails: it would publish a revoked
+        # certificate as verified, and the next build could not know better. If the site
+        # is ever gone for good, start it again with a file of {"generated_at": <now>,
+        # "certs": [], "history": {}} here. The query keeps a cached copy from answering.
+        run: |
+          curl -fsSL --retry 4 --retry-all-errors --max-time 60 -o "$RUNNER_TEMP/last.json" \
+            "https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/check/data.json?run=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          jq -e '(.certs | type == "array") and (.history | type == "object")' "$RUNNER_TEMP/last.json" > /dev/null ||
+            { echo "::error::/check/data.json is not what the site publishes"; exit 1; }
       - name: Verify every archived certificate
         # One document per environment in web/src/lib/domains.json. Exit 1 (a
         # certificate failed or is revoked) and 3 (one is incomplete) are results the site shows;
-        # anything else is a broken run, and the last deployment stays up. So is a CA's
-        # revocation list that cannot be read after a few tries (pcverify-report.sh):
-        # a verified certificate would go out as incomplete.
+        # anything else is a broken run, and the last deployment stays up. So it does for
+        # six hours when a CA's revocation list cannot be read (pcverify-report.sh): a
+        # verified certificate would go out as incomplete.
         # GITHUB_TOKEN raises the rate limit of the release list mainnet's stand-in reads.
         working-directory: .
         env:
@@ -118,7 +130,7 @@ jobs:
           for env in $(jq -r 'keys[]' web/src/lib/domains.json); do
             domain=$(jq -r --arg e "$env" '.[$e]' web/src/lib/domains.json)
             [ -d ".evidence/evidence/dstack/$domain" ] || { echo "no evidence for $domain"; continue; }
-            web/scripts/pcverify-report.sh "$RUNNER_TEMP/pcverify" "$domain" .evidence "web/reports/$env.json"
+            web/scripts/pcverify-report.sh "$RUNNER_TEMP/pcverify" "$domain" .evidence "$RUNNER_TEMP/last.json" "web/reports/$env.json"
           done
           jq -n \
             --arg ec "$(git -C .evidence rev-parse HEAD)" \
@@ -159,8 +171,12 @@ jobs:
             # that finished writes the report.
             [ -s "web/reports/$env.ct.json" ] || { echo "no Certificate Transparency report for $domain"; exit 1; }
             [ -d ".evidence/ct-history/$domain" ] || { echo "no Certificate Transparency history for $domain"; continue; }
+            # What is on file does not say what is revoked: the report just made does, and
+            # for one that has expired, the list the site published last.
+            jq --arg env "$env" '.history[$env] // []' "$RUNNER_TEMP/last.json" > "$RUNNER_TEMP/last.$env.json"
             rc=0
             "$RUNNER_TEMP/pctrust-monitor" ctcheck -from-history -domain "$domain" -archive .evidence -known "$known" \
+              -listed "web/reports/$env.ct.json" -listed "$RUNNER_TEMP/last.$env.json" \
               -verified "web/reports/$env.json" -json "web/reports/$env.history.json" || rc=$?
             echo "$env ($domain): ctcheck -from-history exit $rc"
             [ -s "web/reports/$env.history.json" ] || { echo "no report of the certificates on file for $domain"; exit 1; }

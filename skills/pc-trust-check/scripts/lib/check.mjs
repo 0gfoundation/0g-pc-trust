@@ -6,7 +6,7 @@
 // issuance, sorted as the live check sorts. Pure, so the client component can
 // import it.
 import { CT_GROUPS, CT_STATUS, groupOf } from './ct.mjs';
-import { fmtUTC, keyCompromised, ROUTINE_REASON } from './verdict.mjs';
+import { fmtUTC, leaked, ROUTINE_REASON } from './verdict.mjs';
 /** Whether a certificate's CA had revoked it by t. From then on it is not to be trusted, whatever its validity says. */
 export function revokedBy(c, t) {
     if (!c.revokedAt)
@@ -18,7 +18,7 @@ export function revokedBy(c, t) {
  * it. Never for one whose key was compromised: since when is not known.
  */
 function goodAt(c, t) {
-    return !keyCompromised(c.revocationReason) && (c.status === 'attested' || c.status === 'revoked') && !revokedBy(c, t);
+    return !leaked(c) && (c.status === 'attested' || c.status === 'revoked') && !revokedBy(c, t);
 }
 /**
  * Whether a certificate naming names is valid for domain, as the monitor decides it
@@ -128,24 +128,25 @@ function outsideNotice(o, notBefore, notAfter) {
     return [{ tone: 'warn', text: `${why}, so the request cannot have used it. Check the time or the fingerprint.` }];
 }
 const UNKNOWN_SINCE = 'When it was compromised is not known, so whether a connection that used it could be trusted cannot be determined.';
-/** Where t falls against the revocation of a certificate that was good until then. */
-function revocationNotice(t, c, onFile) {
-    // Another certificate with this key was revoked for it: only the monitor's list says
-    // so, not this certificate's own result, so it is said without a time too.
-    if (onFile?.status === 'key_compromised' && !keyCompromised(c.revocationReason))
-        return [{ tone: 'warn', text: `This certificate's private key was reported compromised (${onFile.reason ?? ''}). ${UNKNOWN_SINCE}` }];
+/** What a revocation, of the certificate or of another with its key, means for a request at t. */
+function revocationNotices(t, c) {
+    const out = [];
+    if (c.leakedWith !== undefined)
+        out.push({ tone: 'warn', text: `This certificate's private key was reported compromised${c.leakedWith ? ` (${c.leakedWith})` : ''}. ${UNKNOWN_SINCE}` });
     if (!t || outside(t, c.notBefore, c.notAfter) || !c.revokedAt)
-        return [];
+        return out;
     const when = fmtUTC(c.revokedAt);
-    // One whose evidence does not verify was not good before its revocation either.
-    const compromised = keyCompromised(c.revocationReason) && c.status !== 'attestation_failed';
-    if (compromised && !revokedBy(c, t))
-        return [{ tone: 'warn', text: `The CA revoked this certificate (${when}) because its private key was reported compromised. ${UNKNOWN_SINCE}` }];
-    if (c.status !== 'revoked' && !compromised)
-        return [];
-    return revokedBy(c, t)
-        ? [{ tone: 'warn', text: `By that time the CA had revoked this certificate (${when}), so a connection that used it should not have been trusted. Most browsers do not check, and accept it until it expires.` }]
-        : [{ tone: 'info', text: `That time is before the CA revoked this certificate (${when}), so it was still good then.` }];
+    // Whatever its evidence says: from then on it was not to be trusted.
+    if (revokedBy(c, t))
+        out.push({ tone: 'warn', text: `By that time the CA had revoked this certificate (${when}), so a connection that used it should not have been trusted. Most browsers do not check, and accept it until it expires.` });
+    else if (c.status === 'attestation_failed' || c.status === 'no_record' || c.leakedWith !== undefined)
+        // Not to be trusted before it either, which the result or the notice above says.
+        return out;
+    else if (leaked(c))
+        out.push({ tone: 'warn', text: `The CA revoked this certificate (${when}) because its private key was reported compromised. ${UNKNOWN_SINCE}` });
+    else if (c.status === 'revoked')
+        out.push({ tone: 'info', text: `That time is before the CA revoked this certificate (${when}), so it was still good then.` });
+    return out;
 }
 const plural = (n, one, many) => (n === 1 ? one : many);
 /**
@@ -163,7 +164,7 @@ export function lookup(data, q) {
         if (hit) {
             const o = outside(q.t, hit.notBefore, hit.notAfter);
             const other = hit.env !== q.env ? [{ tone: 'info', text: `This certificate is for ${hit.domain} (${hit.env}), not the service you chose.` }] : [];
-            return { kind: 'archived', env: q.env, domain, cert: hit, outside: o, notices: [...other, ...outsideNotice(o, hit.notBefore, hit.notAfter), ...revocationNotice(q.t, hit, found?.c)] };
+            return { kind: 'archived', env: q.env, domain, cert: hit, outside: o, notices: [...other, ...outsideNotice(o, hit.notBefore, hit.notAfter), ...revocationNotices(q.t, hit)] };
         }
         if (found)
             return onFileAnswer(q, domain, found);
@@ -247,11 +248,16 @@ function revokedSentence(n) {
 function toneBeside(revoked) {
     return revoked.every((c) => c.revocationReason === ROUTINE_REASON) ? 'ok' : 'warn';
 }
+/** What the answers by time say about certificates counted as in force, their evidence not verifying, that had been revoked by then, or ''. */
+function alsoRevokedSentence(certs, t) {
+    const n = certs.filter((c) => revokedBy(c, t)).length;
+    return n ? ` ${n} of them had been revoked at the CA by then.` : '';
+}
 /** What the answers by time say about certificates in force then whose key was compromised, or ''. */
 function compromisedSentence(n) {
     if (n === 0)
         return '';
-    return ` The private key of ${n} of them has been reported compromised. When it was compromised is not known, so whether a connection that used ${plural(n, 'it', 'one')} could be trusted cannot be determined.`;
+    return ` The private key of ${n} of these certificates has been reported compromised. When it was compromised is not known, so whether a connection that used ${plural(n, 'it', 'one')} could be trusted cannot be determined.`;
 }
 /** "; a request … was served by one of them": which certificates could have served it. */
 const orRevoked = (n) => (n ? ', or by one revoked by then' : '');
@@ -278,23 +284,22 @@ function atTimeAnswer(env, domain, t, onFile, certs, generatedAt) {
             headline: `No certificate on file for ${domain} was valid at ${when}.`,
             text: `If that is within the last hour, it may not have been checked yet (results as of ${fmtUTC(generatedAt)}).`,
         };
-    // The monitor's status too: it knows of another certificate revoked for the same key.
-    const leaked = r.gateway.filter((g) => g.c.status === 'key_compromised' || keyCompromised(g.archived.revocationReason)).length;
-    const gwOk = r.gateway.length > 0 && !leaked && r.gateway.every((g) => goodAt(g.archived, t));
+    const nLeaked = r.gateway.filter((g) => leaked(g.archived)).length;
+    const gwOk = r.gateway.length > 0 && r.gateway.every((g) => goodAt(g.archived, t));
     const bad = r.others.some((c) => CT_STATUS[c.status].tone === 'bad');
     const headline = r.gateway.length
         ? gwOk
             ? r.revoked.length
                 ? 'The gateway certificates still in force then verified; others had been revoked. A fingerprint tells which one you had.'
                 : 'Whichever gateway machine served it, it verified.'
-            : leaked
+            : nLeaked
                 ? 'Not every gateway certificate valid then can be trusted. A fingerprint tells which one you had.'
                 : 'Not every gateway certificate valid then verified. A fingerprint tells which one you had.'
         : r.revoked.length
             ? 'Every certificate from a gateway machine that was valid then had been revoked.'
             : 'No certificate from a gateway machine was valid then.';
     const first = r.gateway.length
-        ? `At ${when}, ${r.gateway.length} ${plural(r.gateway.length, 'certificate obtained inside a gateway machine was', 'certificates obtained inside gateway machines were')} ${r.revoked.length ? 'in force' : 'valid'} for ${domain}. The gateway runs blue and green sides, each with its own certificate; a request that reached it was served by one of them${orRevoked(r.revoked.length)}.${compromisedSentence(leaked)}`
+        ? `At ${when}, ${r.gateway.length} ${plural(r.gateway.length, 'certificate obtained inside a gateway machine was', 'certificates obtained inside gateway machines were')} ${r.revoked.length ? 'in force' : 'valid'} for ${domain}. The gateway runs blue and green sides, each with its own certificate; a request that reached it was served by one of them${orRevoked(r.revoked.length)}.${alsoRevokedSentence(base.gateway, t)}${compromisedSentence(nLeaked)}`
         : r.revoked.length
             ? `At ${when}, no certificate obtained inside a gateway machine was in force for ${domain}.`
             : `At ${when}, none of the certificates valid for ${domain} was obtained inside a gateway machine.`;
@@ -308,7 +313,7 @@ function archivedAtAnswer(env, domain, t, certs, generatedAt) {
     const revoked = all.filter((c) => c.status === 'revoked' && revokedBy(c, t));
     const valid = all.filter((c) => !revoked.includes(c));
     const allOk = valid.length > 0 && valid.every((c) => goodAt(c, t));
-    const leaked = valid.filter((c) => keyCompromised(c.revocationReason)).length;
+    const nLeaked = valid.filter(leaked).length;
     const when = fmtUTC(t.toISOString());
     const base = { kind: 'archived_at_time', env, domain, t: t.toISOString(), valid, revoked };
     if (all.length === 0)
@@ -332,9 +337,9 @@ function archivedAtAnswer(env, domain, t, certs, generatedAt) {
             ? revoked.length
                 ? 'The certificates still in force then verified; others had been revoked. A fingerprint tells which one you had.'
                 : 'Whichever machine served it, it verified.'
-            : leaked
+            : nLeaked
                 ? 'Not every certificate valid then can be trusted. A fingerprint tells which one you had.'
                 : 'Not every certificate valid then verified. A fingerprint tells which one you had.',
-        text: `At ${when}, ${valid.length} certificate${valid.length === 1 ? ' was' : 's were'} ${revoked.length ? 'in force' : 'valid'} for ${domain}. The gateway runs blue and green sides, each with its own certificate; your connection used one of them${orRevoked(revoked.length)}.${compromisedSentence(leaked)}${revokedSentence(revoked.length)}`,
+        text: `At ${when}, ${valid.length} certificate${valid.length === 1 ? ' was' : 's were'} ${revoked.length ? 'in force' : 'valid'} for ${domain}. The gateway runs blue and green sides, each with its own certificate; your connection used one of them${orRevoked(revoked.length)}.${alsoRevokedSentence(valid, t)}${compromisedSentence(nLeaked)}${revokedSentence(revoked.length)}`,
     };
 }

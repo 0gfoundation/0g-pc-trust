@@ -7,7 +7,7 @@ import { chainValues, TrustChain } from '@/components/TrustChain'
 import { EnvBlock, Kicker, StatusIcon } from '@/components/ui'
 import { NEW_TAB, PC, PCVERIFY_REPO } from '@/lib/links'
 import { certView } from '@/lib/ct'
-import { allReports, buildInputs, ctReport, envTone, newestInForce, runningVersion, type EnvReport } from '@/lib/reports'
+import { allReports, buildInputs, ctReport, envTone, isVerified, newestInForce, noneInForce, runningVersion, type EnvReport } from '@/lib/reports'
 import { environments } from '@/lib/site'
 import { CHAIN_CLAIM, primaryRecord } from '@/lib/verdict'
 
@@ -112,8 +112,8 @@ function Stats({ r, fallback }: { r: EnvReport; fallback: string }) {
   return (
     <>
       <div className="stats">
-        <Stat n={String(v ? v.total - v.revoked : r.certs.length)} label={v ? 'Valid certificates' : 'Archived certificates'} />
-        <Stat n={String(v ? v.verified : r.certs.filter((c) => c.status === 'attested').length)} label="Verified in a TEE" />
+        <Stat n={String(v ? v.valid : r.certs.length)} label={v ? 'Valid certificates' : 'Archived certificates'} />
+        <Stat n={String(v ? v.verified : r.certs.filter(isVerified).length)} label="Verified in a TEE" />
         <Stat n={checked ? checked.slice(11, 16) : '—'} label={checked ? `Last check · ${checked.slice(0, 10)} UTC` : 'Last check'} />
       </div>
       {checked ? <Stale at={checked} /> : null}
@@ -123,14 +123,15 @@ function Stats({ r, fallback }: { r: EnvReport; fallback: string }) {
 
 /** Everything on the home page that belongs to one environment. */
 function EnvHome({ r, hasRegistry, now }: { r: EnvReport; hasRegistry: boolean; now: string }) {
-  // Its newest certificate not revoked, shown link by link.
-  const latest = newestInForce(r.certs)
+  // Its newest certificate in force, shown link by link.
+  const latest = newestInForce(r.certs, now)
+  const none = noneInForce(r.certs, now)
   const latestReport = latest ? r.doc?.certificates.find((c) => c.cert_sha256 === latest.sha) : undefined
   const latestRecord = latestReport ? primaryRecord(latestReport) : null
   return (
     <>
         <section className="envs">
-          <EnvCard r={r} hasRegistry={hasRegistry} />
+          <EnvCard r={r} hasRegistry={hasRegistry} now={now} />
         </section>
 
         {latest && latestRecord ? (
@@ -157,11 +158,10 @@ function EnvHome({ r, hasRegistry, now }: { r: EnvReport; hasRegistry: boolean; 
               </Link>
             </div>
           </section>
-        ) : r.certs.length && !latest ? (
+        ) : none ? (
           <section>
             <div className="notice warn">
-              Every certificate archived from a {r.env} gateway machine has been revoked, so there is none in force to show
-              link by link.
+              No certificate archived from a {r.env} gateway machine is in force to show link by link: {none}.
             </div>
           </section>
         ) : null}
@@ -214,16 +214,16 @@ function Stat({ n, label }: { n: string; label: string }) {
 function countText(certs: EnvReport['certs']): string {
   if (!certs.length) return 'no results yet'
   const by = new Map<string, number>()
-  for (const c of certs) if (c.status !== 'attested') by.set(c.label, (by.get(c.label) ?? 0) + 1)
+  for (const c of certs) if (!isVerified(c)) by.set(c.label, (by.get(c.label) ?? 0) + 1)
   return ['verified', ...[...by].map(([label, n]) => `${n} ${label.toLowerCase()}`)].join(' · ')
 }
 
-function EnvCard({ r, hasRegistry }: { r: EnvReport; hasRegistry: boolean }) {
-  const ok = r.certs.filter((c) => c.status === 'attested').length
+function EnvCard({ r, hasRegistry, now }: { r: EnvReport; hasRegistry: boolean; now: string }) {
+  const ok = r.certs.filter(isVerified).length
   const ct = ctReport(r.env)
   const v = ct ? certView(ct, r.certs, buildInputs()?.built_at || r.doc?.generated_at || '') : null
   // A certificate nothing explains outweighs every archived one that verifies.
-  const tone = envTone(r.certs, v?.tone ?? '')
+  const tone = envTone(r.certs, v?.tone ?? '', now)
   return (
     <Link href="/certificates/" className={`env-card tone-${tone}`}>
       <div className="env-top">
@@ -248,7 +248,7 @@ function EnvCard({ r, hasRegistry }: { r: EnvReport; hasRegistry: boolean }) {
       <dl className="env-facts">
         <div>
           <dt>Running</dt>
-          <dd className="mono">{runningVersion(r.certs)}</dd>
+          <dd className="mono">{runningVersion(r.certs, now)}</dd>
         </div>
         <div>
           <dt>Approved by</dt>

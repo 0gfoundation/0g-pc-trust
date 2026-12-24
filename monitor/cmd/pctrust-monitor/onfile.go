@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -111,6 +112,37 @@ func archivedLeaf(e archive.Entry, domain string) (leaf *x509.Certificate, tbs s
 		return nil, "", fmt.Errorf("%s: %w", p, err)
 	}
 	return leaf, tbs, nil
+}
+
+// markRevoked marks the issuances that a report in paths lists as revoked. What is on
+// file does not say so, and Cert Spotter does only until a certificate expires, so the
+// reports are the live check's (ctcheck -json) and an earlier one of this list. An
+// issuance is matched by its tbs_sha256 too: one may list the certificate and the
+// other its precertificate.
+func (f *onFile) markRevoked(paths []string) error {
+	revoked := map[string]bool{}
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		var listed []ct.Issuance
+		if err := json.Unmarshal(b, &listed); err != nil {
+			return fmt.Errorf("%s: %w", p, err)
+		}
+		for _, is := range listed {
+			if is.Revoked {
+				revoked["cert:"+is.CertSHA256] = true
+				if is.TBSSHA256 != "" {
+					revoked["tbs:"+is.TBSSHA256] = true
+				}
+			}
+		}
+	}
+	for i, is := range f.iss {
+		f.iss[i].Revoked = revoked["cert:"+is.CertSHA256] || revoked["tbs:"+is.TBSSHA256]
+	}
+	return nil
 }
 
 // annotate sets what only the files say on each result, ahead of
