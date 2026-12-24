@@ -71,7 +71,8 @@ const (
 	clockSkew = 5 * time.Minute
 )
 
-// ErrNotListed: the CRL is the CA's and does not list the certificate.
+// ErrNotListed: the CRL is the CA's and does not list the certificate. From Fetch it
+// also means that the CRL is current and the one that would list it.
 var ErrNotListed = errors.New("the CA's CRL does not list the certificate")
 
 // oidCertificateIssuer names, in an indirect CRL, the CA whose certificates an entry and
@@ -110,6 +111,15 @@ type Meta struct {
 // signature from the CRL and the certificate up to the end of chain, not whether that
 // is a root anyone trusts.
 func Read(cert *x509.Certificate, chain []*x509.Certificate, crl []byte) (*Evidence, error) {
+	l, err := verify(cert, chain, crl)
+	if err != nil {
+		return nil, err
+	}
+	return find(cert, chain, crl, l)
+}
+
+// verify parses crl and checks that the CA that issued cert signed it.
+func verify(cert *x509.Certificate, chain []*x509.Certificate, crl []byte) (*x509.RevocationList, error) {
 	if len(chain) == 0 {
 		return nil, errors.New("no issuer certificate")
 	}
@@ -129,6 +139,11 @@ func Read(cert *x509.Certificate, chain []*x509.Certificate, crl []byte) (*Evide
 	if err := l.CheckSignatureFrom(chain[0]); err != nil {
 		return nil, fmt.Errorf("the CRL is not signed by the certificate's issuer: %w", err)
 	}
+	return l, nil
+}
+
+// find is cert's entry in l, which is crl parsed.
+func find(cert *x509.Certificate, chain []*x509.Certificate, crl []byte, l *x509.RevocationList) (*Evidence, error) {
 	for _, e := range l.RevokedCertificateEntries {
 		// Before the serial number: it holds for the entries after it too.
 		for _, x := range e.Extensions {
@@ -190,15 +205,72 @@ func (f *Fetcher) Fetch(ctx context.Context, cert *x509.Certificate, chains [][]
 	if err != nil {
 		return nil, src, err
 	}
-	ev, err := Read(cert, path, der)
+	l, err := verify(cert, path, der)
 	if err != nil {
 		return nil, src, fmt.Errorf("%s: %w", src, err)
 	}
-	// A CRL past its nextUpdate, or from the future, is not what the CA says now.
-	if ev.ThisUpdate.After(now.Add(clockSkew)) || !now.Before(ev.NextUpdate) {
-		return nil, src, fmt.Errorf("%s: the CRL is not current: issued %s, next update by %s", src, ev.ThisUpdate.Format(time.RFC3339), ev.NextUpdate.Format(time.RFC3339))
+	// Before looking for the certificate: a CRL past its nextUpdate, or from the future,
+	// is not what the CA says now, and what it lacks may have been revoked since.
+	if l.ThisUpdate.After(now.Add(clockSkew)) || !now.Before(l.NextUpdate) {
+		return nil, src, fmt.Errorf("%s: the CRL is not current: issued %s, next update by %s", src, l.ThisUpdate.UTC().Format(time.RFC3339), l.NextUpdate.UTC().Format(time.RFC3339))
+	}
+	ev, err := find(cert, path, der, l)
+	if errors.Is(err, ErrNotListed) {
+		if cerr := covers(l, src); cerr != nil {
+			err = cerr
+		}
+	}
+	if err != nil {
+		return nil, src, fmt.Errorf("%s: %w", src, err)
 	}
 	return ev, src, nil
+}
+
+var (
+	oidDeltaCRLIndicator        = asn1.ObjectIdentifier{2, 5, 29, 27}
+	oidIssuingDistributionPoint = asn1.ObjectIdentifier{2, 5, 29, 28}
+)
+
+// issuingDistributionPoint is RFC 5280 §5.2.5's extension.
+type issuingDistributionPoint struct {
+	DistributionPoint struct {
+		FullName     []asn1.RawValue `asn1:"optional,tag:0"`
+		RelativeName asn1.RawValue   `asn1:"optional,tag:1"`
+	} `asn1:"optional,tag:0"`
+	OnlyUserCerts      bool           `asn1:"optional,tag:1"`
+	OnlyCACerts        bool           `asn1:"optional,tag:2"`
+	OnlySomeReasons    asn1.BitString `asn1:"optional,tag:3"`
+	Indirect           bool           `asn1:"optional,tag:4"`
+	OnlyAttributeCerts bool           `asn1:"optional,tag:5"`
+}
+
+// covers checks that l, read from src, would list any revoked certificate that names
+// src. A CA splits its CRL into shards, all signed alike, so one that does not list a
+// certificate says nothing of it unless it is the shard the certificate names. One that
+// does list it shows the revocation whichever it is.
+func covers(l *x509.RevocationList, src string) error {
+	for _, x := range l.Extensions {
+		switch {
+		case x.Id.Equal(oidDeltaCRLIndicator):
+			return errors.New("the CRL is a delta CRL, which does not list every revocation")
+		case x.Id.Equal(oidIssuingDistributionPoint):
+			var idp issuingDistributionPoint
+			if rest, err := asn1.Unmarshal(x.Value, &idp); err != nil || len(rest) > 0 {
+				return fmt.Errorf("the CRL's issuing distribution point does not parse: %v", err)
+			}
+			if idp.OnlyCACerts || idp.OnlyAttributeCerts || idp.OnlySomeReasons.BitLength > 0 {
+				return errors.New("the CRL covers only some certificates or reasons")
+			}
+			named := false
+			for _, n := range idp.DistributionPoint.FullName {
+				named = named || n.Class == asn1.ClassContextSpecific && n.Tag == 6 && string(n.Bytes) == src
+			}
+			if !named {
+				return errors.New("the CRL is another shard of the CA's, not the one the certificate names")
+			}
+		}
+	}
+	return nil
 }
 
 // path is the CA certificates above cert, up to a root.

@@ -146,3 +146,35 @@ func TestLoadRefusesAChangedRecord(t *testing.T) {
 		}
 	}
 }
+
+// A CRL that would not list the certificate even if it were revoked must not read as
+// "not revoked": the caller says nothing in that case.
+func TestFetchTakesNotListedOnlyFromTheRightCRL(t *testing.T) {
+	ca := revtest.New(t, now)
+	leaf := ca.Leaf(domain, 7)
+	shard := revtest.IssuingDistributionPoint(t, ca.URL)
+	other := revtest.IssuingDistributionPoint(t, ca.URL+"2")
+	for name, c := range map[string]struct {
+		crl       []byte
+		notListed bool
+	}{
+		"current":           {ca.CRL(now), true},
+		"no shard named":    {ca.CRLWith(now, nil), true},
+		"past nextUpdate":   {ca.CRL(now.AddDate(0, 0, -8)), false},
+		"from the future":   {ca.CRL(now.Add(2 * time.Hour)), false},
+		"another shard":     {ca.CRLWith(now, []pkix.Extension{other}), false},
+		"a delta CRL":       {ca.CRLWith(now, []pkix.Extension{shard, {Id: oidDeltaCRLIndicator, Critical: true, Value: []byte{2, 1, 1}}}), false},
+		"only for CA certs": {ca.CRLWith(now, []pkix.Extension{{Id: oidIssuingDistributionPoint, Critical: true, Value: []byte{0x30, 3, 0x82, 1, 0xff}}}), false},
+	} {
+		ca.Body = c.crl
+		ev, _, err := (&Fetcher{Roots: ca.Roots}).Fetch(context.Background(), leaf, []certs{{ca.Intermediate}}, now)
+		if err == nil || errors.Is(err, ErrNotListed) != c.notListed {
+			t.Errorf("%s: %+v, %v", name, ev, err)
+		}
+	}
+	// One that does list it shows the revocation, whichever shard it is.
+	ca.Body = ca.CRLWith(now, []pkix.Extension{other}, ca.Entry(leaf, 5))
+	if _, _, err := (&Fetcher{Roots: ca.Roots}).Fetch(context.Background(), leaf, []certs{{ca.Intermediate}}, now); err != nil {
+		t.Errorf("listed on another shard: %v", err)
+	}
+}

@@ -30,8 +30,9 @@ var newFetcher = func() *revocation.Fetcher { return &revocation.Fetcher{} }
 //
 // A CRL that cannot be read is only a warning while nothing says the certificate is
 // revoked: the next run reads it again. Once Cert Spotter (iss) says so, a revocation
-// that is not on file fails the run, because it cannot be filed after the certificate
-// has expired.
+// that is not on file fails the run, whatever the CRL says, because it cannot be filed
+// after the certificate has expired. So does a keyCompromise that is on file only with
+// an earlier reason.
 func recordRevocations(ctx context.Context, root, domain string, archived []archive.Entry, iss []ct.Issuance, f *revocation.Fetcher, signer stamp.Signer, now time.Time) int {
 	bad := 0
 	report := reporter("revocations "+domain, &bad)
@@ -47,11 +48,17 @@ func recordRevocations(ctx context.Context, root, domain string, archived []arch
 		}
 		onFile[e.CertSHA256][e.Reason] = true
 	}
-	listed := map[string]ct.Issuance{}
+	// What Cert Spotter says of each certificate. It may list only the precertificate.
+	revoked, compromised := map[string]bool{}, map[string]bool{}
 	for _, is := range iss {
-		listed["cert:"+is.CertSHA256] = is
-		if is.Revoked && is.TBSSHA256 != "" {
-			listed["tbs:"+is.TBSSHA256] = is // it may list only the precertificate
+		if !is.Revoked {
+			continue
+		}
+		for _, k := range []string{"cert:" + is.CertSHA256, "tbs:" + is.TBSSHA256} {
+			revoked[k] = true
+			if is.Revocation != nil && is.Revocation.Reason == ct.ReasonKeyCompromise {
+				compromised[k] = true
+			}
 		}
 	}
 
@@ -93,30 +100,32 @@ func recordRevocations(ctx context.Context, root, domain string, archived []arch
 	for _, sha := range order {
 		c := certs[sha]
 		ev, src, err := f.Fetch(ctx, c.leaf, c.chains, now)
-		if err != nil {
-			is, ok := listed["tbs:"+c.tbs]
-			if !ok {
-				is = listed["cert:"+sha]
+		if err == nil && !onFile[sha][ev.Reason] {
+			dir, err := revocation.Store(root, domain, ev, src, now)
+			if err != nil {
+				report(true, "%s: %v", sha, err)
+				continue
 			}
-			missing := is.Revoked && (len(onFile[sha]) == 0 || is.Revocation != nil && is.Revocation.Reason == ct.ReasonKeyCompromise)
-			switch {
-			case missing:
-				report(true, "%s: Cert Spotter reports it revoked, and what shows it is not on file: %v", sha, err)
-			case !errors.Is(err, revocation.ErrNotListed):
-				report(false, "%s: could not tell whether its CA revoked it: %v", sha, err)
+			written[dir] = true
+			if onFile[sha] == nil {
+				onFile[sha] = map[ct.Reason]bool{}
 			}
-			continue
+			onFile[sha][ev.Reason] = true
+			fmt.Printf("%s: RECORDED revocation of %s at %s (%s)\n", dir, sha, ev.RevokedAt.Format(time.RFC3339), ev.Reason)
 		}
-		if onFile[sha][ev.Reason] {
-			continue
+		said := func(m map[string]bool) bool { return m["cert:"+sha] || m["tbs:"+c.tbs] }
+		switch {
+		case said(compromised) && !onFile[sha][ct.ReasonKeyCompromise]:
+			why := err
+			if why == nil {
+				why = fmt.Errorf("%s gives the reason %s", src, ev.Reason)
+			}
+			report(true, "%s: Cert Spotter reports its key compromised, and what shows it is not on file: %v", sha, why)
+		case said(revoked) && len(onFile[sha]) == 0:
+			report(true, "%s: Cert Spotter reports it revoked, and what shows it is not on file: %v", sha, err)
+		case err != nil && !errors.Is(err, revocation.ErrNotListed):
+			report(false, "%s: could not tell whether its CA revoked it: %v", sha, err)
 		}
-		dir, err := revocation.Store(root, domain, ev, src, now)
-		if err != nil {
-			report(true, "%s: %v", sha, err)
-			continue
-		}
-		written[dir] = true
-		fmt.Printf("%s: RECORDED revocation of %s at %s (%s)\n", dir, sha, ev.RevokedAt.Format(time.RFC3339), ev.Reason)
 	}
 
 	if entries, broken, err = revocation.Load(root, domain); err != nil {
