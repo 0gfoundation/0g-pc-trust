@@ -302,27 +302,25 @@ of the compose hash; use the same `<line>-<hash>` as the `version`. The line has
    requests.
 5. **The OS image** is a `PROVIDER_OS_IMAGE` record in force.
 
-**The description also states**, because the record does not say it and it can change
-later without a new record:
+**The contract keeps its past readable.** It emits an event for every change to the list,
+and one view call returns the whole list, so that the list at any past block can be read
+back. It may be upgradeable: a call at a past block runs the code of that time.
 
-- **the contract**: its chain and address, its verified source, and the domains it lists
-  now;
-- **who can change what it returns**: every account that can write the domains and, if the
-  contract is upgradeable, every account that can upgrade it, each with whether it is a
-  multisig. An upgrade can make the contract return any domain, so the upgrade key should
-  be held at least as strictly as the write key, and neither should be the key the model
-  API uses. These keys can redirect the plaintext, and the vendors' API keys with it;
-- **how a change shows**: the event a change of domain emits, and for an upgradeable
-  contract the proxy's `Upgraded` event (EIP-1967);
-- **the KMS**: its root public key and its owner. The key a line signs its answers with
-  comes from it, and the compose need not name it.
+**The description also states** what the record does not say:
+
+- **the contract**: its chain and address, its verified source, and who can write to it or
+  upgrade it (0G, by which keys);
+- **the KMS**: its root public key, as for a `PROVIDER_COMPOSE`. The key a line signs its
+  answers with comes from it, and the compose need not name it. The key requests are
+  sealed to does not: it is made at random inside the CVM at each start.
 
 **What needs a new record.** Anything in the compose: a new image, or a new variable (each
-vendor's API key is one, so a new vendor usually is). A domain changed in the contract
-does not.
+vendor's API key is one). A change to the contract's list does not.
 
-**Ending one.** To stop using a vendor, take its domain off the contract. To stop a line
-whose code or contract can no longer be trusted, the guardian revokes the compose record.
+**Looking back.** For a past block, the registry says which composes were approved, and the
+contract each names says which vendors it listed. Which of them a line was running then is
+shown only by its quote from that time, and nothing archives those: the evidence archive
+(0g-pc-records) holds the gateway's. The same is true of brokers.
 
 **Where it is read: not yet.** The gateway's TeeTLS support
 ([0g-pc-e2ee#296](https://github.com/0gfoundation/0g-pc-e2ee/pull/296)) checks a line
