@@ -41,8 +41,10 @@ function run(answers: { exit: number; body: unknown }[], last: object = site(ver
   writeFileSync(path.join(dir, 'last.json'), JSON.stringify(last))
   const fake = path.join(dir, 'pcverify')
   writeFileSync(fake, `#!/usr/bin/env bash\ncd "${dir}"\necho "$*" >> args\nn=$(wc -l < args)\ncat "$n.json"\nexit "$(sed -n "$((n))p" exits)"\n`, { mode: 0o755 })
+  // As macOS has it: without a file (- is one), an error. People run the script too, not only CI.
+  writeFileSync(path.join(dir, 'paste'), `#!/bin/sh\nfor a; do case $a in -?*) ;; *) PATH=\${PATH#*:}; exec paste "$@" ;; esac; done\necho 'usage: paste [-s] [-d delimiters] file ...' >&2\nexit 1\n`, { mode: 0o755 })
   const out = path.join(dir, 'out.json')
-  const p = spawnSync('bash', [SCRIPT, fake, 'router-api.0g.ai', 'arch', path.join(dir, 'last.json'), out], { encoding: 'utf8', env: { ...process.env, ATTEMPTS: '3', RETRY_DELAY: '0' } })
+  const p = spawnSync('bash', [SCRIPT, fake, 'router-api.0g.ai', 'arch', path.join(dir, 'last.json'), out], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, ATTEMPTS: '3', RETRY_DELAY: '0' } })
   const args = existsSync(path.join(dir, 'args')) ? readFileSync(path.join(dir, 'args'), 'utf8').trim().split('\n') : []
   return { code: p.status, log: p.stdout + p.stderr, args, out: existsSync(out) ? readFileSync(out, 'utf8') : '' }
 }

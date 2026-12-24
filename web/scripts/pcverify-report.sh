@@ -106,5 +106,5 @@ jq --slurpfile last "$last" --argjson max "$max_age" "$defs"'
       else . end)' "$out" > "$out.new"
 mv "$out.new" "$out"
 
-left=$(jq -r "$defs"'.certificates[] | select(unread) | .cert_sha256[:16]' "$out" | paste -sd' ')
+left=$(jq -r "$defs"'.certificates[] | select(unread) | .cert_sha256[:16]' "$out" | paste -sd' ' -)
 [ -z "$left" ] || echo "::warning::$domain: whether the CA has revoked these could not be determined, so they are published as incomplete: $left"
