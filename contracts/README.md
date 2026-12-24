@@ -94,9 +94,10 @@ in the TEE: a shared list would let the weaker statement pass for the stronger o
 The scope is empty: a line has no account in the InferenceServing contract, so there is
 no address to name. So **the record does not say that 0G runs the machine**: anyone can
 boot an approved compose, and its quote passes. What ties a line to 0G is the compose
-itself, which must take the vendors' domains from a contract of 0G's that it names, and
-from nowhere else. A compose that takes them from an environment variable, which its
-hash does not cover, must not be approved. The checks are in
+itself: its code must send requests only to domains on the list in a contract of 0G's
+that it names, whoever chose the domain. A compose that sends to a domain nothing but an
+environment variable or an admin API vouches for, which its hash does not cover, must
+not be approved. The checks are in
 [registry/README.md](../registry/README.md#teetls-line-provider_teetls_compose).
 
 Numbers are never reused. A kind whose rule changes gets a new number, and the
