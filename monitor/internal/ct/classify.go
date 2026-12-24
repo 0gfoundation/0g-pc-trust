@@ -92,6 +92,10 @@ type Result struct {
 	// FirstSeen: when the Certificate Transparency history first filed the
 	// issuance. Absent for one only the archive holds.
 	FirstSeen *time.Time `json:"first_seen,omitempty"`
+
+	// revocationReason is the CRL's reason, for a certificate revoked itself: set by
+	// ApplyVerdicts, for Warnings. Reason says it in the report.
+	revocationReason string
 }
 
 // Classify sorts every issuance.
@@ -147,15 +151,29 @@ func coversExactly(names []string, domain string) bool {
 }
 
 // Failing returns the results that should raise an alert: certificates nothing
-// explains, and, once verdicts are applied, bundles that do not verify.
+// explains, and, once verdicts are applied, bundles that do not verify and keys
+// reported compromised.
 func Failing(rs []Result) []Result {
 	var f []Result
 	for _, r := range rs {
-		if r.Status == Unexplained || r.Status == BundleFailed {
+		if r.Alert() != "" {
 			f = append(f, r)
 		}
 	}
 	return f
+}
+
+// Alert says what is wrong with a result that fails the check; "" for one that does not.
+func (r Result) Alert() string {
+	switch r.Status {
+	case Unexplained:
+		return "unexplained certificate"
+	case BundleFailed:
+		return "certificate whose bundles do not verify"
+	case KeyCompromised:
+		return "certificate whose private key is reported compromised (" + r.Reason + ")"
+	}
+	return ""
 }
 
 // BaselineLabel labels the certificates frozen by Baseline.

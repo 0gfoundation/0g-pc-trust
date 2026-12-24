@@ -93,6 +93,11 @@ describe('headline', () => {
     )
     expect(headline({ ...cert('no_record', []), revocation: revokedAt() }, labels)).toContain('Its CA has also revoked it')
   })
+  it('says a compromised key is not to be trusted at any time', () => {
+    const text = headline({ ...cert('revoked', [rec({})]), revocation: revokedAt('keyCompromise') }, labels)
+    expect(text).toContain('its private key was reported compromised. When that happened is not known, so it is not to be trusted at any time.')
+    expect(text).not.toContain('from then on')
+  })
   it('says when only the CA could not be asked', () => {
     const c = { ...cert('attestation_incomplete', [rec({})]), revocation: { state: 'unknown', detail: 'CRL not obtained' } as RevocationReport }
     expect(headline(c, labels)).toContain('the evidence verifies, but whether the CA has revoked this certificate could not be determined')
@@ -127,9 +132,14 @@ describe('validityAt, resultOf and worstTone', () => {
   it('is calm about a revoked certificate only when its evidence verifies', () => {
     expect(resultOf('revoked', true)).toEqual({ label: 'Revoked', tone: 'off' })
     expect(resultOf('attestation_failed', true)).toEqual({ label: 'Failed, revoked', tone: 'bad' })
-    // pcverify fails this one too.
-    expect(resultOf('attestation_incomplete', true)).toEqual({ label: 'Incomplete, revoked', tone: 'bad' })
+    // What the check needs may just be unreachable: as much of a problem as without the revocation.
+    expect(resultOf('attestation_incomplete', true, 'cessationOfOperation')).toEqual({ label: 'Incomplete, revoked', tone: 'warn' })
     expect(resultOf('attestation_incomplete', false)).toEqual({ label: 'Incomplete', tone: 'warn' })
+  })
+  it('is alarmed by a compromised key, whatever the evidence says', () => {
+    expect(resultOf('revoked', true, 'keyCompromise')).toEqual({ label: 'Key compromised', tone: 'bad' })
+    expect(resultOf('attestation_incomplete', true, 'keyCompromise')).toEqual({ label: 'Incomplete, key compromised', tone: 'bad' })
+    expect(resultOf('revoked', true, 'unspecified')).toEqual({ label: 'Revoked', tone: 'off' })
   })
   it('lets a revoked certificate neither hide trouble nor cause it', () => {
     expect(worstTone(['ok', 'off'])).toBe('ok')

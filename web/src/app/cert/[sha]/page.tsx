@@ -63,7 +63,7 @@ export default async function CertPage({ params }: { params: Promise<{ sha: stri
   const r = envReport(env)
   const c = r.doc!.certificates.find((x) => x.cert_sha256 === sha)!
   const build = buildInputs()
-  const st = resultOf(c.status, c.revocation?.state === 'revoked')
+  const st = resultOf(c.status, c.revocation?.state === 'revoked', c.revocation?.reason)
   const [main, ...others] = c.records
   const code = codeLabel(main ?? null, r.labels)
   const os = osLabel(main ?? null, r.labels)

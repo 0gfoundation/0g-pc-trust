@@ -60,7 +60,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Room for pcverify-report.sh's retries, so that it is what says why it gave up.
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: web
@@ -105,7 +106,9 @@ jobs:
       - name: Verify every archived certificate
         # One document per environment in web/src/lib/domains.json. Exit 1 (a
         # certificate failed or is revoked) and 3 (one is incomplete) are results the site shows;
-        # anything else is a broken run, and the last deployment stays up.
+        # anything else is a broken run, and the last deployment stays up. So is a CA's
+        # revocation list that cannot be read after a few tries (pcverify-report.sh):
+        # a verified certificate would go out as incomplete.
         # GITHUB_TOKEN raises the rate limit of the release list mainnet's stand-in reads.
         working-directory: .
         env:
@@ -115,10 +118,7 @@ jobs:
           for env in $(jq -r 'keys[]' web/src/lib/domains.json); do
             domain=$(jq -r --arg e "$env" '.[$e]' web/src/lib/domains.json)
             [ -d ".evidence/evidence/dstack/$domain" ] || { echo "no evidence for $domain"; continue; }
-            rc=0
-            "$RUNNER_TEMP/pcverify" cert -domain "$domain" -archive .evidence -all -json > "web/reports/$env.json" || rc=$?
-            echo "$env ($domain): exit $rc, $(jq -r .status "web/reports/$env.json" 2>/dev/null)"
-            case $rc in 0|1|3) ;; *) exit 1 ;; esac
+            web/scripts/pcverify-report.sh "$RUNNER_TEMP/pcverify" "$domain" .evidence "web/reports/$env.json"
           done
           jq -n \
             --arg ec "$(git -C .evidence rev-parse HEAD)" \

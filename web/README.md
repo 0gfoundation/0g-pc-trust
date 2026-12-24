@@ -70,6 +70,8 @@ could not be read. One whose evidence verifies but which its CA has revoked is
 **Revoked**: not to be trusted since, and not an alert, because revoking is how a
 retired version's certificates are ended (GATEWAY-EVIDENCE.md §6.4). A revoked
 certificate whose evidence does not verify keeps its failure ("Failed, revoked").
+One revoked because its key was compromised (`keyCompromise`) is **Key compromised**,
+an alert, and never called good for any time, since when the key got out is not known.
 CAs drop a certificate from their lists once it expires, so an expired one no longer
 shows that it was revoked.
 

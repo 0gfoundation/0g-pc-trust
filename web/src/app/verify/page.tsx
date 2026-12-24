@@ -171,8 +171,14 @@ export default function VerifyPage() {
         </Faq>
         <Faq q="What does “Revoked” on a certificate mean?">
           The CA that issued it has withdrawn it, usually at our request because the version it ran was retired. The evidence
-          still shows it came from a gateway machine, and connections made before the revocation were good. From then on it
-          is not to be trusted. Most browsers do not check and accept it until it expires.
+          still shows it came from a gateway machine, and connections made before the revocation were good, unless the
+          reason was a compromised key (below). From then on it is not to be trusted. Most browsers do not check and accept it
+          until it expires.
+        </Faq>
+        <Faq q="What does “Key compromised” mean?">
+          The CA revoked the certificate because its private key was reported compromised: someone outside the gateway machine
+          may hold it. When that happened is not known, so neither is whether connections made before the revocation could be
+          trusted. Any other certificate with the same key is flagged too.
         </Faq>
         <Faq q="What is the difference between a retired and a revoked version?">
           Retiring is routine: the old version is retired when a new one ships. Certificates issued before stay good until they

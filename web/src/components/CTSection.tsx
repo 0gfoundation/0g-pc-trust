@@ -2,7 +2,7 @@ import { ArrowUpRight } from 'lucide-react'
 import Link from 'next/link'
 import { CertRow } from '@/components/CertRow'
 import { StatusIcon } from '@/components/ui'
-import { certView, CT_GROUPS, CT_STATUS, groupOf, lastExpiry, type CTCert } from '@/lib/ct'
+import { certView, CT_GROUPS, CT_STATUS, groupOf, groupOfArchived, lastExpiry, type CTCert } from '@/lib/ct'
 import { EVIDENCE_REPO, NEW_TAB, REPO_RECORDS_CT } from '@/lib/links'
 import type { BuildInputs, CertSummary } from '@/lib/reports'
 import { fmtUTC, short } from '@/lib/verdict'
@@ -71,8 +71,7 @@ function CTBody({
   const inGroup = (k: string) => ct.filter((c) => groupOf(c.status) === k)
   const until = (k: string) => lastExpiry(inGroup(k)).slice(0, 10)
   // Archived and valid, but not in the CT report yet: grouped by pcverify's verdict.
-  const pendingIn = (k: string) =>
-    v.pending.filter((c) => (c.status === 'attested' ? 'verified' : c.status === 'revoked' ? 'revoked' : 'attention') === k)
+  const pendingIn = (k: string) => v.pending.filter((c) => groupOfArchived(c) === k)
   const pendingNote = 'Not in Certificate Transparency yet: Cert Spotter lists a certificate some time after it is issued.'
   return (
     <>
@@ -98,7 +97,12 @@ function CTBody({
         // Archived with a report of its own: the evidence, link by link. Anything else
         // (unexplained, listed, wildcard, or judged by another certificate's bundle
         // for the same key): one line and its reason.
-        const rich = rows.flatMap((c) => bySha.get(c.cert_sha256) ?? [])
+        // A compromise can be another certificate's with the same key, which this one's
+        // own evidence does not show: the reason says so.
+        const rich = rows.flatMap((c) => {
+          const a = bySha.get(c.cert_sha256)
+          return a ? [{ a, note: c.status === 'key_compromised' ? `Private key reported compromised: ${c.reason ?? ''}` : undefined }] : []
+        })
         const plain = rows.filter((c) => !bySha.has(c.cert_sha256))
         const body = (
           <>
@@ -108,8 +112,8 @@ function CTBody({
                 {pending.map((c) => (
                   <CertRow key={c.sha} c={c} note={pendingNote} />
                 ))}
-                {rich.map((c) => (
-                  <CertRow key={c.sha} c={c} />
+                {rich.map(({ a, note }) => (
+                  <CertRow key={a.sha} c={a} note={note} />
                 ))}
               </div>
             ) : null}

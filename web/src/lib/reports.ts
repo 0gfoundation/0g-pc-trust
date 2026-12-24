@@ -22,6 +22,7 @@ import {
   type ReportDocument,
   type StepOutcome,
   type Tone,
+  worstTone,
 } from './verdict'
 
 const DIR = process.env.REPORTS_DIR || path.join(process.cwd(), 'reports')
@@ -74,7 +75,7 @@ export function summarize(env: string, c: CertReport, labels: Labels): CertSumma
     domain: c.domain,
     sha: c.cert_sha256,
     status: c.status,
-    ...resultOf(c.status, revoked),
+    ...resultOf(c.status, revoked, c.revocation?.reason),
     headline: headline(c, labels),
     notBefore: r?.not_before ?? '',
     notAfter: r?.not_after ?? '',
@@ -83,9 +84,26 @@ export function summarize(env: string, c: CertReport, labels: Labels): CertSumma
     os: osLabel(r, labels),
     appId: r?.app_id ?? '',
     instanceId: r?.instance_id ?? '',
-    ...(revoked ? { revokedAt: c.revocation?.revoked_at } : {}),
+    ...(revoked ? { revokedAt: c.revocation?.revoked_at, revocationReason: c.revocation?.reason || 'unspecified' } : {}),
     links: CHAIN.map((l) => linkOutcome(r, l.steps)),
   }
+}
+
+/** The newest certificate its CA has not revoked: what the gateway runs now. certs are newest first. */
+export function newestInForce(certs: CertSummary[]): CertSummary | undefined {
+  return certs.find((c) => c.status !== 'revoked' && !c.revokedAt)
+}
+
+/** How an environment is shown as a whole: by its certificates and what CT adds, and never all well when none is in force. */
+export function envTone(certs: CertSummary[], ct: Tone): Tone {
+  const none = certs.length > 0 && !newestInForce(certs)
+  return worstTone([...certs.map((c) => c.tone), ct, none ? 'warn' : ''])
+}
+
+/** The version the gateway runs, by its newest certificate that is not revoked, or why none is named. */
+export function runningVersion(certs: CertSummary[]): string {
+  if (certs.length && !newestInForce(certs)) return 'None: every certificate is revoked'
+  return newestInForce(certs)?.code || '—'
 }
 
 export function envReport(env: string): EnvReport {

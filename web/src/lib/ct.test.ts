@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { certView, groupOf, lastExpiry, tallyCT, type CTCert, type CTStatus } from './ct'
+import { certView, CT_GROUPS, CT_STATUS, groupOf, lastExpiry, tallyCT, type CTCert, type CTStatus } from './ct'
 import type { CertStatus } from './verdict'
 
 const cert = (status: CTStatus, sha = status): CTCert => ({
@@ -17,6 +17,7 @@ describe('Certificate Transparency', () => {
   it('puts every status in exactly one group', () => {
     expect(groupOf('unexplained')).toBe('attention')
     expect(groupOf('bundle_failed')).toBe('attention')
+    expect(groupOf('key_compromised')).toBe('attention')
     expect(groupOf('bundle_incomplete')).toBe('attention')
     expect(groupOf('attested')).toBe('verified')
     expect(groupOf('bundle_unverified')).toBe('verified')
@@ -41,11 +42,27 @@ describe('Certificate Transparency', () => {
     expect(tallyCT([cert('attested'), cert('revoked')])).toMatchObject({ total: 2, tone: 'ok', by: { verified: 1, revoked: 1, attention: 0 }, alerts: [] })
     const na = '2027-03-01T00:00:00Z'
     const at = '2026-12-24T00:00:00Z'
-    const pending = (status: CertStatus, revokedAt?: string) => certView([cert('revoked')], [{ sha: 'new', status, notAfter: na, revokedAt }], '2026-12-25T00:00:00Z')
+    const pending = (status: CertStatus, revokedAt?: string, revocationReason?: string) =>
+      certView([cert('revoked')], [{ sha: 'new', status, notAfter: na, revokedAt, revocationReason }], '2026-12-25T00:00:00Z')
     expect(pending('revoked', at)).toMatchObject({ total: 2, verified: 0, revoked: 2, attention: 0, tone: 'ok' })
     expect(pending('attestation_incomplete')).toMatchObject({ revoked: 1, attention: 1, tone: 'warn' })
+    // Revoked, and the check of its evidence did not finish: a warning, as without the revocation.
+    expect(pending('attestation_incomplete', at)).toMatchObject({ revoked: 1, attention: 1, tone: 'warn' })
     // Revoked, and its evidence does not account for it.
-    expect(pending('attestation_incomplete', at)).toMatchObject({ revoked: 1, attention: 1, tone: 'bad' })
+    expect(pending('attestation_failed', at)).toMatchObject({ revoked: 1, attention: 1, tone: 'bad' })
+    // Its key is out: ours or not, that needs attention.
+    expect(pending('revoked', at, 'keyCompromise')).toMatchObject({ verified: 0, revoked: 1, attention: 1, tone: 'bad' })
+  })
+
+  it('raises an alert for a compromised key', () => {
+    expect(CT_STATUS.key_compromised.tone).toBe('bad')
+    expect(tallyCT([cert('attested'), cert('key_compromised')])).toMatchObject({ tone: 'bad', by: { attention: 1, revoked: 0 } })
+  })
+
+  it('does not call evidence that could not be checked evidence that fails', () => {
+    const { text } = CT_GROUPS.find((g) => g.key === 'attention')!
+    expect(text).toContain('the evidence does not verify')
+    expect(text).toContain('the check could not be finished')
   })
 
   it('finds when the last of a group expires', () => {
