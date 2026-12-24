@@ -215,14 +215,16 @@ Each certificate gets one status:
 | --- | --- | --- |
 | `bundle_unverified` | a bundle for its certificate, or for a certificate with the same public key, is on file; **not** evidence it came from a CVM (see above). Only without `-verified` | no |
 | `attested` | as above, and pcverify verified it: its own bundle, or else the best verdict among the bundles of certificates with the same public key | no |
-| `bundle_incomplete` | as above, but pcverify could not finish (or reported nothing for it) | no; printed as `WARN:` |
-| `bundle_failed` | as above, and pcverify's verdict is `attestation_failed` or `no_record` | **yes** |
+| `revoked` | as `attested`, and its CA has revoked it since (pcverify's `revoked`): ours, and dealt with | no |
+| `bundle_incomplete` | as above, but pcverify could not finish (or reported nothing for it); or the certificate shares its key with a revoked one and is not known to be revoked itself | no; printed as `WARN:` |
+| `bundle_failed` | as above, and pcverify's verdict is `attestation_failed` or `no_record`, revoked or not, or `attestation_incomplete` for a certificate its CA has revoked | **yes** |
 | `known` | listed in `ct/<domain>.json`, with a label shown publicly | no |
 | `wildcard_gap` | a wildcard certificate covering the domain, a documented gap ([trust model](../docs/trust-model.md#known-gaps)) | no |
 | `unexplained` | none of the above | **yes** |
 
 `-verified <file>` reads the output of `pcverify cert -all -json` over the same
-archive and replaces `bundle_unverified` with one of the three statuses after it.
+archive and replaces `bundle_unverified` with one of the four statuses after it. A certificate
+that is an archived one's precertificate takes that one's verdict.
 It cannot be combined with `-write-baseline`: a baseline lists only `unexplained`
 certificates, never one whose evidence fails.
 

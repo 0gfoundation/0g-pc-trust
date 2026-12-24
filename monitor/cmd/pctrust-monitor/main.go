@@ -442,10 +442,16 @@ func runCTCheck(args []string) int {
 		fmt.Fprintf(os.Stderr, "FAIL: archive: %v\n", err)
 		return 1
 	}
-	idx := ct.Index{Certs: map[string]int{}, SPKIs: map[string]bool{}, SPKICerts: map[string][]string{}}
+	idx := ct.Index{Certs: map[string]int{}, SPKIs: map[string]bool{}, SPKICerts: map[string][]string{}, TBS: map[string]string{}}
 	for _, e := range entries {
 		if idx.Certs[e.Summary.CertSHA256] == 0 {
 			idx.SPKICerts[e.Summary.SPKISHA256] = append(idx.SPKICerts[e.Summary.SPKISHA256], e.Summary.CertSHA256)
+			_, tbs, err := archivedLeaf(e, *domain)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "FAIL: archive: %v\n", err)
+				return 1
+			}
+			idx.TBS[e.Summary.CertSHA256] = tbs
 		}
 		idx.Certs[e.Summary.CertSHA256]++
 		idx.SPKIs[e.Summary.SPKISHA256] = true
@@ -500,7 +506,7 @@ func runCTCheck(args []string) int {
 	if verdicts == nil {
 		md.WriteString("Quotes are not verified here: `bundle_unverified` means a bundle is on file, not that the certificate came from a CVM.\n\n")
 	} else {
-		md.WriteString("Each bundle on file counts as far as pcverify verified it: `attested`, `bundle_failed` (fails the check) or `bundle_incomplete` (a warning).\n\n")
+		md.WriteString("Each bundle on file counts as far as pcverify verified it: `attested`, `revoked` (verified, and revoked by its CA since), `bundle_failed` (fails the check) or `bundle_incomplete` (a warning).\n\n")
 	}
 	md.WriteString("| not before | issuer | names | status | cert sha256 |\n|---|---|---|---|---|\n")
 	for _, r := range results {

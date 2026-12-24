@@ -66,11 +66,13 @@ func LoadKnown(path string) ([]KnownCert, error) {
 }
 
 // Index is what the archive holds: the number of bundles per certificate, the
-// public keys of those certificates, and which archived certificates have each key.
+// public keys of those certificates, which archived certificates have each key, and
+// each one's tbs_sha256, which it shares with its precertificate.
 type Index struct {
 	Certs     map[string]int
 	SPKIs     map[string]bool
 	SPKICerts map[string][]string
+	TBS       map[string]string
 }
 
 // Result is the classification of one issuance.
