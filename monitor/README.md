@@ -178,6 +178,8 @@ evidence/<platform>/<domain>/              (on the evidence branch)
     index.json                             every record, derived (see below)
 ct-history/<domain>/                       (on the evidence branch) every certificate CT has shown,
                                            see Keeping a Certificate Transparency history
+revocations/<domain>/                      (on the evidence branch) the CRL that shows a certificate revoked,
+                                           see Keeping revocations
 ct/<domain>.json                           certificates explained by hand (see below), on main
 ```
 
@@ -305,12 +307,14 @@ What a reader has to take on trust, and what not:
 - **A record removed later is detectable.** Each record's `cert.der` is
   timestamped like a bundle's quote, keylessly by the same records workflow, and
   the transparency-log entry outlives the file. An entry's digest is the SHA-256
-  of the file it signs, and the workflow signs two kinds of file, each filed under
+  of the file it signs, and the workflow signs three kinds of file, each filed under
   its digest: a bundle's `quote.json`, as an archive record's `<quote_sha256>`,
-  and a `cert.der`, as `ct-history/<domain>/<cert_sha256>` (under any domain: a
-  wildcard certificate is filed under each domain it covers). An entry of the
-  workflow's that names a directory in neither place is a record removed, with
-  one exception. A run that signed a record but could not push it normally leaves
+  a `cert.der`, as `ct-history/<domain>/<cert_sha256>` (under any domain: a
+  wildcard certificate is filed under each domain it covers), and a `crl.der`, as
+  `revocations/<domain>/<cert_sha256>/<crl_sha256>`. An entry of the
+  workflow's that names a directory in none of these places is a record removed, with
+  two exceptions. One is a CRL a run signed and could not push: the next run may read
+  a newer CRL and file that. The other is a certificate. A run that signed a record but could not push it normally leaves
   no such entry: Cert Spotter keeps listing the certificate, so the next run files
   the same `cert.der` and signs the same bytes. But if, before that next run,
   Cert Spotter replaced a precertificate with its certificate, or the certificate
@@ -341,6 +345,44 @@ follows over the next runs. The job's own time limit has to stay above the sum o
 its steps' bounds (see the example workflow): a job cut off part-way can lose the
 commit of what it filed.
 
+### Keeping revocations
+
+A CA drops a certificate from its CRL once the certificate has expired. After that
+nothing the CA serves shows that it was ever revoked, and Cert Spotter's answer
+(`revoked`, with a time and a reason) carries no signature and ends with the
+certificate too. So with `-history <root>` each run also reads the CRL that every
+unexpired archived certificate names, and files the first one that lists it:
+
+```
+revocations/<domain>/                      (on the evidence branch)
+    <cert_sha256>/<crl_sha256>/            one revocation
+        cert.der                           the certificate
+        chain.pem                          the CA certificates above it, its issuer first, up to a root
+        crl.der                            the CRL, byte for byte as the CA served it
+        meta.json                          first seen, and the URL the CRL was read from
+        timestamps/<time>.sigstore.json    Sigstore timestamp over crl.der
+    index.json                             every record, derived, for readers that cannot list directories
+```
+
+- **A record needs no trust in whoever filed it.** The CA's signatures on `cert.der`
+  and `crl.der`, and the certificate's serial number in the CRL, are the revocation;
+  every run checks them again and fails if one no longer holds. The reader decides
+  whether the root `chain.pem` ends in is one to trust. With OpenSSL,
+  `openssl crl -inform DER -in crl.der -CAfile chain.pem -noout -text` checks the CRL's
+  signature and prints it.
+- **One record per reason.** The CA may change the reason to `keyCompromise` later, so
+  a revoked certificate's CRL is read until that is on file or the certificate expires.
+- **Only certificates with a bundle on file.** The known and wildcard certificates were
+  never vouched for here, revoked or not.
+- **What fails the run.** A CRL that cannot be read only warns, since the next run reads
+  it again. Once Cert Spotter says the certificate is revoked, a revocation not on file
+  fails the run: there is only until the certificate expires to file it. Timestamps
+  follow the history's rules and share its `-history-timeout`.
+
+A CRL is read only for a certificate that chains to a root the system trusts, and a
+redirect is not followed: anyone can file a bundle, and a certificate names whatever
+address its signer chose.
+
 ### Listing what is on file
 
 `ctcheck -from-history` answers the question the history is kept for: which
@@ -366,7 +408,7 @@ The JSON report adds, per entry:
 | `also` | the other certificates on file for the issuance |
 | `first_seen` | the earliest `first_seen` of its records; absent for a leaf only the archive holds |
 
-The history does not record revocation, so `revoked` is `true` there only for an
+This list does not read the revocations on file, so `revoked` is `true` there only for an
 issuance a report given with `-listed` (repeatable) lists as revoked, with when and why
 (`revocation`): the live check's, and an earlier one of this list for a certificate that
 has expired since. Without it a certificate whose revocation only Cert Spotter reports is

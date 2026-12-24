@@ -36,6 +36,7 @@ import (
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/ct"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/cthistory"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/discover"
+	"github.com/0gfoundation/0g-pc-trust/monitor/internal/revocation"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/stamp"
 	"github.com/0gfoundation/0g-pc-trust/monitor/internal/tdx"
 )
@@ -382,10 +383,10 @@ func runCTCheck(args []string) int {
 	jsonOut := fs.String("json", "", "also write the full report as JSON to this file")
 	verifiedPath := fs.String("verified", "", "the report of `pcverify cert -all -json` over the same archive: a bundle on file then counts only if its quote verifies")
 	endpoint := fs.String("certspotter", ct.DefaultEndpoint, "Cert Spotter issuances endpoint")
-	history := fs.String("history", "", "also file every certificate Cert Spotter lists, by its DER, under this root's "+cthistory.TopDir+"/<domain>/ (normally the records checkout), so it can still be listed once it has expired; a certificate that cannot be filed fails the run")
-	cosign := fs.String("cosign", "", "with -history, timestamp each record's cert.der with this cosign binary (keyless; only in GitHub Actions, with id-token: write); empty skips timestamps")
+	history := fs.String("history", "", "also file every certificate Cert Spotter lists, by its DER, under this root's "+cthistory.TopDir+"/<domain>/ (normally the records checkout), so it can still be listed once it has expired; a certificate that cannot be filed fails the run. The CRL that shows an archived certificate revoked is filed too, under "+revocation.TopDir+"/<domain>/")
+	cosign := fs.String("cosign", "", "with -history, timestamp each record's cert.der, or crl.der, with this cosign binary (keyless; only in GitHub Actions, with id-token: write); empty skips timestamps")
 	cosignTimeout := fs.Duration("cosign-timeout", stamp.DefaultTimeout, "bound on one cosign signing")
-	historyTimeout := fs.Duration("history-timeout", 3*time.Minute, "bound on filing the history, timestamps included; records left without one are taken up by the next run. Keep the job's own bound above the sum of every step's")
+	historyTimeout := fs.Duration("history-timeout", 3*time.Minute, "bound on filing the history and the revocations, timestamps included; records left without one are taken up by the next run. Keep the job's own bound above the sum of every step's")
 	fromHistory := fs.Bool("from-history", false, "classify what is on file instead of what Cert Spotter lists: every record of the history under -archive's "+cthistory.TopDir+"/<domain>/ and every leaf archived with a bundle, expired or not, one per issuance (a certificate and its precertificate are one). Asks Cert Spotter nothing and files nothing; a history record that does not load fails the run, and the report lists the rest")
 	var listed []string
 	fs.Func("listed", "with -from-history, a report (-json) whose revoked certificates are revoked here too, since what is on file does not say so; may be repeated", func(p string) error {
@@ -415,7 +416,7 @@ func runCTCheck(args []string) int {
 	}
 
 	var iss []ct.Issuance
-	historyBad := 0
+	historyBad, revocationsBad := 0, 0
 	if !*fromHistory {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
@@ -431,24 +432,28 @@ func runCTCheck(args []string) int {
 	// load (the known certificates, a bundle record, the verdicts) keeps no
 	// certificate off the history, and the certificates an alert is about are on
 	// file whatever the rest of the run does.
+	var signer stamp.Signer
+	hctx, hcancel := context.WithTimeout(context.Background(), *historyTimeout)
+	defer hcancel()
 	if *history != "" {
-		var signer stamp.Signer
 		if *cosign != "" {
 			signer = stamp.Cosign{Path: *cosign, Timeout: *cosignTimeout}
 		}
-		hctx, hcancel := context.WithTimeout(context.Background(), *historyTimeout)
 		historyBad = recordHistory(hctx, *history, *domain, iss, signer, time.Now())
-		hcancel()
 	}
 
-	known, err := ct.LoadKnown(*knownPath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
-		return 1
-	}
 	entries, err := archive.Load(*root, "dstack", *domain)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "FAIL: archive: %v\n", err)
+		return 1
+	}
+	if *history != "" {
+		revocationsBad = recordRevocations(hctx, *history, *domain, entries, iss, newFetcher(), signer, time.Now())
+	}
+	hcancel()
+	known, err := ct.LoadKnown(*knownPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
 		return 1
 	}
 	idx := ct.Index{Certs: map[string]int{}, SPKIs: map[string]bool{}, SPKICerts: map[string][]string{}, TBS: map[string]string{}}
@@ -502,7 +507,7 @@ func runCTCheck(args []string) int {
 			return 1
 		}
 		fmt.Printf("wrote %s: %d known certificates, %d of them new\n", *baselineOut, len(known)+len(base), len(base))
-		if historyBad > 0 {
+		if historyBad+revocationsBad > 0 {
 			return 1
 		}
 		return 0
@@ -564,7 +569,10 @@ func runCTCheck(args []string) int {
 	if historyBad > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: %d error(s) filing the Certificate Transparency history\n", historyBad)
 	}
-	if historyBad > 0 || len(unfinished) > 0 {
+	if revocationsBad > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: %d error(s) filing revocations\n", revocationsBad)
+	}
+	if historyBad+revocationsBad > 0 || len(unfinished) > 0 {
 		return 1
 	}
 	return 0

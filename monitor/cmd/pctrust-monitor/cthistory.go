@@ -89,53 +89,13 @@ func recordHistory(ctx context.Context, root, domain string, iss []ct.Issuance, 
 	// A record that no longer checks fails the run, every run until it is repaired,
 	// and keeps none of the others from being timestamped and indexed.
 	reportLoad(report, entries, broken)
-	if signer != nil {
-		type job struct {
-			dir          string
-			isNew, young bool
-		}
-		var unstamped []job
-		for _, e := range entries {
-			if len(e.Timestamps) > 0 {
-				continue
-			}
-			isNew := written[e.Dir]
-			young := isNew || (!e.FirstSeen.After(now) && now.Sub(e.FirstSeen) < historyStampWindow)
-			unstamped = append(unstamped, job{e.Dir, isNew, young})
-		}
-		rank := func(j job) int {
-			switch {
-			case j.isNew:
-				return 0
-			case j.young:
-				return 1
-			}
-			return 2
-		}
-		sort.SliceStable(unstamped, func(a, b int) bool { return rank(unstamped[a]) < rank(unstamped[b]) })
-		var signErr error
-		for _, j := range unstamped {
-			if ctx.Err() != nil {
-				report(false, "%s: timestamp: not reached before the deadline; the next run takes it up", j.dir)
-				continue
-			}
-			if signErr != nil {
-				report(false, "%s: timestamp: not attempted after an earlier failure this run: %v", j.dir, signErr)
-				continue
-			}
-			b, err := stamp.Obtain(ctx, signer, cthistory.CertPath(j.dir))
-			if err != nil && ctx.Err() != nil {
-				report(false, "%s: timestamp: %v; the next run takes it up", j.dir, err)
-			} else if err != nil {
-				signErr = err
-				report(j.young, "%s: timestamp: %v", j.dir, err)
-			} else if name, err := cthistory.AddTimestamp(j.dir, b, now); err != nil {
-				report(true, "%s: timestamp: %v", j.dir, err)
-			} else {
-				fmt.Printf("%s: added %s/%s\n", j.dir, cthistory.TimestampDir, name)
-			}
+	var unstamped []stampJob
+	for _, e := range entries {
+		if len(e.Timestamps) == 0 {
+			unstamped = append(unstamped, stampJob{e.Dir, cthistory.CertPath(e.Dir), written[e.Dir], e.FirstSeen})
 		}
 	}
+	addTimestamps(ctx, unstamped, signer, now, report)
 	if changed, err := cthistory.WriteIndex(root, domain); err != nil {
 		report(true, "index: %v", err)
 	} else if changed {
@@ -144,16 +104,71 @@ func recordHistory(ctx context.Context, root, domain string, iss []ct.Issuance, 
 	return bad
 }
 
+// stampJob is a record that lacks a timestamp: its directory, the file to sign, whether
+// this run filed it, and when it was filed.
+type stampJob struct {
+	dir, file string
+	isNew     bool
+	firstSeen time.Time
+}
+
+// addTimestamps signs the jobs with signer, if there is one, and files each result in
+// its record's timestamps/. See recordHistory for the order and for what fails the run.
+func addTimestamps(ctx context.Context, jobs []stampJob, signer stamp.Signer, now time.Time, report func(fail bool, format string, a ...any)) {
+	if signer == nil {
+		return
+	}
+	young := func(j stampJob) bool {
+		return j.isNew || (!j.firstSeen.After(now) && now.Sub(j.firstSeen) < historyStampWindow)
+	}
+	rank := func(j stampJob) int {
+		switch {
+		case j.isNew:
+			return 0
+		case young(j):
+			return 1
+		}
+		return 2
+	}
+	sort.SliceStable(jobs, func(a, b int) bool { return rank(jobs[a]) < rank(jobs[b]) })
+	var signErr error
+	for _, j := range jobs {
+		if ctx.Err() != nil {
+			report(false, "%s: timestamp: not reached before the deadline; the next run takes it up", j.dir)
+			continue
+		}
+		if signErr != nil {
+			report(false, "%s: timestamp: not attempted after an earlier failure this run: %v", j.dir, signErr)
+			continue
+		}
+		b, err := stamp.Obtain(ctx, signer, j.file)
+		if err != nil && ctx.Err() != nil {
+			report(false, "%s: timestamp: %v; the next run takes it up", j.dir, err)
+		} else if err != nil {
+			signErr = err
+			report(young(j), "%s: timestamp: %v", j.dir, err)
+		} else if name, err := cthistory.AddTimestamp(j.dir, b, now); err != nil {
+			report(true, "%s: timestamp: %v", j.dir, err)
+		} else {
+			fmt.Printf("%s: added %s/%s\n", j.dir, cthistory.TimestampDir, name)
+		}
+	}
+}
+
 // historyReporter prints a line about domain's history to stderr, and counts it in
 // *bad when it fails the run.
 func historyReporter(domain string, bad *int) func(fail bool, format string, a ...any) {
+	return reporter("ct-history "+domain, bad)
+}
+
+func reporter(about string, bad *int) func(fail bool, format string, a ...any) {
 	return func(fail bool, format string, a ...any) {
 		level := "warn"
 		if fail {
 			level = "FAIL"
 			*bad++
 		}
-		fmt.Fprintf(os.Stderr, "%s: ct-history %s: %s\n", level, domain, fmt.Sprintf(format, a...))
+		fmt.Fprintf(os.Stderr, "%s: %s: %s\n", level, about, fmt.Sprintf(format, a...))
 	}
 }
 

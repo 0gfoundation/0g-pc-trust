@@ -67,12 +67,18 @@ func (r *Reason) UnmarshalJSON(b []byte) error {
 	}
 	if code == nil {
 		*r = ""
-	} else if name, ok := reasons[*code]; ok {
-		*r = name
 	} else {
-		*r = Reason(fmt.Sprintf("reason %d", *code))
+		*r = ReasonOf(*code)
 	}
 	return nil
+}
+
+// ReasonOf is the name of a CRLReason code.
+func ReasonOf(code int) Reason {
+	if name, ok := reasons[code]; ok {
+		return name
+	}
+	return Reason(fmt.Sprintf("reason %d", code))
 }
 
 // Client queries Cert Spotter.
