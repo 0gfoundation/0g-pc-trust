@@ -118,9 +118,9 @@ jobs:
       - name: Verify every archived certificate
         # One document per environment in web/src/lib/domains.json. Exit 1 (a
         # certificate failed or is revoked) and 3 (one is incomplete) are results the site shows;
-        # anything else is a broken run, and the last deployment stays up. So it does for
-        # six hours when a CA's revocation list cannot be read (pcverify-report.sh): a
-        # verified certificate would go out as incomplete.
+        # anything else is a broken run, and the last deployment stays up.
+        # pcverify-report.sh adds what the site has published about revocation where the
+        # CA's list says less now, or cannot be read.
         # GITHUB_TOKEN raises the rate limit of the release list mainnet's stand-in reads.
         working-directory: .
         env:
