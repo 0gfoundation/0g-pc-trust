@@ -148,8 +148,10 @@ func (f *onFile) markRevoked(paths []string) error {
 	}
 	for i, is := range f.iss {
 		rv := revoked["cert:"+is.CertSHA256]
-		if rv == nil && is.TBSSHA256 != "" {
-			rv = revoked["tbs:"+is.TBSSHA256]
+		if is.TBSSHA256 != "" {
+			if same := revoked["tbs:"+is.TBSSHA256]; rv == nil || same != nil && same.Reason == ct.ReasonKeyCompromise {
+				rv = same
+			}
 		}
 		f.iss[i].Revoked, f.iss[i].Revocation = rv != nil, rv
 	}

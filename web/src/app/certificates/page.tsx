@@ -4,9 +4,9 @@ import { CertificateList } from '@/components/CTSection'
 import { EnvHeader } from '@/components/EnvTabs'
 import { EnvBlock, ReportInputs } from '@/components/ui'
 import { certView, type CTCert } from '@/lib/ct'
-import { buildInputs, ctReport, envReport, isVerified, type CertSummary } from '@/lib/reports'
+import { buildInputs, ctReport, envReport, type CertSummary } from '@/lib/reports'
 import { environments } from '@/lib/site'
-import { leaked } from '@/lib/verdict'
+import { keyCompromised } from '@/lib/verdict'
 
 export const metadata: Metadata = { title: 'Certificates · PC Trust' }
 
@@ -74,12 +74,12 @@ function Stats({ certs, ct, now }: { certs: CertSummary[]; ct: CTCert[] | null; 
   const count = (s: string) => certs.filter((c) => c.status === s).length
   const failed = count('attestation_failed') + count('no_record')
   const incomplete = count('attestation_incomplete')
-  const compromised = certs.filter((c) => (c.status === 'revoked' || c.status === 'attested') && leaked(c)).length
-  const revoked = certs.filter((c) => c.status === 'revoked' && !leaked(c)).length
+  const compromised = certs.filter((c) => c.status === 'revoked' && keyCompromised(c.revocationReason)).length
+  const revoked = count('revoked') - compromised
   return (
     <div className="stat-row">
       <Stat n={certs.length} label="Archived" />
-      <Stat n={certs.filter(isVerified).length} label="Verified" tone="ok" />
+      <Stat n={count('attested')} label="Verified" tone="ok" />
       {revoked ? <Stat n={revoked} label="Revoked" /> : null}
       <Stat n={incomplete} label="Incomplete" tone={incomplete ? 'warn' : ''} />
       <Stat n={failed} label="Failed" tone={failed ? 'bad' : ''} />

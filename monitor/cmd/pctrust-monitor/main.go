@@ -488,7 +488,7 @@ func runCTCheck(args []string) int {
 
 	results := ct.Classify(*domain, iss, idx, known)
 	if verdicts != nil {
-		results = ct.ApplyVerdicts(results, idx, verdicts, time.Now())
+		results = ct.ApplyVerdicts(results, idx, verdicts)
 	}
 	if files != nil {
 		files.annotate(results)

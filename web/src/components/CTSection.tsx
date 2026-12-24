@@ -97,12 +97,7 @@ function CTBody({
         // Archived with a report of its own: the evidence, link by link. Anything else
         // (unexplained, listed, wildcard, or judged by another certificate's bundle
         // for the same key): one line and its reason.
-        // A compromise can be another certificate's with the same key, which this one's
-        // own evidence does not show: the reason says so.
-        const rich = rows.flatMap((c) => {
-          const a = bySha.get(c.cert_sha256)
-          return a ? [{ a, note: c.status === 'key_compromised' ? `Private key reported compromised: ${c.reason ?? ''}` : undefined }] : []
-        })
+        const rich = rows.flatMap((c) => bySha.get(c.cert_sha256) ?? [])
         const plain = rows.filter((c) => !bySha.has(c.cert_sha256))
         const body = (
           <>
@@ -112,8 +107,8 @@ function CTBody({
                 {pending.map((c) => (
                   <CertRow key={c.sha} c={c} note={pendingNote} />
                 ))}
-                {rich.map(({ a, note }) => (
-                  <CertRow key={a.sha} c={a} note={note} />
+                {rich.map((c) => (
+                  <CertRow key={c.sha} c={c} />
                 ))}
               </div>
             ) : null}

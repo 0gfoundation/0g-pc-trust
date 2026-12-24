@@ -3,7 +3,7 @@
 // included, each sorted by what explains it. The same check 0g-pc-records runs on
 // its archive; CI (.github/workflows/web.yml) runs it at build time. Pure, so client
 // components can import it.
-import { leaked, resultOf, worstTone, type CertStatus, type Tone } from './verdict'
+import { keyCompromised, resultOf, worstTone, type CertStatus, type Tone } from './verdict'
 
 export type CTStatus =
   | 'attested'
@@ -108,8 +108,6 @@ export interface ArchivedCert {
   revokedAt?: string
   /** The reason its CA gives (RFC 5280 CRLReason). */
   revocationReason?: string
-  /** Another certificate with its key was revoked for a compromised key: which. */
-  leakedWith?: string
 }
 
 /** Whether a certificate has expired at `now`. Not when its expiry is not known (no record to read it from). */
@@ -119,7 +117,7 @@ export function expiredAt(c: { notAfter: string }, now: string): boolean {
 
 /** The group an archived certificate belongs in by pcverify's verdict, where CT does not list it. */
 export function groupOfArchived(c: ArchivedCert): CTGroupKey {
-  if (leaked(c)) return 'attention'
+  if (keyCompromised(c.revocationReason)) return 'attention'
   return c.status === 'attested' ? 'verified' : c.status === 'revoked' ? 'revoked' : 'attention'
 }
 
@@ -167,6 +165,6 @@ export function certView<A extends ArchivedCert>(ct: CTCert[], archived: A[], no
     verified: t.by.verified + pendingIn('verified').length,
     revoked: t.by.revoked + pendingIn('revoked').length,
     attention: t.alerts.length + pendingBad.length,
-    tone: worstTone([t.tone, ...pendingBad.map((c) => resultOf(c.status, !!c.revokedAt, c.revocationReason, c.leakedWith).tone)]),
+    tone: worstTone([t.tone, ...pendingBad.map((c) => resultOf(c.status, !!c.revokedAt, c.revocationReason).tone)]),
   }
 }

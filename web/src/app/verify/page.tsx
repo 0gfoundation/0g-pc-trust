@@ -178,7 +178,7 @@ export default function VerifyPage() {
         <Faq q="What does “Key compromised” mean?">
           The CA revoked the certificate because its private key was reported compromised: someone outside the gateway machine
           may hold it. When that happened is not known, so neither is whether connections made before the revocation could be
-          trusted. Any other certificate with the same key is flagged too.
+          trusted.
         </Faq>
         <Faq q="What is the difference between a retired and a revoked version?">
           Retiring is routine: the old version is retired when a new one ships. Certificates issued before stay good until they

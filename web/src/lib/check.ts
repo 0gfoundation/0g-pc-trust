@@ -5,7 +5,7 @@
 // issuance, sorted as the live check sorts. Pure, so the client component can
 // import it.
 import { CT_GROUPS, CT_STATUS, groupOf, type CTCert } from './ct'
-import { fmtUTC, leaked, ROUTINE_REASON, type CertStatus, type StepOutcome, type Tone } from './verdict'
+import { fmtUTC, keyCompromised, ROUTINE_REASON, type CertStatus, type StepOutcome, type Tone } from './verdict'
 
 /** One issuance on file. */
 export interface OnFileCert extends CTCert {
@@ -28,8 +28,6 @@ export interface Archived {
   revokedAt?: string
   /** The reason its CA gives (RFC 5280 CRLReason). */
   revocationReason?: string
-  /** Another certificate with its key was revoked for a compromised key: which. */
-  leakedWith?: string
 }
 
 /** Whether a certificate's CA had revoked it by t. From then on it is not to be trusted, whatever its validity says. */
@@ -42,8 +40,8 @@ export function revokedBy(c: { status: CertStatus; revokedAt?: string }, t: Date
  * Whether a certificate was good at t: its evidence verifies, and its CA had not revoked
  * it. Never for one whose key was compromised: since when is not known.
  */
-function goodAt(c: { status: CertStatus; revokedAt?: string; revocationReason?: string; leakedWith?: string }, t: Date): boolean {
-  return !leaked(c) && (c.status === 'attested' || c.status === 'revoked') && !revokedBy(c, t)
+function goodAt(c: { status: CertStatus; revokedAt?: string; revocationReason?: string }, t: Date): boolean {
+  return !keyCompromised(c.revocationReason) && (c.status === 'attested' || c.status === 'revoked') && !revokedBy(c, t)
 }
 
 /**
@@ -157,7 +155,7 @@ export function countByGroup(certs: CTCert[]): string {
 const GROUP_NOUN: Record<(typeof CT_GROUPS)[number]['key'], string> = {
   attention: 'needing attention',
   verified: 'with an archived key',
-  revoked: 'with a revoked key',
+  revoked: 'revoked',
   listed: 'listed with a reason',
   wildcard: 'wildcard',
 }
@@ -187,11 +185,6 @@ export interface CertSummary {
    * should they not be able to read one (scripts/pcverify-report.sh).
    */
   notRevoked?: { read_at: string; url?: string; this_update?: string; next_update?: string }
-  /**
-   * Another certificate with its public key was revoked because the key was compromised:
-   * the monitor's words for which. Absent when its own revocation says so.
-   */
-  leakedWith?: string
   /** The outcome of each link of the trust chain, in CHAIN's order. */
   links: StepOutcome[]
 }
@@ -254,26 +247,18 @@ function outsideNotice(o: Outside, notBefore: string, notAfter: string): Notice[
 
 const UNKNOWN_SINCE = 'When it was compromised is not known, so whether a connection that used it could be trusted cannot be determined.'
 
-/** What a revocation, of the certificate or of another with its key, means for a request at t. */
+/** What a certificate's revocation means for a request at t. */
 function revocationNotices(t: Date | null, c: CertSummary): Notice[] {
-  const out: Notice[] = []
-  // Once revoked, it was not to be trusted whenever the key got out.
-  const revokedThen = !!t && !outside(t, c.notBefore, c.notAfter) && revokedBy(c, t)
-  if (c.leakedWith !== undefined)
-    out.push({ tone: 'warn', text: `This certificate's private key was reported compromised${c.leakedWith ? ` (${c.leakedWith})` : ''}.${revokedThen ? '' : ` ${UNKNOWN_SINCE}`}` })
-  if (!t || outside(t, c.notBefore, c.notAfter) || !c.revokedAt) return out
+  if (!t || outside(t, c.notBefore, c.notAfter) || !c.revokedAt) return []
   const when = fmtUTC(c.revokedAt)
   // Whatever its evidence says: from then on it was not to be trusted.
-  if (revokedThen)
-    out.push({ tone: 'warn', text: `By that time the CA had revoked this certificate (${when}), so a connection that used it should not have been trusted. Most browsers do not check, and accept it until it expires.` })
-  else if (c.status === 'attestation_failed' || c.status === 'no_record' || c.leakedWith !== undefined)
-    // Not to be trusted before it either, which the result or the notice above says.
-    return out
-  else if (leaked(c))
-    out.push({ tone: 'warn', text: `The CA revoked this certificate (${when}) because its private key was reported compromised. ${UNKNOWN_SINCE}` })
-  else if (c.status === 'revoked')
-    out.push({ tone: 'info', text: `That time is before the CA revoked this certificate (${when}), so it was still good then.` })
-  return out
+  if (revokedBy(c, t))
+    return [{ tone: 'warn', text: `By that time the CA had revoked this certificate (${when}), so a connection that used it should not have been trusted. Most browsers do not check, and accept it until it expires.` }]
+  // Not to be trusted before it either, which the result says.
+  if (c.status === 'attestation_failed' || c.status === 'no_record') return []
+  if (keyCompromised(c.revocationReason))
+    return [{ tone: 'warn', text: `The CA revoked this certificate (${when}) because its private key was reported compromised. ${UNKNOWN_SINCE}` }]
+  return c.status === 'revoked' ? [{ tone: 'info', text: `That time is before the CA revoked this certificate (${when}), so it was still good then.` }] : []
 }
 
 /** The fingerprint is of a certificate archived from a gateway machine: its verdict speaks. */
@@ -409,15 +394,9 @@ function onFileAnswer(q: CheckQuery, domain: string, found: { env: string; c: On
       text = `It is not archived itself: ${c.reason || "its public key is an archived certificate's"}. Look that certificate up on Certificates.`
       break
     case 'revoked':
-      // Not archived itself: another certificate with a revoked one's key, or the build
-      // has no report of it. The reason says which, and what was revoked when.
-      if (c.revoked) {
-        headline = 'Its CA has revoked this certificate, which has the key of a certificate obtained inside a gateway machine.'
-        text = `${ctRevocation(c, q.t)} ${c.reason ?? ''}`.trim()
-        break
-      }
-      headline = 'This certificate has the key of a gateway certificate that its CA has revoked.'
-      text = `A connection made since should not have been trusted. ${c.reason ?? ''}`.trim()
+      // Not archived itself, as above.
+      headline = 'Its CA has revoked this certificate, which has the key of a certificate obtained inside a gateway machine.'
+      text = `${ctRevocation(c, q.t)} ${c.reason ?? ''}`.trim()
       break
     case 'listed':
       headline = 'This certificate was not obtained inside a gateway machine.'
@@ -433,16 +412,17 @@ function onFileAnswer(q: CheckQuery, domain: string, found: { env: string; c: On
         text = `It is logged in Certificate Transparency for ${names}, but it was neither obtained inside a gateway machine nor listed with a reason. If your connection used it, report it.`
       } else if (c.status === 'key_compromised') {
         headline = "This certificate's private key was reported compromised."
-        text = `${UNKNOWN_SINCE} ${c.reason ?? ''}`.trim()
+        // Not archived itself: a listed or wildcard one, most likely, which the reason says.
+        text = `Someone else may hold the key, and since when is not known, so a connection that used it is not to be trusted, whenever it was made.${c.reason ? ` Why: ${c.reason}.` : ''}`
       } else {
         headline = st.label
         text = c.reason || ''
       }
   }
   const o = outside(q.t, c.not_before, c.not_after)
-  // The answer above is about where it came from, not this.
+  // The answer above is about where it came from, not this, unless its status says it.
   const revoked: Notice[] =
-    c.revoked && c.status !== 'revoked'
+    c.revoked && c.status !== 'revoked' && c.status !== 'key_compromised'
       ? [{ tone: 'warn', text: `Its CA has revoked this certificate, as Cert Spotter reports. ${ctRevocation(c, q.t)}` }]
       : []
   const other: Notice[] = found.env !== q.env ? [{ tone: 'info', text: `This certificate is on file for the ${found.env} service, not the one you chose.` }] : []
@@ -464,14 +444,14 @@ function onFileAnswer(q: CheckQuery, domain: string, found: { env: string; c: On
 function revokedSentence(revoked: CertSummary[]): string {
   const n = revoked.length
   if (n === 0) return ''
-  const nLeaked = revoked.filter(leaked).length
+  const nLeaked = revoked.filter((c) => keyCompromised(c.revocationReason)).length
   const key = nLeaked ? ` The private key of ${n === 1 ? 'that certificate' : `${nLeaked} of those ${n}`} has been reported compromised.` : ''
   return ` ${n} gateway ${plural(n, 'certificate', 'certificates')} that had not expired had been revoked at the CA by then: a connection that used ${plural(n, 'it', 'one')} should not have been trusted, though most browsers do not check.${key}`
 }
 
-/** How a time's answer is shown when what was in force verified: revocations of ours are routine; others, and any of a compromised key, are not. */
+/** How a time's answer is shown when what was in force verified: revocations of ours are routine; others are not. */
 function toneBeside(revoked: CertSummary[]): Tone {
-  return revoked.every((c) => c.revocationReason === ROUTINE_REASON && !leaked(c)) ? 'ok' : 'warn'
+  return revoked.every((c) => c.revocationReason === ROUTINE_REASON) ? 'ok' : 'warn'
 }
 
 /** What the answers by time say about certificates counted as in force, their evidence not verifying, that had been revoked by then, or ''. */
@@ -516,7 +496,7 @@ function atTimeAnswer(env: string, domain: string, t: Date, onFile: OnFileCert[]
       headline: `No certificate on file for ${domain} was valid at ${when}.`,
       text: `If that is within the last hour, it may not have been checked yet (results as of ${fmtUTC(generatedAt)}).`,
     }
-  const nLeaked = r.gateway.filter((g) => leaked(g.archived)).length
+  const nLeaked = r.gateway.filter((g) => keyCompromised(g.archived.revocationReason)).length
   const gwOk = r.gateway.length > 0 && r.gateway.every((g) => goodAt(g.archived, t))
   const bad = r.others.some((c) => CT_STATUS[c.status].tone === 'bad')
   const headline = r.gateway.length
@@ -546,7 +526,7 @@ function archivedAtAnswer(env: string, domain: string, t: Date, certs: CertSumma
   const revoked = all.filter((c) => c.status === 'revoked' && revokedBy(c, t))
   const valid = all.filter((c) => !revoked.includes(c))
   const allOk = valid.length > 0 && valid.every((c) => goodAt(c, t))
-  const nLeaked = valid.filter(leaked).length
+  const nLeaked = valid.filter((c) => keyCompromised(c.revocationReason)).length
   const when = fmtUTC(t.toISOString())
   const base = { kind: 'archived_at_time' as const, env, domain, t: t.toISOString(), valid, revoked }
   if (all.length === 0)

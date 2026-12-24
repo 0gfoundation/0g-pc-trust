@@ -20,22 +20,18 @@ export const ROUTINE_REASON = 'cessationOfOperation';
  * the others it reaches back: when the key got out is not known.
  */
 export const keyCompromised = (reason) => reason === 'keyCompromise';
-/** Whether a certificate's private key was reported compromised, by its own revocation or by that of another with its key. */
-export function leaked(c) {
-    return keyCompromised(c.revocationReason) || c.leakedWith !== undefined;
-}
 /**
  * A certificate's result as it is shown. Its status alone does not say that the CA has
  * revoked a certificate whose evidence does not verify: `revoked` is only for one whose
  * evidence does (§6.3). Nor does it say that the key was compromised, which is an alert
  * even if the evidence verifies.
  */
-export function resultOf(status, revoked, reason, leakedWith) {
+export function resultOf(status, revoked, reason) {
     const st = STATUS[status];
-    if (leaked({ revocationReason: revoked ? reason : undefined, leakedWith }))
-        return { label: status === 'revoked' || status === 'attested' ? 'Key compromised' : `${st.label}, key compromised`, tone: 'bad' };
     if (!revoked)
         return st;
+    if (keyCompromised(reason))
+        return { label: status === 'revoked' ? 'Key compromised' : `${st.label}, key compromised`, tone: 'bad' };
     return status === 'revoked' ? st : { label: `${st.label}, revoked`, tone: st.tone };
 }
 export const STEP_OUTCOME = {
@@ -150,12 +146,6 @@ function revokedOn(rv) {
 }
 /** What a certificate's result means, in a sentence or two. */
 export function headline(c, labels) {
-    if (c.leaked_with !== undefined)
-        return `Its private key was reported compromised${c.leaked_with ? ` (${c.leaked_with})` : ''}. When that happened is not known, so it is not to be trusted at any time. ${ownHeadline(c, labels)}`;
-    return ownHeadline(c, labels);
-}
-/** The same, by the certificate's own evidence and revocation alone. */
-function ownHeadline(c, labels) {
     const revoked = c.revocation?.state === 'revoked';
     if (revoked && c.status !== 'revoked')
         return `${evidenceHeadline(c, labels)} Its CA has also revoked it, ${revokedOn(c.revocation)}${keyCompromised(c.revocation?.reason) ? ': its private key was reported compromised' : ''}.`;

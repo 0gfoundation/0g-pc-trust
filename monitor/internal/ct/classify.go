@@ -123,6 +123,14 @@ func Classify(domain string, iss []Issuance, idx Index, known []KnownCert) []Res
 		default:
 			r.Status = Unexplained
 		}
+		// Whatever explains it. One nothing does stays the alert it is.
+		if is.compromised() && r.Status != Unexplained {
+			why := string(r.Status)
+			if r.Reason != "" {
+				why += ": " + r.Reason
+			}
+			r.Status, r.Reason = KeyCompromised, is.revokedByCT().revocation()+"; "+why
+		}
 		out = append(out, r)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].NotBefore.After(out[j].NotBefore) })

@@ -213,6 +213,22 @@ func TestCTCheckFromHistoryListed(t *testing.T) {
 	if rs := readReport(t, report); len(rs) != 1 || rs[0].Revocation == nil || *rs[0].Revocation != (ct.Revocation{Time: at, Reason: ct.ReasonKeyCompromise}) {
 		t.Errorf("%+v", rs)
 	}
+	// Also when one report lists the precertificate and the other the certificate, which is
+	// the one on file.
+	root2 := t.TempDir()
+	if _, _, err := cthistory.Store(root2, domain, cert, "test", historyNow); err != nil {
+		t.Fatal(err)
+	}
+	lists := []string{
+		write(ct.Issuance{CertSHA256: sha(pre), TBSSHA256: tbs, Revoked: true, Revocation: &ct.Revocation{Time: at, Reason: ct.ReasonKeyCompromise}}),
+		write(ct.Issuance{CertSHA256: sha(cert), TBSSHA256: tbs, Revoked: true, Revocation: &ct.Revocation{Time: at, Reason: ct.ReasonRoutine}}),
+	}
+	for _, order := range [][]string{{lists[0], lists[1]}, {lists[1], lists[0]}} {
+		runCTCheck([]string{"-from-history", "-domain", domain, "-archive", root2, "-json", report, "-listed", order[0], "-listed", order[1]})
+		if rs := readReport(t, report); len(rs) != 1 || rs[0].Revocation == nil || rs[0].Revocation.Reason != ct.ReasonKeyCompromise {
+			t.Errorf("listed by the precertificate and by the certificate: %+v", rs)
+		}
+	}
 	if code := runCTCheck([]string{"-from-history", "-domain", domain, "-archive", root, "-listed", filepath.Join(root, "none.json")}); code != 1 {
 		t.Errorf("a report that is not there: exit %d, want 1", code)
 	}

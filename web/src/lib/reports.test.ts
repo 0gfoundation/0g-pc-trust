@@ -98,38 +98,6 @@ describe('the version the gateway runs', () => {
   })
 })
 
-describe('a certificate with the key of one revoked for a compromised key', () => {
-  const doc = (certificates: object[]) => ({ domain: 'router-api.0g.ai', certificates })
-  const cert = (sha: string, extra: object = {}) => ({ domain: 'router-api.0g.ai', cert_sha256: sha, status: 'attested', records: [], ...extra })
-  const reason = 'same public key as lost…, which is revoked by its CA on 2026-12-20 (keyCompromise)'
-  const own = { state: 'revoked', revoked_at: '2026-12-20T00:00:00Z', reason: 'keyCompromise', detail: '' }
-
-  it('is compromised wherever it is shown, as the monitor says', async () => {
-    const files = {
-      'mainnet.json': doc([cert('kept'), cert('lost', { status: 'revoked', revocation: own }), cert('fine')]),
-      'mainnet.ct.json': [{ ...onFile('kept', ['router-api.0g.ai']), status: 'key_compromised', reason }],
-      'mainnet.history.json': [{ ...onFile('lost-pre', ['router-api.0g.ai']), status: 'key_compromised', reason: 'pcverify: …', also: ['lost'] }],
-    }
-    const { envReport, isVerified, certReport } = await withReports(files)
-    const by = Object.fromEntries(envReport('mainnet').certs.map((c) => [c.sha, c]))
-    expect(by.kept).toMatchObject({ label: 'Key compromised', tone: 'bad', leakedWith: reason })
-    expect(by.kept!.headline).toContain('not to be trusted at any time')
-    // The certificate page reads the report itself.
-    expect(certReport('mainnet', 'kept')).toMatchObject({ leaked_with: reason })
-    expect([isVerified(by.kept!), isVerified(by.fine!)]).toEqual([false, true])
-    // Its own revocation says it already.
-    expect(by.lost).not.toHaveProperty('leakedWith')
-  })
-
-  it('is, by the certificates on file, once Certificate Transparency no longer lists it', async () => {
-    const { envReport } = await withReports({
-      'mainnet.json': doc([cert('kept')]),
-      'mainnet.history.json': [{ ...onFile('kept-pre', ['router-api.0g.ai']), status: 'key_compromised', reason, also: ['kept'] }],
-    })
-    expect(envReport('mainnet').certs[0]).toMatchObject({ label: 'Key compromised', leakedWith: reason })
-  })
-})
-
 describe("the CA's list a certificate was not on", () => {
   it('is published with when it was read, for the next build', async () => {
     const list = { url: 'http://crl.example/1.crl', this_update: '2026-12-24T03:28:00Z', next_update: '2027-01-02T03:28:00Z' }
