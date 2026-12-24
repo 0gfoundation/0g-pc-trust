@@ -55,10 +55,10 @@ describe('a certificate as a list shows it', () => {
 
   it('carries when its CA revoked it, whatever its status', async () => {
     const { summarize } = await import('./reports')
-    expect(summarize('mainnet', report('revoked', revoked), {})).toMatchObject({ label: 'Revoked', tone: 'off', revokedAt: '2026-12-24T03:27:18Z' })
-    expect(summarize('mainnet', report('attestation_failed', revoked), {})).toMatchObject({ label: 'Failed, revoked', tone: 'bad', revokedAt: '2026-12-24T03:27:18Z' })
-    expect(summarize('mainnet', report('revoked', { ...revoked, reason: 'keyCompromise' }), {})).toMatchObject({ label: 'Key compromised', tone: 'bad', revocationReason: 'keyCompromise' })
-    expect(summarize('mainnet', report('attested', { state: 'not_revoked', detail: '' }), {})).not.toHaveProperty('revokedAt')
+    expect(summarize('mainnet', report('revoked', revoked), {}, '')).toMatchObject({ label: 'Revoked', tone: 'off', revokedAt: '2026-12-24T03:27:18Z' })
+    expect(summarize('mainnet', report('attestation_failed', revoked), {}, '')).toMatchObject({ label: 'Failed, revoked', tone: 'bad', revokedAt: '2026-12-24T03:27:18Z' })
+    expect(summarize('mainnet', report('revoked', { ...revoked, reason: 'keyCompromise' }), {}, '')).toMatchObject({ label: 'Key compromised', tone: 'bad', revocationReason: 'keyCompromise' })
+    expect(summarize('mainnet', report('attested', { state: 'not_revoked', detail: '' }), {}, '')).not.toHaveProperty('revokedAt')
   })
 })
 
@@ -127,5 +127,25 @@ describe('a certificate with the key of one revoked for a compromised key', () =
       'mainnet.history.json': [{ ...onFile('kept-pre', ['router-api.0g.ai']), status: 'key_compromised', reason, also: ['kept'] }],
     })
     expect(envReport('mainnet').certs[0]).toMatchObject({ label: 'Key compromised', leakedWith: reason })
+  })
+})
+
+describe("the CA's list a certificate was not on", () => {
+  it('is published with when it was read, for the next build', async () => {
+    const list = { url: 'http://crl.example/1.crl', this_update: '2026-12-24T03:28:00Z', next_update: '2027-01-02T03:28:00Z' }
+    const cert = (sha: string, revocation: object) => ({ domain: 'router-api.0g.ai', cert_sha256: sha, status: 'attested', records: [], revocation })
+    const { envReport } = await withReports({
+      'mainnet.json': {
+        domain: 'router-api.0g.ai',
+        generated_at: '2026-12-24T07:00:00Z',
+        certificates: [
+          cert('now', { state: 'not_revoked', ...list, detail: '' }),
+          cert('before', { state: 'not_revoked', ...list, recorded: true, read_at: '2026-12-24T05:00:00Z', detail: '' }),
+          cert('unread', { state: 'unknown', detail: '' }),
+        ],
+      },
+    })
+    const by = Object.fromEntries(envReport('mainnet').certs.map((c) => [c.sha, c.notRevoked]))
+    expect(by).toEqual({ now: { ...list, read_at: '2026-12-24T07:00:00Z' }, before: { ...list, read_at: '2026-12-24T05:00:00Z' }, unread: undefined })
   })
 })

@@ -15,6 +15,7 @@ type Revocation = { state: string; [k: string]: unknown }
 /** A report with one certificate that is fine, and b, whose evidence passes unless outcome says otherwise. */
 const report = (revocation: Revocation, status: string, outcome = 'pass') => ({
   status,
+  generated_at: new Date().toISOString(),
   certificates: [
     { cert_sha256: sha.a, status: 'attested', records: [{ outcome: 'pass' }], revocation: { state: 'not_revoked', detail: '' } },
     { cert_sha256: sha.b, status, records: [{ outcome }], revocation },
@@ -64,23 +65,55 @@ describe('pcverify-report.sh', () => {
     expect(JSON.parse(r.out)).toEqual(good)
   })
 
-  it('fails, saying which list and why, when it stays unread', () => {
-    const r = run(always(unread))
-    expect([r.code, r.args.length]).toEqual([1, 3])
-    expect(r.log).toContain(`${'b'.repeat(16)}… http://crl.example/1.crl: CRL not obtained: timeout`)
-    expect(r.log).toContain('::error::router-api.0g.ai:')
-  })
+  describe('when the list stays unread', () => {
+    const hours = (n: number) => new Date(Date.now() + n * 3.6e6).toISOString()
+    const read = (ago: number, until = 48) => ({
+      status: 'attested',
+      notRevoked: { read_at: hours(-ago), url: 'http://crl.example/1.crl', this_update: hours(-ago - 1), next_update: hours(until) },
+    })
+    const b = (out: string) => JSON.parse(out).certificates[1]
 
-  it('does not hold the site up for ever', () => {
-    // The last deployment is over six hours old: what is known goes out.
-    const old = run(always(unread), site(verified, 7))
-    expect([old.code, JSON.parse(old.out)]).toEqual([0, unread])
-    expect(old.log).toContain('::warning::')
-    // From then on it is not published as verified, so nothing is lost by the next one.
-    for (const b of [{ status: 'attestation_incomplete' }, { status: 'attestation_failed' }, null]) {
-      const r = run(always(unread), site(b))
-      expect([r.code, r.args.length]).toEqual([0, 1])
-    }
+    it('goes by what it said last, for a while, saying which list and why', () => {
+      const was = read(5)
+      const r = run(always(unread), site(was))
+      expect([r.code, r.args.length]).toEqual([0, 3])
+      expect(r.log).toContain(`${'b'.repeat(16)}… http://crl.example/1.crl: CRL not obtained: timeout`)
+      // read_at is kept, so that the builds after this one do not start the time again.
+      expect(b(r.out)).toMatchObject({ status: 'attested', revocation: { state: 'not_revoked', recorded: true, ...was.notRevoked } })
+      expect(b(r.out).revocation.detail).toContain('CRL not obtained: timeout')
+    })
+
+    it.each([
+      ['it was read too long ago', read(7)],
+      ['it is over itself', read(5, -1)],
+      ['no build had read it', verified],
+      ['the certificate is new', null],
+    ])('is incomplete when %s', (_, was) => {
+      const r = run(always(unread), site(was))
+      expect([r.code, b(r.out)]).toEqual([0, unread.certificates[1]])
+      expect(r.log).toContain('::warning::')
+    })
+
+    it('publishes evidence that stopped verifying at once', () => {
+      const failed = report(unread.certificates[1]!.revocation!, 'attestation_failed', 'fail')
+      const r = run(always(failed, 1), site(read(1)))
+      expect([r.code, r.args.length, JSON.parse(r.out)]).toEqual([0, 1, failed])
+      // Nor does it make good evidence that is incomplete itself.
+      const part = report(unread.certificates[1]!.revocation!, 'attestation_incomplete', 'incomplete')
+      expect(b(run(always(part), site(read(1))).out)).toEqual(part.certificates[1])
+    })
+
+    it('publishes the failure of another certificate at once', () => {
+      const body = structuredClone(unread)
+      body.certificates[0]!.status = 'attestation_failed'
+      const r = run(always(body, 1), site(read(1)))
+      expect([r.code, JSON.parse(r.out).certificates[0].status, b(r.out).status]).toEqual([0, 'attestation_failed', 'attested'])
+    })
+
+    it('keeps the report it has when running again breaks', () => {
+      const r = run([{ exit: 3, body: unread }, { exit: 2, body: {} }], site(read(1)))
+      expect([r.code, r.args.length, b(r.out).status]).toEqual([0, 2, 'attested'])
+    })
   })
 
   describe('a revocation the site has published', () => {
@@ -106,8 +139,18 @@ describe('pcverify-report.sh', () => {
       expect([r.code, r.args.length, b(r.out).status]).toEqual([0, 1, 'revoked'])
     })
 
-    it('gives way to a list that says otherwise', () => {
-      expect(b(run([{ exit: 0, body: good }], site(was)).out)).toEqual(good.certificates[1])
+    it('stands against a list from before it', () => {
+      const older = report({ state: 'not_revoked', this_update: '2026-12-24T00:00:00Z', next_update: '2027-01-02T00:00:00Z', detail: "not on the CA's CRL" }, 'attested')
+      for (const status of ['revoked', 'attestation_incomplete'])
+        expect(b(run([{ exit: 0, body: older }], site({ ...was, status })).out)).toMatchObject({ status: 'revoked', revocation: { state: 'revoked', reason: 'keyCompromise', recorded: true } })
+    })
+
+    it('stays a compromised key when a list gives the reason from before', () => {
+      const routine = { state: 'revoked', revoked_at: was.revokedAt, reason: 'cessationOfOperation', detail: '' }
+      expect(b(run([{ exit: 1, body: report(routine, 'revoked') }], site(was)).out).revocation).toMatchObject({ reason: 'keyCompromise', recorded: true })
+      // The other way round, the CA's word is news.
+      const leaked = { ...routine, reason: 'keyCompromise' }
+      expect(b(run([{ exit: 1, body: report(leaked, 'revoked') }], site({ ...was, revocationReason: 'cessationOfOperation' })).out).revocation).toEqual(leaked)
     })
   })
 

@@ -57,10 +57,11 @@ export interface RevocationReport {
   next_update?: string
   detail: string
   /**
-   * Not from this run: an earlier build read it off the CA's list, which no longer says
-   * (scripts/pcverify-report.sh). CAs drop expired certificates from their lists.
+   * Not from this run: an earlier build read it off the CA's list, at read_at if it is
+   * not_revoked (scripts/pcverify-report.sh says when that stands).
    */
   recorded?: boolean
+  read_at?: string
 }
 
 export interface CertReport {

@@ -183,6 +183,11 @@ export interface CertSummary {
   /** The reason its CA gives (RFC 5280 CRLReason; 'unspecified' for none). With revokedAt. */
   revocationReason?: string
   /**
+   * The CA's list that did not have it, and when a build read it: for the next builds,
+   * should they not be able to read one (scripts/pcverify-report.sh).
+   */
+  notRevoked?: { read_at: string; url?: string; this_update?: string; next_update?: string }
+  /**
    * Another certificate with its public key was revoked because the key was compromised:
    * the monitor's words for which. Absent when its own revocation says so.
    */

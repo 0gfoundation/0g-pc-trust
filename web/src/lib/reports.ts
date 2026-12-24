@@ -69,7 +69,9 @@ export function labelsOf(env: string): Labels {
   return out
 }
 
-export function summarize(env: string, c: CertReport, labels: Labels): CertSummary {
+/** readAt: when the report was made, and so its revocation lists read. */
+export function summarize(env: string, c: CertReport, labels: Labels, readAt: string): CertSummary {
+  const rv = c.revocation
   const r = primaryRecord(c)
   const revoked = c.revocation?.state === 'revoked'
   return {
@@ -87,6 +89,7 @@ export function summarize(env: string, c: CertReport, labels: Labels): CertSumma
     appId: r?.app_id ?? '',
     instanceId: r?.instance_id ?? '',
     ...(revoked ? { revokedAt: c.revocation?.revoked_at, revocationReason: c.revocation?.reason || 'unspecified' } : {}),
+    ...(rv?.state === 'not_revoked' ? { notRevoked: { read_at: rv.read_at ?? readAt, url: rv.url, this_update: rv.this_update, next_update: rv.next_update } } : {}),
     ...(c.leaked_with !== undefined ? { leakedWith: c.leaked_with } : {}),
     links: CHAIN.map((l) => linkOutcome(r, l.steps)),
   }
@@ -146,7 +149,7 @@ export function envReport(env: string): EnvReport {
     return why === undefined ? c : { ...c, leaked_with: why }
   })
   // Newest first: the order a reader looks for.
-  const certs = doc.certificates.map((c) => summarize(env, c, labels)).sort((a, b) => (a.issued < b.issued ? 1 : -1))
+  const certs = doc.certificates.map((c) => summarize(env, c, labels, doc.generated_at)).sort((a, b) => (a.issued < b.issued ? 1 : -1))
   return { env, domain, doc, certs, labels }
 }
 

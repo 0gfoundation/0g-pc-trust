@@ -4,17 +4,19 @@
 #   pcverify-report.sh <pcverify> <domain> <archive> <last.json> <out.json>
 #
 # last.json is /check/data.json as the site publishes it now. It is the site's memory of
-# what a CA's revocation list (CRL) no longer says, or could not be read to say:
+# what earlier builds read off a CA's revocation list (CRL). What the report takes from
+# it is marked `recorded`:
 #
-# - CAs drop expired certificates from their lists. A revocation the site has published
-#   is put back into the report (`recorded`), or a certificate would read as verified
-#   again once expired, and a compromised key's alert would end.
-# - A list that cannot be read leaves a certificate that verifies "incomplete". Rather
-#   than publish that over a verified result, pcverify is run again a few times, and
-#   then this fails, and with it the build: the last deployment stays up. Not for ever:
-#   once that deployment is MAX_AGE old, what is known is published. A certificate not
-#   published as verified never holds a build up, so one whose revocation can never be
-#   determined delays it at most once.
+# - A revocation is final, so one the site has published stays, whatever is read now: CAs
+#   drop expired certificates from their lists, and a list from before the revocation is
+#   valid until its next update. So does the reason keyCompromise, which a CA can give
+#   later to a certificate it has revoked for another.
+# - A list that cannot be read leaves a certificate that verifies "incomplete". pcverify
+#   is run again a few times if the site shows it as verified. Then what the list said
+#   last stands for MAX_AGE from when it was read, and no longer than the list itself.
+#
+# Neither touches what the evidence says, and an unread list never fails the build: a
+# certificate that stopped verifying, or an alert about another, must not wait for it.
 #
 # pcverify exits 1 (a certificate failed or is revoked) and 3 (one is incomplete) with a
 # report the site shows; anything else is a broken run.
@@ -25,41 +27,60 @@ set -euo pipefail
 pcverify=$1 domain=$2 archive=$3 last=$4 out=$5
 attempts=${ATTEMPTS:-4} delay=${RETRY_DELAY:-20} max_age=${MAX_AGE:-21600}
 
-age=$(jq -r 'now - (.generated_at | fromdateiso8601) | floor' "$last")
+# Shared by the filters below. A certificate with a passing record is `revoked`,
+# `attested` or, only for want of the CA's word, incomplete (GATEWAY-EVIDENCE.md §6.3).
+# shellcheck disable=SC2016 # jq's variables, not the shell's
+defs='
+  def last: $last[0].certs | map({key: .sha, value: .}) | from_entries;
+  def passes: any(.records[]?; .outcome == "pass");
+  def unread: .status == "attestation_incomplete" and passes and .revocation.state == "unknown";
+  def time: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
+'
+
+jq -e '.certs | type == "array"' "$last" > /dev/null || { echo "::error::$last is not what the site publishes"; exit 1; }
 
 for ((i = 1; ; i++)); do
   rc=0
-  "$pcverify" cert -domain "$domain" -archive "$archive" -all -json > "$out" || rc=$?
-  echo "$domain: pcverify exit $rc, $(jq -r .status "$out" 2>/dev/null || echo 'no report')"
-  case $rc in 0 | 1 | 3) ;; *) exit 1 ;; esac
+  "$pcverify" cert -domain "$domain" -archive "$archive" -all -json > "$out.new" || rc=$?
+  echo "$domain: pcverify exit $rc, $(jq -r .status "$out.new" 2>/dev/null || echo 'no report')"
+  case $rc in
+    0 | 1 | 3) ;;
+    # The report of the run before is whole, but for the list.
+    *) [ "$i" -gt 1 ] && break || exit 1 ;;
+  esac
 
-  # A record passes and the certificate is revoked: `revoked` (GATEWAY-EVIDENCE.md §6.3).
-  jq --slurpfile last "$last" '
-    ($last[0].certs | map(select(.revocationReason)) | map({key: .sha, value: .}) | from_entries) as $revoked
-    | .certificates |= ((. // []) | map(
-        $revoked[.cert_sha256] as $was
-        | if $was and (.revocation.state | IN("expired", "unknown", "not_checked")) then
-            .revocation = {
-              state: "revoked", revoked_at: $was.revokedAt, reason: $was.revocationReason, recorded: true,
-              detail: "recorded by this site while the CA'\''s list still said so; now: \(.revocation.detail)"
-            }
-            | if any(.records[]?; .outcome == "pass") then .status = "revoked" else . end
-          else . end))' "$out" > "$out.tmp"
-  mv "$out.tmp" "$out"
+  jq --slurpfile last "$last" "$defs"'
+    last as $was | .certificates |= ((. // []) | map(
+      $was[.cert_sha256] as $c
+      | if $c.revocationReason and (.revocation.state != "revoked" or
+          ($c.revocationReason == "keyCompromise" and .revocation.reason != "keyCompromise")) then
+          .revocation = {
+            state: "revoked", revoked_at: $c.revokedAt, reason: $c.revocationReason, recorded: true,
+            detail: "read off the CA'\''s list by an earlier build of this site; this one: \(.revocation.detail)"
+          }
+          | if passes then .status = "revoked" else . end
+        else . end))' "$out.new" > "$out"
 
-  unread=$(jq -r --slurpfile last "$last" '
-    ($last[0].certs | map(select(.status == "attested") | {key: .sha, value: true}) | from_entries) as $verified
-    | .certificates[] | select(.revocation.state == "unknown")
-    | "\(if $verified[.cert_sha256] then "verified" else "other" end) \(.cert_sha256[:16])… \(.revocation.url // "no CRL URL"): \(.revocation.detail)"' "$out")
+  unread=$(jq -r --slurpfile last "$last" "$defs"'
+    last as $was | .certificates[] | select(unread)
+    | "\(if $was[.cert_sha256].status == "attested" then "verified" else "other" end) \(.cert_sha256[:16])… \(.revocation.url // "no CRL URL"): \(.revocation.detail)"' "$out")
   [ -z "$unread" ] || printf '%s: revocation not determined (attempt %s of %s), by how the site shows it now:\n%s\n' "$domain" "$i" "$attempts" "$unread"
-  grep -q '^verified ' <<< "$unread" || exit 0
+  grep -q '^verified ' <<< "$unread" || break
   [ "$i" -lt "$attempts" ] || break
   sleep "$delay"
 done
 
-if [ "$age" -ge "$max_age" ]; then
-  echo "::warning::$domain: a CA's revocation list could not be read or used in $attempts attempts, and the last deployment is $((age / 3600)) hours old, so the certificates above are published as incomplete."
-  exit 0
-fi
-echo "::error::$domain: a CA's revocation list could not be read or used in $attempts attempts, so this build stops and the site keeps its last deployment, until that is $((max_age / 3600)) hours old. The log above names the certificates and the reasons."
-exit 1
+jq --slurpfile last "$last" --argjson max "$max_age" "$defs"'
+  last as $was | .certificates |= map(
+    $was[.cert_sha256].notRevoked as $n
+    | if unread and $n.next_update and now - ($n.read_at | time) < $max and now < ($n.next_update | time) then
+        .status = "attested"
+        | .revocation = ($n + {
+            state: "not_revoked", recorded: true,
+            detail: "read off the CA'\''s list by an earlier build of this site; this one: \(.revocation.detail)"
+          })
+      else . end)' "$out" > "$out.new"
+mv "$out.new" "$out"
+
+left=$(jq -r "$defs"'.certificates[] | select(unread) | .cert_sha256[:16]' "$out" | paste -sd' ')
+[ -z "$left" ] || echo "::warning::$domain: whether the CA has revoked these could not be determined, so they are published as incomplete: $left"
