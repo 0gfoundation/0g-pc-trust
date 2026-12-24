@@ -41,8 +41,8 @@ func TestApplyVerdicts(t *testing.T) {
 	if f := Failing(rs); len(f) != 3 {
 		t.Errorf("failing = %d, want c-bad, c-renewed-bad, c-rogue", len(f))
 	}
-	if w := Warnings(rs); len(w) != 2 {
-		t.Errorf("warnings = %d, want c-partial, c-gone", len(w))
+	if u := Unfinished(rs); len(u) != 2 || len(Warnings(rs)) != 0 {
+		t.Errorf("unfinished = %+v, want c-partial, c-gone, and no warnings", u)
 	}
 	// A baseline excuses only what nothing explains, never a bundle that fails.
 	if base := Baseline(rs, "2026-12-10"); len(base) != 1 || base[0].CertSHA256 != "c-rogue" {
@@ -95,8 +95,8 @@ func TestApplyVerdictsRevoked(t *testing.T) {
 		if got := len(Failing(rs)) > 0; got != (c.status == BundleFailed) {
 			t.Errorf("%s: fails the check = %v", c.name, got)
 		}
-		if got := len(Warnings(rs)) > 0; got != (c.status == BundleIncomplete) {
-			t.Errorf("%s: warns = %v", c.name, got)
+		if got := len(Unfinished(rs)) > 0; got != (c.status == BundleIncomplete) || len(Warnings(rs)) > 0 {
+			t.Errorf("%s: unfinished = %v, warnings %v", c.name, got, Warnings(rs))
 		}
 	}
 }
@@ -264,7 +264,7 @@ func TestApplyVerdictsCertSpotterRevocation(t *testing.T) {
 		{"archived, no reason known", "a", nil, Revoked, true},
 		// The bundle verifies: only the CRL could not be read.
 		{"archived, its CRL unread", "unread", &Revocation{Time: at, Reason: ReasonRoutine}, Revoked, false},
-		{"archived, the evidence incomplete", "part", &Revocation{Time: at, Reason: ReasonRoutine}, BundleIncomplete, true},
+		{"archived, the evidence incomplete", "part", &Revocation{Time: at, Reason: ReasonRoutine}, BundleIncomplete, false},
 		{"archived, the evidence failing", "bad", leaked, BundleFailed, false},
 	} {
 		r := run(c.cert, c.rv)[c.cert]

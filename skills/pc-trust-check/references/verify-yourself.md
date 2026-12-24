@@ -54,8 +54,8 @@ node trust/skills/pc-trust-check/scripts/check.mjs --data trust/web/out/check/da
 
 `pcverify-report.sh` runs pcverify and prints its exit status: 1 when a certificate
 failed or is revoked, 3 when one is incomplete. Those are results; the script itself
-fails only on a broken run. `ctcheck` exits 1 when something is unexplained, failed or has
-a compromised key, and still writes its report. If it wrote none, it could not run.
+fails only on a broken run. `ctcheck` exits 1 when something is unexplained, failed,
+incomplete or has a compromised key, and still writes its report. If it wrote none, it could not run.
 
 Steps 1–4 alone are enough to check one certificate.
 `reports/mainnet.json` holds pcverify's verdict on every archived certificate.
