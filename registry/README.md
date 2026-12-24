@@ -206,6 +206,13 @@ a new file beside the old one. Use the same `<deployment>-<hash>` as the `versio
   operator's address holds them accountable for that choice.
 - Every image must be pinned by digest. Check provenance and review the location,
   models and runtime changes the operator can make, including image and upstream changes.
+- A `pre_launch_script` in the app-compose, if there is one, is read in full. It runs as
+  root before the compose, and no image digest covers it. The PR names it by SHA-256 and
+  says what it does. Look for code it downloads, which the compose hash does not cover,
+  and for a way in: SSH keys it adds are harmless only while nothing in the CVM runs an
+  SSH server (check 4 of [OS image](#os-image-os_image)).
+- `public_logs` in the app-compose is `false`. If it is true, the containers' logs can be
+  read from outside the CVM, and the broker handles requests in plaintext.
 
 **Before creation**, the operator must provision again and confirm that the resulting
 hash has an effective record for every address. Otherwise do not create the CVM.
