@@ -65,7 +65,13 @@ one-line `plain` description; the step ids (V1–V6) are shown only where steps 
 listed one by one (the certificate page, grouped by link, and `/verify`), because
 they match pcverify's output and the specification. A
 certificate whose check could not run to the end is labelled **Incomplete**: nothing
-contradicts it, but something the check needs is missing.
+contradicts it, but something the check needs is missing, or its CA's revocation list
+could not be read. One whose evidence verifies but which its CA has revoked is
+**Revoked**: not to be trusted since, and not an alert, because revoking is how a
+retired version's certificates are ended (GATEWAY-EVIDENCE.md §6.4). A revoked
+certificate whose evidence does not verify keeps its failure ("Failed, revoked").
+CAs drop a certificate from their lists once it expires, so an expired one no longer
+shows that it was revoked.
 
 ### The certificate reports
 

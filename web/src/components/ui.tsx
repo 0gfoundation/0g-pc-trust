@@ -1,4 +1,4 @@
-import { CircleAlert, CircleCheck, CircleDashed, CircleX } from 'lucide-react'
+import { Ban, CircleAlert, CircleCheck, CircleDashed, CircleX } from 'lucide-react'
 import { EVIDENCE_REPO, NEW_TAB, PCVERIFY_REPO } from '@/lib/links'
 import type { BuildInputs } from '@/lib/reports'
 import { fmtUTC, short, type ReportDocument, type Tone } from '@/lib/verdict'
@@ -7,9 +7,9 @@ export function Badge({ tone, children }: { tone?: Tone | string; children: Reac
   return <span className={`badge ${tone ?? ''}`}>{children}</span>
 }
 
-const ICON = { ok: CircleCheck, warn: CircleAlert, bad: CircleX, '': CircleDashed }
+const ICON = { ok: CircleCheck, warn: CircleAlert, bad: CircleX, off: Ban, '': CircleDashed }
 
-/** A result as an icon: check, alert, cross, or dashed for nothing yet. */
+/** A result as an icon: check, alert, cross, struck out for revoked, or dashed for nothing yet. */
 export function StatusIcon({ tone, size = 18 }: { tone: Tone; size?: number }) {
   const I = ICON[tone]
   return <I className={`status-icon tone-${tone}`} size={size} strokeWidth={2} aria-hidden />

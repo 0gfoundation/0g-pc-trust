@@ -48,3 +48,15 @@ describe('the history report', () => {
     expect(historyReport('mainnet')).toBeNull()
   })
 })
+
+describe('a certificate as a list shows it', () => {
+  const report = (status: string, revocation?: object) => ({ domain: 'd', cert_sha256: 'c', status, records: [], revocation }) as never
+  const revoked = { state: 'revoked', revoked_at: '2026-12-24T03:27:18Z', reason: 'cessationOfOperation', detail: '' }
+
+  it('carries when its CA revoked it, whatever its status', async () => {
+    const { summarize } = await import('./reports')
+    expect(summarize('mainnet', report('revoked', revoked), {})).toMatchObject({ label: 'Revoked', tone: 'off', revokedAt: '2026-12-24T03:27:18Z' })
+    expect(summarize('mainnet', report('attestation_failed', revoked), {})).toMatchObject({ label: 'Failed, revoked', tone: 'bad', revokedAt: '2026-12-24T03:27:18Z' })
+    expect(summarize('mainnet', report('attested', { state: 'not_revoked', detail: '' }), {})).not.toHaveProperty('revokedAt')
+  })
+})

@@ -7,12 +7,14 @@ import {
   linkOutcome,
   linkReason,
   normalizeFingerprint,
+  resultOf,
   STEPS,
   validityAt,
-  worstStatus,
+  worstTone,
   type Approval,
   type CertReport,
   type RecordReport,
+  type RevocationReport,
   type StepOutcome,
 } from './verdict'
 
@@ -41,6 +43,8 @@ const rec = (over: Partial<RecordReport>): RecordReport => ({
 })
 
 const cert = (status: CertReport['status'], records: RecordReport[]): CertReport => ({ domain: 'd', cert_sha256: 'c', status, records })
+
+const revokedAt = (reason?: string): RevocationReport => ({ state: 'revoked', revoked_at: '2026-12-24T03:27:18Z', reason, detail: '' })
 
 const labels = { eccf: 'release-2026.12.03.1', '3095': 'dstack-0.6.5' }
 
@@ -76,6 +80,23 @@ describe('headline', () => {
     const r = rec({ release: 'release-2026.12.03.1', os_image: 'dstack-0.6.5' })
     expect(headline(cert('attested', [r]), labels)).toContain('code version release-2026.12.03.1 on the OS image dstack-0.6.5.')
   })
+  it('says a revoked certificate is over, and that its evidence still verifies', () => {
+    const r = rec({ release: 'release-2026.12.03.1' })
+    expect(headline({ ...cert('revoked', [r]), revocation: revokedAt('cessationOfOperation') }, labels)).toBe(
+      'Its CA revoked this certificate on 2026-12-24 03:27 UTC (cessationOfOperation), so it is not to be trusted from then on. Its evidence still verifies: its key was generated inside an Intel TDX trusted execution environment, on a machine running the published code version release-2026.12.03.1.',
+    )
+  })
+  it('says a failing certificate is revoked too, without trading one for the other', () => {
+    const r = rec({ outcome: 'fail', steps: steps(['pass', 'pass', 'pass', 'pass', 'pass', 'fail']) })
+    expect(headline({ ...cert('attestation_failed', [r]), revocation: revokedAt() }, labels)).toBe(
+      'The check failed: the code version it ran was not approved when the certificate was issued. Its CA has also revoked it, on 2026-12-24 03:27 UTC.',
+    )
+    expect(headline({ ...cert('no_record', []), revocation: revokedAt() }, labels)).toContain('Its CA has also revoked it')
+  })
+  it('says when only the CA could not be asked', () => {
+    const c = { ...cert('attestation_incomplete', [rec({})]), revocation: { state: 'unknown', detail: 'CRL not obtained' } as RevocationReport }
+    expect(headline(c, labels)).toContain('the evidence verifies, but whether the CA has revoked this certificate could not be determined')
+  })
   it('has no record to rest on', () => {
     expect(headline(cert('no_record', []), labels)).toContain('holds no evidence for this certificate')
   })
@@ -95,7 +116,7 @@ describe('normalizeFingerprint', () => {
   })
 })
 
-describe('validityAt and worstStatus', () => {
+describe('validityAt, resultOf and worstTone', () => {
   it('places a time against the validity', () => {
     const r = rec({})
     expect(validityAt(r, new Date('2026-12-01T00:00:00Z'))).toBe('before')
@@ -103,10 +124,19 @@ describe('validityAt and worstStatus', () => {
     expect(validityAt(r, new Date('2027-04-01T00:00:00Z'))).toBe('after')
     expect(validityAt(null, new Date())).toBe('unknown')
   })
-  it('orders statuses as pcverify does', () => {
-    expect(worstStatus(['attested', 'attestation_incomplete'])).toBe('attestation_incomplete')
-    expect(worstStatus(['attestation_incomplete', 'attestation_failed', 'no_record'])).toBe('attestation_failed')
-    expect(worstStatus([])).toBe('attested')
+  it('is calm about a revoked certificate only when its evidence verifies', () => {
+    expect(resultOf('revoked', true)).toEqual({ label: 'Revoked', tone: 'off' })
+    expect(resultOf('attestation_failed', true)).toEqual({ label: 'Failed, revoked', tone: 'bad' })
+    // pcverify fails this one too.
+    expect(resultOf('attestation_incomplete', true)).toEqual({ label: 'Incomplete, revoked', tone: 'bad' })
+    expect(resultOf('attestation_incomplete', false)).toEqual({ label: 'Incomplete', tone: 'warn' })
+  })
+  it('lets a revoked certificate neither hide trouble nor cause it', () => {
+    expect(worstTone(['ok', 'off'])).toBe('ok')
+    expect(worstTone(['off', 'warn'])).toBe('warn')
+    expect(worstTone(['warn', 'bad', 'off'])).toBe('bad')
+    expect(worstTone(['off'])).toBe('off')
+    expect(worstTone([])).toBe('')
   })
 })
 

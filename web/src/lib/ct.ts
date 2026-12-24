@@ -3,10 +3,11 @@
 // included, each sorted by what explains it. The same check 0g-pc-records runs on
 // its archive; CI (.github/workflows/web.yml) runs it at build time. Pure, so client
 // components can import it.
-import { STATUS, type CertStatus, type Tone } from './verdict'
+import { resultOf, worstTone, type CertStatus, type Tone } from './verdict'
 
 export type CTStatus =
   | 'attested'
+  | 'revoked'
   | 'bundle_failed'
   | 'bundle_incomplete'
   | 'bundle_unverified'
@@ -30,6 +31,7 @@ export interface CTCert {
 
 export const CT_STATUS: Record<CTStatus, { label: string; tone: Tone }> = {
   attested: { label: 'Archived, verified', tone: 'ok' },
+  revoked: { label: 'Archived, revoked', tone: 'off' },
   bundle_failed: { label: 'Archived, failed', tone: 'bad' },
   bundle_incomplete: { label: 'Archived, incomplete', tone: 'warn' },
   bundle_unverified: { label: 'Archived', tone: '' },
@@ -53,6 +55,12 @@ export const CT_GROUPS = [
     text: 'Obtained inside a gateway machine running approved code, as its archived evidence shows link by link.',
   },
   {
+    key: 'revoked',
+    title: 'Revoked',
+    statuses: ['revoked'],
+    text: 'Obtained inside a gateway machine, and revoked at the CA since, as when the version it ran is retired. Not to be trusted from then on, though most browsers do not check and still accept it until it expires.',
+  },
+  {
     key: 'listed',
     title: 'Listed with a reason',
     statuses: ['known'],
@@ -74,7 +82,7 @@ export function groupOf(s: CTStatus): CTGroupKey {
 
 /** What a summary line needs: totals, the certificates to flag, and the tone. */
 export function tallyCT(certs: CTCert[]): { total: number; by: Record<CTGroupKey, number>; alerts: CTCert[]; tone: Tone } {
-  const by = { attention: 0, verified: 0, listed: 0, wildcard: 0 } as Record<CTGroupKey, number>
+  const by = { attention: 0, verified: 0, revoked: 0, listed: 0, wildcard: 0 } as Record<CTGroupKey, number>
   for (const c of certs) by[groupOf(c.status)]++
   const alerts = certs.filter((c) => groupOf(c.status) === 'attention')
   const tone: Tone = alerts.some((c) => CT_STATUS[c.status].tone === 'bad') ? 'bad' : alerts.length ? 'warn' : 'ok'
@@ -91,6 +99,8 @@ export interface ArchivedCert {
   sha: string
   notAfter: string
   status: CertStatus
+  /** When its CA revoked it, if it has: also for a certificate whose status says something else. */
+  revokedAt?: string
 }
 
 /** The certificates of a domain as the site counts them: CT's, and the archive's that CT does not list. */
@@ -104,8 +114,10 @@ export interface CertView<A extends ArchivedCert> {
   pending: A[]
   /** Archived and no longer valid at `now`. */
   earlier: A[]
+  /** Every certificate that has not expired, the revoked ones included. */
   total: number
   verified: number
+  revoked: number
   attention: number
   tone: Tone
 }
@@ -119,15 +131,16 @@ export function certView<A extends ArchivedCert>(ct: CTCert[], archived: A[], no
   const expired = (c: A) => !!c.notAfter && Date.parse(c.notAfter) <= at
   const outside = archived.filter((c) => !inCT.has(c.sha))
   const pending = outside.filter((c) => !expired(c))
-  const pendingBad = pending.filter((c) => c.status !== 'attested')
-  const tones = [t.tone, ...pendingBad.map((c) => STATUS[c.status].tone)]
+  const pendingRevoked = pending.filter((c) => c.status === 'revoked')
+  const pendingBad = pending.filter((c) => c.status !== 'attested' && c.status !== 'revoked')
   return {
     ct: t,
     pending,
     earlier: outside.filter(expired),
     total: t.total + pending.length,
-    verified: t.by.verified + pending.length - pendingBad.length,
+    verified: t.by.verified + pending.length - pendingBad.length - pendingRevoked.length,
+    revoked: t.by.revoked + pendingRevoked.length,
     attention: t.alerts.length + pendingBad.length,
-    tone: tones.includes('bad') ? 'bad' : tones.includes('warn') ? 'warn' : 'ok',
+    tone: worstTone([t.tone, ...pendingBad.map((c) => resultOf(c.status, !!c.revokedAt).tone)]),
   }
 }

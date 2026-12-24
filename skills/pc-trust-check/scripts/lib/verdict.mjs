@@ -1,12 +1,27 @@
 // Generated from web/src/lib/verdict.ts by web/scripts/build-skill.mjs (pnpm skill). Do not edit.
 // What `pcverify cert -json` reports (client/certcheck.Document in 0g-pc-e2ee), and how
 // this site says it in plain words. Pure: runs at build time and in the browser alike.
+const TONE_RANK = { '': 0, off: 1, ok: 2, warn: 3, bad: 4 };
+/** The tone of several things together: the one that most needs a look. */
+export function worstTone(tones) {
+    return tones.reduce((w, t) => (TONE_RANK[t] > TONE_RANK[w] ? t : w), '');
+}
 export const STATUS = {
     attested: { label: 'Verified', tone: 'ok' },
+    revoked: { label: 'Revoked', tone: 'off' },
     attestation_incomplete: { label: 'Incomplete', tone: 'warn' },
     attestation_failed: { label: 'Failed', tone: 'bad' },
     no_record: { label: 'No evidence', tone: 'bad' },
 };
+/**
+ * A certificate's result as it is shown. Its status alone does not say that the CA has
+ * revoked a certificate whose evidence does not verify: `revoked` is only for one whose
+ * evidence does (§6.3). pcverify fails such a certificate even if it is just incomplete.
+ */
+export function resultOf(status, revoked) {
+    const st = STATUS[status];
+    return revoked && status !== 'revoked' ? { label: `${st.label}, revoked`, tone: 'bad' } : st;
+}
 export const STEP_OUTCOME = {
     pass: { label: 'pass', tone: 'ok' },
     fail: { label: 'fail', tone: 'bad' },
@@ -113,19 +128,34 @@ export function approvalBasis(a, label) {
     return `${verdict} in ${where}, record “${label || short(a.record_id)}”${back}`;
 }
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
-/** One sentence that says what a certificate's result means. */
+/** "on 2026-12-24 03:27 UTC (cessationOfOperation)": when the CA revoked it, and the reason it gives. */
+function revokedOn(rv) {
+    return [rv?.revoked_at ? `on ${fmtUTC(rv.revoked_at)}` : '', rv?.reason ? `(${rv.reason})` : ''].filter(Boolean).join(' ');
+}
+/** What a certificate's result means, in a sentence or two. */
 export function headline(c, labels) {
+    const revoked = c.revocation?.state === 'revoked';
+    if (revoked && c.status !== 'revoked')
+        return `${evidenceHeadline(c, labels)} Its CA has also revoked it, ${revokedOn(c.revocation)}.`;
+    return evidenceHeadline(c, labels);
+}
+function evidenceHeadline(c, labels) {
     const r = primaryRecord(c);
+    const code = codeLabel(r, labels);
+    const os = osLabel(r, labels);
+    const origin = `key was generated inside an Intel TDX trusted execution environment, on a machine running the published code version ${code || '(unnamed)'}${os ? ` on the OS image ${os}` : ''}.`;
     switch (c.status) {
-        case 'attested': {
-            const code = codeLabel(r, labels);
-            const os = osLabel(r, labels);
-            return `This certificate's key was generated inside an Intel TDX trusted execution environment, on a machine running the published code version ${code || '(unnamed)'}${os ? ` on the OS image ${os}` : ''}.`;
-        }
+        case 'attested':
+            return `This certificate's ${origin}`;
+        case 'revoked':
+            return `Its CA revoked this certificate ${revokedOn(c.revocation)}, so it is not to be trusted from then on. Its evidence still verifies: its ${origin}`;
         case 'no_record':
             return 'The archive holds no evidence for this certificate, so nothing shows it came from a trusted execution environment.';
         case 'attestation_failed':
         case 'attestation_incomplete': {
+            // The evidence passes, so what is missing is the CA's word (§6.4).
+            if (c.status === 'attestation_incomplete' && r?.outcome === 'pass')
+                return "The check is incomplete: the evidence verifies, but whether the CA has revoked this certificate could not be determined. Nothing was found that contradicts it.";
             const want = c.status === 'attestation_failed' ? 'fail' : 'incomplete';
             const i = r ? r.steps.findIndex((s) => s.outcome === want) : -1;
             const why = i >= 0 ? STEPS[i][want === 'fail' ? 'failed' : 'incomplete'] : '';
@@ -149,11 +179,6 @@ export function validityAt(r, t) {
     if (t > new Date(r.not_after))
         return 'after';
     return 'valid';
-}
-/** The worst of some statuses, in pcverify's order: failed or unrecorded, then incomplete. */
-export function worstStatus(s) {
-    const rank = { attested: 0, attestation_incomplete: 1, attestation_failed: 2, no_record: 2 };
-    return s.reduce((w, x) => (rank[x] > rank[w] ? x : w), 'attested');
 }
 /** The trust chain as a picture shows it: five links, each one or two of the six steps. */
 /**

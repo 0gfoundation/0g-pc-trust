@@ -23,6 +23,20 @@ export interface OnFileCert extends CTCert {
 export interface Archived {
   sha: string
   code: string
+  status: CertStatus
+  /** When its CA revoked it, if it has. */
+  revokedAt?: string
+}
+
+/** Whether a certificate's CA had revoked it by t. From then on it is not to be trusted, whatever its validity says. */
+export function revokedBy(c: { status: CertStatus; revokedAt?: string }, t: Date): boolean {
+  if (!c.revokedAt) return c.status === 'revoked'
+  return Date.parse(c.revokedAt) <= t.getTime()
+}
+
+/** Whether a certificate was good at t: its evidence verifies, and its CA had not revoked it. */
+function goodAt(c: { status: CertStatus; revokedAt?: string }, t: Date): boolean {
+  return (c.status === 'attested' || c.status === 'revoked') && !revokedBy(c, t)
 }
 
 /**
@@ -88,6 +102,12 @@ export interface AtTime<A extends Archived> {
   valid: OnFileCert[]
   /** Those obtained inside a gateway machine, each with its archived evidence. */
   gateway: { c: OnFileCert; archived: A }[]
+  /**
+   * Those of ours the CA had revoked by t, kept apart: the machines behind them had been
+   * retired, so they say nothing about what the gateway ran, but most browsers would
+   * still have accepted them.
+   */
+  revoked: { c: OnFileCert; archived: A }[]
   /** The rest, what needs attention first: anything holding one could have answered for the domain. */
   others: OnFileCert[]
   /** The versions the gateway certificates ran, each once, in the order first met. '' is a version not known. */
@@ -101,18 +121,20 @@ export function atTime<A extends Archived>(certs: OnFileCert[], archived: A[], t
   const bySha = new Map(archived.map((a) => [a.sha, a]))
   const valid = certs.filter((c) => validAt(c, t))
   const gateway: AtTime<A>['gateway'] = []
+  const revoked: AtTime<A>['revoked'] = []
   const others: OnFileCert[] = []
   for (const c of valid) {
     const a = shasOf(c)
       .map((s) => bySha.get(s))
       .find((x) => x)
-    if (a) gateway.push({ c, archived: a })
+    // Only one whose evidence verifies: a failing one stays in sight, revoked or not.
+    if (a) (a.status === 'revoked' && revokedBy(a, t) ? revoked : gateway).push({ c, archived: a })
     else others.push(c)
   }
   others.sort((x, y) => ORDER.indexOf(groupOf(x.status)) - ORDER.indexOf(groupOf(y.status)))
   const versions = [...new Set(gateway.map((g) => g.archived.code))]
   const start = historyStart(certs)
-  return { valid, gateway, others, versions, beforeHistory: !!start && t.getTime() < Date.parse(start) }
+  return { valid, gateway, revoked, others, versions, beforeHistory: !!start && t.getTime() < Date.parse(start) }
 }
 
 /** "15 wildcard, 2 listed": what the others are, by group, in the order a page shows groups. */
@@ -128,6 +150,7 @@ export function countByGroup(certs: CTCert[]): string {
 const GROUP_NOUN: Record<(typeof CT_GROUPS)[number]['key'], string> = {
   attention: 'needing attention',
   verified: 'with an archived key',
+  revoked: 'with a revoked key',
   listed: 'listed with a reason',
   wildcard: 'wildcard',
 }
@@ -148,12 +171,14 @@ export interface CertSummary {
   os: string
   appId: string
   instanceId: string
+  /** When its CA revoked it. Absent when it has not, or that is not known. */
+  revokedAt?: string
   /** The outcome of each link of the trust chain, in CHAIN's order. */
   links: StepOutcome[]
 }
 
 /** Changes when CheckData changes in a way an older reader would misread. */
-export const CHECK_DATA_FORMAT = 1
+export const CHECK_DATA_FORMAT = 2
 
 /**
  * Everything /check/ looks up, as the page embeds it and publishes it at
@@ -208,6 +233,15 @@ function outsideNotice(o: Outside, notBefore: string, notAfter: string): Notice[
   return [{ tone: 'warn', text: `${why}, so the request cannot have used it. Check the time or the fingerprint.` }]
 }
 
+/** Where t falls against the revocation of a certificate that was good until then. */
+function revocationNotice(t: Date | null, c: CertSummary): Notice[] {
+  if (!t || c.status !== 'revoked' || !c.revokedAt || outside(t, c.notBefore, c.notAfter)) return []
+  const when = fmtUTC(c.revokedAt)
+  return revokedBy(c, t)
+    ? [{ tone: 'warn', text: `By that time the CA had revoked this certificate (${when}), so a connection that used it should not have been trusted. Most browsers do not check, and accept it until it expires.` }]
+    : [{ tone: 'info', text: `That time is before the CA revoked this certificate (${when}), so it was still good then.` }]
+}
+
 /** The fingerprint is of a certificate archived from a gateway machine: its verdict speaks. */
 export interface ArchivedAnswer {
   kind: 'archived'
@@ -244,6 +278,8 @@ export interface AtTimeAnswer {
   valid: number
   /** The gateway certificates among them, with their archived evidence. */
   gateway: CertSummary[]
+  /** Gateway certificates the CA had revoked by t. Not in gateway, nor in versions. */
+  revoked: CertSummary[]
   /** The others, what needs attention first. */
   others: OnFileCert[]
   /** The versions the gateway certificates ran. '' is a version not known. */
@@ -262,6 +298,8 @@ export interface ArchivedAtAnswer {
   domain: string
   t: string
   valid: CertSummary[]
+  /** Those the CA had revoked by t. Not in valid. */
+  revoked: CertSummary[]
   tone: Tone
   headline: string
   text: string
@@ -298,7 +336,7 @@ export function lookup(data: CheckData, q: CheckQuery): Answer | null {
     if (hit) {
       const o = outside(q.t, hit.notBefore, hit.notAfter)
       const other: Notice[] = hit.env !== q.env ? [{ tone: 'info', text: `This certificate is for ${hit.domain} (${hit.env}), not the service you chose.` }] : []
-      return { kind: 'archived', env: q.env, domain, cert: hit, outside: o, notices: [...other, ...outsideNotice(o, hit.notBefore, hit.notAfter)] }
+      return { kind: 'archived', env: q.env, domain, cert: hit, outside: o, notices: [...other, ...outsideNotice(o, hit.notBefore, hit.notAfter), ...revocationNotice(q.t, hit)] }
     }
     if (found) return onFileAnswer(q, domain, found)
     return {
@@ -326,6 +364,11 @@ function onFileAnswer(q: CheckQuery, domain: string, found: { env: string; c: On
       // A certificate whose key is an archived one's, not archived itself.
       headline = 'This certificate has the key of a certificate obtained inside a gateway machine.'
       text = `It is not archived itself: ${c.reason || "its public key is an archived certificate's"}. Look that certificate up on Certificates.`
+      break
+    case 'revoked':
+      // Its precertificate alone is on file, or the build has no report of it.
+      headline = 'This certificate was obtained inside a gateway machine, and its CA has revoked it.'
+      text = `It is not to be trusted since. ${c.reason ?? ''}`.trim()
       break
     case 'listed':
       headline = 'This certificate was not obtained inside a gateway machine.'
@@ -358,6 +401,12 @@ function onFileAnswer(q: CheckQuery, domain: string, found: { env: string; c: On
   }
 }
 
+/** What the answers by time say about gateway certificates revoked by then, or ''. */
+function revokedSentence(n: number): string {
+  if (n === 0) return ''
+  return ` ${n} gateway ${plural(n, 'certificate', 'certificates')} that had not expired had been revoked at the CA by then: a connection that used ${plural(n, 'it', 'one')} should not have been trusted, though most browsers do not check.`
+}
+
 function atTimeAnswer(env: string, domain: string, t: Date, onFile: OnFileCert[], certs: CertSummary[], generatedAt: string): AtTimeAnswer {
   const r = atTime(
     onFile,
@@ -372,6 +421,7 @@ function atTimeAnswer(env: string, domain: string, t: Date, onFile: OnFileCert[]
     t: t.toISOString(),
     valid: r.valid.length,
     gateway: r.gateway.map((g) => g.archived),
+    revoked: r.revoked.map((g) => g.archived),
     others: r.others,
     versions: r.versions,
     historyStart: historyStart(onFile),
@@ -384,38 +434,51 @@ function atTimeAnswer(env: string, domain: string, t: Date, onFile: OnFileCert[]
       headline: `No certificate on file for ${domain} was valid at ${when}.`,
       text: `If that is within the last hour, it may not have been checked yet (results as of ${fmtUTC(generatedAt)}).`,
     }
-  const gwOk = r.gateway.length > 0 && r.gateway.every((g) => g.archived.status === 'attested')
+  const gwOk = r.gateway.length > 0 && r.gateway.every((g) => goodAt(g.archived, t))
   const bad = r.others.some((c) => CT_STATUS[c.status].tone === 'bad')
   const headline = r.gateway.length
     ? gwOk
       ? 'Whichever gateway machine served it, it verified.'
       : 'Not every gateway certificate valid then verified. A fingerprint tells which one you had.'
-    : 'No certificate from a gateway machine was valid then.'
+    : r.revoked.length
+      ? 'Every certificate from a gateway machine that was valid then had been revoked.'
+      : 'No certificate from a gateway machine was valid then.'
   const first = r.gateway.length
     ? `At ${when}, ${r.gateway.length} ${plural(r.gateway.length, 'certificate obtained inside a gateway machine was', 'certificates obtained inside gateway machines were')} valid for ${domain}. The gateway runs blue and green sides, each with its own certificate; a request that reached it was served by one of them.`
-    : `At ${when}, none of the certificates valid for ${domain} was obtained inside a gateway machine.`
+    : r.revoked.length
+      ? `At ${when}, no certificate obtained inside a gateway machine was in force for ${domain}.`
+      : `At ${when}, none of the certificates valid for ${domain} was obtained inside a gateway machine.`
   const rest = r.others.length
     ? ` ${r.others.length} other ${plural(r.others.length, 'certificate was', 'certificates were')} valid then (${countByGroup(r.others)}): a server holding one could have answered for ${domain} instead. The fingerprint of your connection tells which certificate it used.`
     : ''
-  return { ...base, tone: bad ? 'bad' : gwOk ? 'ok' : 'warn', headline, text: first + rest }
+  return { ...base, tone: bad ? 'bad' : gwOk ? 'ok' : 'warn', headline, text: first + revokedSentence(r.revoked.length) + rest }
 }
 
 function archivedAtAnswer(env: string, domain: string, t: Date, certs: CertSummary[], generatedAt: string): ArchivedAtAnswer {
-  const valid = certs.filter((c) => c.env === env && c.notBefore && new Date(c.notBefore) <= t && t <= new Date(c.notAfter))
-  const allOk = valid.length > 0 && valid.every((c) => c.status === 'attested')
+  const all = certs.filter((c) => c.env === env && c.notBefore && new Date(c.notBefore) <= t && t <= new Date(c.notAfter))
+  const revoked = all.filter((c) => c.status === 'revoked' && revokedBy(c, t))
+  const valid = all.filter((c) => !revoked.includes(c))
+  const allOk = valid.length > 0 && valid.every((c) => goodAt(c, t))
   const when = fmtUTC(t.toISOString())
-  const base = { kind: 'archived_at_time' as const, env, domain, t: t.toISOString(), valid }
-  if (valid.length === 0)
+  const base = { kind: 'archived_at_time' as const, env, domain, t: t.toISOString(), valid, revoked }
+  if (all.length === 0)
     return {
       ...base,
       tone: 'warn',
       headline: `No archived certificate for ${domain} was valid at ${when}.`,
       text: `If that is within the last hour, it may not have been checked yet (results as of ${fmtUTC(generatedAt)}).`,
     }
+  if (valid.length === 0)
+    return {
+      ...base,
+      tone: 'warn',
+      headline: 'Every archived certificate valid then had been revoked.',
+      text: `At ${when}, no archived certificate was in force for ${domain}.${revokedSentence(revoked.length)}`,
+    }
   return {
     ...base,
     tone: allOk ? 'ok' : 'warn',
     headline: allOk ? 'Whichever machine served it, it verified.' : 'Not every certificate valid then verified. A fingerprint tells which one you had.',
-    text: `At ${when}, ${valid.length} certificate${valid.length === 1 ? ' was' : 's were'} valid for ${domain}. The gateway runs blue and green sides, each with its own certificate; your connection used one of them.`,
+    text: `At ${when}, ${valid.length} certificate${valid.length === 1 ? ' was' : 's were'} valid for ${domain}. The gateway runs blue and green sides, each with its own certificate; your connection used one of them.${revokedSentence(revoked.length)}`,
   }
 }

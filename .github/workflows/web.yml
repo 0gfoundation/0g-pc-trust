@@ -51,7 +51,7 @@ permissions:
 env:
   # pcverify from github.com/0gfoundation/0g-pc-e2ee, pinned to a reviewed commit.
   # Change it only in a pull request: it decides every conclusion the site shows.
-  PCVERIFY_REF: ac604f0584a866ff80c5a0a92b91d987e0b073ce
+  PCVERIFY_REF: 150ad8a6799b089622cf082a5f0d28cb95a17fb7
 
 concurrency:
   group: web-${{ github.ref }}
@@ -104,7 +104,7 @@ jobs:
         run: go build -trimpath -o "$RUNNER_TEMP/pctrust-monitor" ./cmd/pctrust-monitor
       - name: Verify every archived certificate
         # One document per environment in web/src/lib/domains.json. Exit 1 (a
-        # certificate failed) and 3 (one is incomplete) are results the site shows;
+        # certificate failed or is revoked) and 3 (one is incomplete) are results the site shows;
         # anything else is a broken run, and the last deployment stays up.
         # GITHUB_TOKEN raises the rate limit of the release list mainnet's stand-in reads.
         working-directory: .
