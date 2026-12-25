@@ -23,7 +23,9 @@
     "undici": "8.14.1"
   },
   "devDependencies": {
-    "openai": "7.74.1"
+    "openai": "7.74.1",
+    "undici6": "npm:undici@6.29.2",
+    "undici7": "npm:undici@7.30.5"
   },
   "files": [
     "src",

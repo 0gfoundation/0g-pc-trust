@@ -13,10 +13,11 @@ import { crlUrls } from './x509.js';
 
 const MAX_CRL = 16 << 20; // Let's Encrypt's shards are a few hundred kB; a mass revocation makes one larger
 const FETCH_TIMEOUT_MS = 10_000;
-// For the response to begin, however many ways are tried. Well within a connection's connect
-// timeout (10 s in undici, less in some clients), so that a CA that does not answer is what
-// the refused connection reports, and not only that the check took too long.
+// For the response to begin. Well within a connection's connect timeout (10 s in undici, less
+// in some clients), so that a CA that does not answer is what the refused connection
+// reports, and not only that the check took too long.
 const ANSWER_TIMEOUT_MS = 3_000;
+const HEAD_START_MS = 250; // what a way to the CRL has before the next is tried beside it
 const CLOCK_SKEW_MS = 5 * 60_000; // a clock slightly behind the CA's
 const MAX_SIGNATURE_CHECKS = 100; // for one path, as crypto/x509 has it
 
@@ -297,47 +298,67 @@ function judge(der, url, leaf, issuer, ms) {
   return { state: 'not_revoked', url, ...dates, detail: `not on the CA's CRL (issued ${dates.thisUpdate}, next update by ${dates.nextUpdate})` };
 }
 
-// What judged(der) makes of the CRL, read by the first way of `ways` (functions like fetch)
-// that gets one it can decide by. Which way it came does not matter, since its signature is
-// checked, and a proxy can answer 200 with a page of its own or a CRL it kept too long. The
-// time is shared out, so that a way that is slow or silent leaves the next ones theirs.
+// What judged(der) makes of the CRL, read by whichever of `ways` (functions like fetch)
+// first gets one it can decide by. Which way it came does not matter, since its signature
+// is checked, and a proxy can answer 200 with a page of its own or a CRL it kept too long.
+// A way starts when the one before it has failed, or is slow, which does not end that one:
+// each has the whole time to answer, and the wait is not the sum of them.
 async function readAndJudge(url, ways, timeoutMs, judged) {
-  const until = performance.now() + Math.min(timeoutMs, FETCH_TIMEOUT_MS);
-  let forAnswers = Math.min(timeoutMs, ANSWER_TIMEOUT_MS);
-  let undecided;
+  const totalMs = Math.min(timeoutMs, FETCH_TIMEOUT_MS);
+  const until = performance.now() + totalMs;
+  const stop = new AbortController(); // the ways still trying once one has decided
   const found = [];
   const errors = [];
-  for (const [i, fetch] of ways.entries()) {
-    const began = performance.now();
-    const left = ways.length - i;
-    const answerMs = forAnswers / left;
-    let der;
+  let undecided;
+  let decided;
+  let end;
+  const ended = new Promise((resolve) => (end = resolve));
+  // Done when way i and those after it are, or one has decided.
+  const from = async (i) => {
+    if (i === ways.length || decided) return;
+    let next;
+    const goOn = () => (next ??= from(i + 1));
+    let timer = setTimeout(goOn, HEAD_START_MS);
+    const answered = () => {
+      clearTimeout(timer);
+      timer = setTimeout(goOn, Math.min(ANSWER_TIMEOUT_MS, totalMs / 3)); // it reads now: let it, unless it stalls
+    };
     try {
-      der = await get(url, fetch, answerMs, Math.max(1, (until - began) / left));
+      const r = judged(await get(url, ways[i], stop.signal, ANSWER_TIMEOUT_MS, until - performance.now(), answered));
+      if (r.state !== 'unknown') {
+        decided ??= r;
+        return end();
+      }
+      undecided = { ...undecided, ...r };
+      found.push(r.detail);
     } catch (e) {
-      errors.push(e.cause?.message || e.message);
+      errors.push(innermost(e));
+    } finally {
+      clearTimeout(timer);
     }
-    forAnswers -= Math.min(performance.now() - began, answerMs);
-    if (!der) continue;
-    const r = judged(der);
-    if (r.state !== 'unknown') return r;
-    undecided = { ...undecided, ...r };
-    found.push(r.detail);
-  }
+    await goOn();
+  };
+  await Promise.race([ended, from(0)]);
+  stop.abort();
+  if (decided) return decided;
   const why = [...new Set(found)];
   if (errors.length > 0) why.push(`CRL not obtained from ${url}: ${[...new Set(errors)].join('; then ')}`);
   return { ...undecided, state: 'unknown', url, detail: why.join('; ') };
 }
 
-async function get(url, fetch, answerMs, totalMs) {
+// fetch wraps what went wrong, twice where a proxy refuses to tunnel.
+const innermost = (e) => (e.cause && innermost(e.cause)) || e.message || e.code;
+
+async function get(url, fetch, signal, answerMs, totalMs, answered) {
   const stop = new AbortController();
-  const after = (ms) => setTimeout(() => stop.abort(new Error('timed out')), ms);
+  const after = (ms) => setTimeout(() => stop.abort(new Error('timed out')), Math.max(ms, 1));
   const total = after(totalMs);
   const answer = after(answerMs);
   try {
     // A redirect is not followed: the certificate names this address, nobody else.
-    const res = await fetch(url, { redirect: 'manual', signal: stop.signal });
-    clearTimeout(answer); // it answers: a slow connection has longer
+    const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.any([signal, stop.signal]) });
+    clearTimeout(answer);
+    answered();
     return await bodyOf(res);
   } finally {
     clearTimeout(answer);
@@ -363,8 +384,8 @@ async function bodyOf(res) {
 /**
  * Whether the CA has revoked a certificate. chain is its certificate file, as DER, leaf
  * first; the rest may complete its path to one of roots, or to one of the certificates in
- * ca, PEM texts. ways are the functions like fetch to read the CRL with, tried in turn
- * until one gets a CRL that decides.
+ * ca, PEM texts. ways are the functions like fetch to read the CRL with, each tried when
+ * those before it have not got one that decides, or not yet.
  * Never throws: what cannot be decided is 'unknown', which is not a pass.
  *
  * Returns { state, detail, url?, revokedAt?, reason?, thisUpdate?, nextUpdate? }, state

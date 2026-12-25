@@ -14,27 +14,10 @@ after it, so on_tls must keep to the deadline itself."""
 
 import base64
 import socket
-import threading
 import time
-from concurrent.futures import Future
 from concurrent.futures import TimeoutError as _WaitTimeout
 
-
-def run_apart(fn, name: str) -> Future:
-    """fn() in a thread of its own, which does not keep the process from ending."""
-    fut: Future = Future()
-
-    def run():
-        try:
-            fut.set_result(fn())
-        except BaseException as e:
-            fut.set_exception(e)
-
-    try:
-        threading.Thread(target=run, name=name, daemon=True).start()
-    except RuntimeError:  # no more threads: here, then
-        run()
-    return fut
+from .._util import run_apart
 
 
 def _tls_args(args, kwargs):

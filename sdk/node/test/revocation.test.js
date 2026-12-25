@@ -5,10 +5,14 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { X509Certificate } from 'node:crypto';
+import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import tls from 'node:tls';
 import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
+import * as undici6 from 'undici6';
+import * as undici7 from 'undici7';
 import { checkRevocation, defaultRoots } from '../src/attest/crl.js';
 import { fetchCollateral } from '../src/attest/dcap.js';
 import { directFetch } from '../src/attest/fetch.js';
@@ -98,17 +102,58 @@ test('a way that does not get a CRL that decides leaves it to the next', async (
   const { nextUpdate } = await check(c, null, { ways: [stale] });
   for (const ways of [[page, stale], [stale, page]]) assert.equal((await check(c, null, { ways })).nextUpdate, nextUpdate);
 
-  // One that does not answer, or answers and then stalls, has only its share of the time.
+  // One that does not answer, or answers and then stalls, does not hold up the next.
   const slow = from(await serve((req, res) => setTimeout(() => res.end(der(c.crl)), 200)));
   const silent = from(await serve(() => {}));
   const stalling = from(await serve((req, res) => res.writeHead(200).write('x')));
+  const t0 = performance.now();
   const got = await Promise.all([check(c, null, { ways: [silent, slow] }), check(c, null, { ways: [stalling, slow], timeoutMs: 1000 })]);
   for (const r of got) assert.equal(r.state, 'revoked', r.detail);
+  assert.ok(performance.now() - t0 < 1500);
+});
+
+test('a slow way has the whole time to answer, whatever other ways there are', async () => {
+  const c = byName('listed, reason 1');
+  const slow = from(await serve((req, res) => setTimeout(() => res.end(der(c.crl)), 1800)));
+  const silent = from(await serve(() => {}));
+  const fails = async () => Promise.reject(new Error('refused'));
+  const got = await Promise.all([[slow, fails, fails], [slow, silent, silent], [silent, slow, fails], [silent, silent, slow]].map((ways) => check(c, null, { ways })));
+  for (const r of got) assert.equal(r.state, 'revoked', r.detail);
+  const t0 = performance.now();
+  const none = await check(c, null, { ways: [silent, silent, silent] });
+  assert.match(none.detail, /: timed out$/);
+  assert.ok(performance.now() - t0 < 4000);
+});
+
+test('the next way is not asked while one that answers is being read', async () => {
+  const c = byName('listed, reason 1');
+  const body = der(c.crl);
+  const slow = from(await serve((req, res) => {
+    res.writeHead(200).write(body.subarray(0, 100));
+    setTimeout(() => res.end(body.subarray(100)), 600);
+  }));
+  let asked = false;
+  const next = async () => ((asked = true), Promise.reject(new Error('refused')));
+  assert.equal((await check(c, null, { ways: [slow, next] })).state, 'revoked');
+  assert.equal(asked, false);
+});
+
+test('once one way has decided, the others are ended', async () => {
+  const c = byName('listed, reason 1');
+  const ended = [];
+  const waiting = (begin) => async (req, res) => (ended.push(once(res, 'close', { signal: AbortSignal.timeout(2000) })), begin(res));
+  const silent = from(await serve(waiting(() => {})));
+  const stalling = from(await serve(waiting((res) => res.writeHead(200).write('x'))));
+  const good = async () => new Response(der(c.crl));
+  for (const way of [silent, stalling]) assert.equal((await check(c, null, { ways: [way, good], timeoutMs: 1500 })).state, 'revoked');
+  const t0 = performance.now();
+  assert.equal((await Promise.all(ended)).length, 2);
+  assert.ok(performance.now() - t0 < 500);
 });
 
 // Next.js 14 replaces globalThis.fetch with one that keeps what it read, on disk, whatever
 // the method, and in places against cache: 'no-store'.
-test("nothing is read with a replaced globalThis.fetch, but Node's still serves another undici's global dispatcher", async () => {
+test("nothing is read with a replaced globalThis.fetch, whichever undici's global dispatcher is set", async () => {
   const c = byName('not listed');
   const native = globalThis.fetch;
   const legacy = Symbol.for('undici.globalDispatcher.1');
@@ -128,12 +173,47 @@ test("nothing is read with a replaced globalThis.fetch, but Node's still serves 
     assert.doesNotMatch((await checkRevocation(c.chain.map(der), { roots: c.roots.map((r) => new X509Certificate(der(r))), now: Date.parse(now) })).detail, /globalThis/);
     await assert.rejects(fetchReleases({ repo: 'x/y', timeoutMs: 1 }), (e) => !/globalThis/.test(e.message));
 
-    // As undici 7's setGlobalDispatcher leaves it.
-    let init;
-    globalThis.fetch = (url, i) => ((init = i), native(url, i));
-    globalThis[legacy] = { dispatch: (opts, handler) => (handler.onError(new Error('its dispatcher')), true) };
-    await assert.rejects(directFetch(base), (e) => e.cause.message === 'its dispatcher');
-    assert.equal(init.cache, 'no-store');
+    // An application's undici 6 or 7 with a global dispatcher of its own: that is used.
+    for (const [name, undici] of Object.entries({ undici6, undici7 })) {
+      const used = [];
+      class Its extends undici.Agent {
+        dispatch(opts, handler) {
+          used.push(opts.method);
+          return super.dispatch(opts, handler);
+        }
+      }
+      undici.setGlobalDispatcher(new Its());
+      const zeros = Buffer.alloc(3 << 20);
+      let sent = 0;
+      let closed;
+      const its = await serve(async (req, res) => {
+        if (req.url === '/gzip') return res.writeHead(200, 'Fine', { 'content-encoding': 'gzip', 'x-a': 'é' }).end(gzipSync(zeros));
+        if (req.url === '/echo') return req.pipe(res);
+        if (req.url === '/moved') return res.writeHead(302, { location: '/echo' }).end();
+        if (req.url === '/cut') return res.writeHead(200, { 'content-length': 9 }).write('x', () => res.destroy());
+        if (req.url === '/silent') return (closed = once(res, 'close', { signal: AbortSignal.timeout(2000) }));
+        while (!res.destroyed && sent < 64) if ((sent++, !res.write(zeros.subarray(0, 1 << 20)))) await Promise.race([once(res, 'drain'), once(res, 'close')]);
+        res.end();
+      });
+      const at = (path, init) => directFetch(`http://localhost:${its}${path}`, init);
+      const r = await at('/gzip');
+      assert.deepEqual([r.status, r.statusText, r.headers.get('x-a')], [200, 'Fine', 'é'], name);
+      assert.ok(Buffer.from(await r.arrayBuffer()).equals(zeros));
+      assert.equal(await (await at('/echo', { method: 'POST', body: '{"id":1}' })).text(), '{"id":1}');
+      assert.equal((await at('/moved', { redirect: 'manual' })).status, 302);
+      await assert.rejects(at('/cut').then((r) => r.text()));
+      await assert.rejects(at('/silent', { signal: AbortSignal.timeout(100) }), { name: 'TimeoutError' });
+      await closed;
+      const unread = await at('/endless');
+      await new Promise((r) => setTimeout(r, 300));
+      assert.ok(sent < 40, `${name}: ${sent} MB taken in, unread`); // what sockets hold, and no more
+      await unread.body.cancel();
+      sent = 0;
+      const endless = await check(c, (url, init) => at('/endless', init));
+      assert.match(endless.detail, /larger than/);
+      assert.ok(sent < 64, `${name}: ${sent} MB sent`);
+      assert.deepEqual(used, ['GET', 'POST', 'GET', 'GET', 'GET', 'GET', 'GET']);
+    }
   } finally {
     globalThis.fetch = native;
     globalThis[legacy] = had;

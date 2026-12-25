@@ -173,9 +173,9 @@ function gatewayAgent(wrap, { ca, proxy, ...agentOptions } = {}) {
 }
 
 /**
- * The ways to the CA's CRL behind `proxy`, to try in turn. Its address is plain http, which
- * a proxy is asked to forward, as is usual, and then to tunnel (CONNECT), which is all some
- * proxies do. HTTP_PROXY is the variable for it. Where the environment sets only
+ * The ways to the CA's CRL behind `proxy`, in the order to try them. Its address is plain
+ * http, which a proxy is asked to forward, as is usual, and then to tunnel (CONNECT), which
+ * is all some proxies do. HTTP_PROXY is the variable for it. Where the environment sets only
  * HTTPS_PROXY, some networks let http out directly and others mean that proxy for
  * everything: it is tried first (it answers, where a firewall says nothing), then the
  * direct way. (For a host in NO_PROXY each of these is direct.)
