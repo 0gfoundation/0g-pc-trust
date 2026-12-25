@@ -3,21 +3,26 @@ with the CA that issued it (0g-pc-e2ee protocol/GATEWAY-EVIDENCE.md §6.4; a por
 client/evidence/crl.go). sdk/testdata/revocation holds what pcverify concludes case by
 case, and this must conclude the same."""
 
+import contextlib
 import datetime
 import functools
+import hashlib
+import ssl
 import time
-import warnings
 from collections import defaultdict
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-import certifi
 from cryptography import x509
-from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.x509.oid import ExtensionOID, SignatureAlgorithmOID
 
 MAX_CRL = 16 << 20  # Let's Encrypt's shards are a few hundred kB; a mass revocation makes one larger
 FETCH_TIMEOUT = 10.0
+# For the response to begin, however many ways are tried. Well within a connection's connect
+# timeout (5 s in OpenAI's client), so that a CA that does not answer is what the refused
+# connection reports, and not only that the check took too long.
+ANSWER_TIMEOUT = 3.0
 CLOCK_SKEW = datetime.timedelta(minutes=5)  # a clock slightly behind the CA's
 MAX_SIGNATURE_CHECKS = 100  # for one path, as crypto/x509 has it
 
@@ -79,14 +84,25 @@ def issuing_ca(leaf, intermediates, roots, now):
     Verifying the leaf's signature is not enough to name the issuer: whoever writes the
     certificate file can put in it a certificate with the CA's name and public key but not
     its right to sign CRLs, or another key the same signature verifies under. A path to a
-    root holds only certificates a CA issued."""
+    root holds only certificates a CA issued.
+
+    roots are DER, and only those that bear a name on the path are parsed: `cryptography`
+    warns of each old root whose serial number RFC 5280 no longer allows, and a library
+    cannot silence that without changing the warnings of the whole process."""
     if not _valid_at(leaf, now):
         return None
-    fp = functools.cache(lambda c: c.fingerprint(hashes.SHA256()))
-    trusted = {fp(c) for c in roots}
-    candidates = defaultdict(list)
-    for c in [*roots, *intermediates]:
-        candidates[c.subject].append(c)
+    trusted = dict.fromkeys(roots)
+    der = functools.cache(lambda c: c.public_bytes(Encoding.DER))
+    by_subject = defaultdict(list)
+    for c in intermediates:
+        by_subject[c.subject].append(c)
+
+    @functools.cache
+    def named(name):
+        encoded = name.public_bytes()
+        found = [c for c in map(_load, (r for r in trusted if encoded in r)) if c is not None and c.subject == name]
+        return [*found, *by_subject.get(name, ())]
+
     seen, checks = set(), 0
     # Breadth first, so a certificate is first met with the fewest CAs below it, which is
     # when its path length constraint allows most.
@@ -94,8 +110,8 @@ def issuing_ca(leaf, intermediates, roots, now):
     while level:
         above = []
         for cert, first in level:
-            for c in candidates.get(cert.issuer, ()):
-                if fp(c) in seen or not _valid_at(c, now):
+            for c in named(cert.issuer):
+                if der(c) in seen or not _valid_at(c, now):
                     continue
                 bc, ku = _extension(c, x509.BasicConstraints), _extension(c, x509.KeyUsage)
                 if not (bc and bc.ca) or (ku and not ku.key_cert_sign):
@@ -105,47 +121,53 @@ def issuing_ca(leaf, intermediates, roots, now):
                     return None
                 if not _signed_by(cert, c) or (bc.path_length is not None and below > bc.path_length):
                     continue
-                if fp(c) in trusted:
+                if der(c) in trusted:
                     return first or c
-                seen.add(fp(c))
+                seen.add(der(c))
                 above.append((c, first or c))
         level, below = above, below + 1
     return None
 
 
-def _load(ders) -> list:
-    out = []
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")  # old roots with a serial number RFC 5280 no longer allows
-        for der in ders:
-            try:
-                c = x509.load_der_x509_certificate(der)
-                _ = c.extensions, c.subject, c.issuer
-            except Exception:
-                continue  # a root that does not parse vouches for nothing
-            out.append(c)
-    return out
+def _load(der: bytes):
+    try:
+        c = x509.load_der_x509_certificate(der)
+        _ = c.extensions, c.subject, c.issuer
+    except Exception:
+        return None  # a root that does not parse vouches for nothing
+    return c
 
 
 @functools.cache
-def _mozilla_roots() -> tuple:
-    import ssl
+def _mozilla_roots() -> tuple[tuple[bytes, ...], str | None]:
+    import certifi
 
     with open(certifi.where(), encoding="ascii", errors="ignore") as f:
         text = f.read()
-    begin, end = ssl.PEM_HEADER, ssl.PEM_FOOTER
-    blocks = [begin + b.split(end)[0] + end for b in text.split(begin)[1:]]
-    return tuple(_load(ssl.PEM_cert_to_DER_cert(b) for b in blocks))
+    blocks, ders = text.split(ssl.PEM_HEADER)[1:], []
+    for block in blocks:
+        with contextlib.suppress(ValueError):
+            der = ssl.PEM_cert_to_DER_cert(ssl.PEM_HEADER + block.split(ssl.PEM_FOOTER)[0] + ssl.PEM_FOOTER)
+            if _is_one_element(der):  # base64 decoding skips what is not base64
+                ders.append(der)
+    if not blocks or len(ders) < len(blocks):
+        return tuple(ders), f"{certifi.where()} is damaged: {len(ders)} of {len(blocks)} certificates can be read"
+    return tuple(ders), None
 
 
-def trusted_roots(ctx=None) -> list:
-    """The roots a certificate may chain to: Mozilla's, and those ctx (an SSLContext) has
-    loaded. A context that leaves verification to the platform may not list any."""
+def trusted_roots(ctx=None) -> tuple[list[bytes], str | None]:
+    """The roots a certificate may chain to, as DER: Mozilla's, and those ctx (an
+    SSLContext) has loaded. A context that leaves verification to the platform may not list
+    any. Second, what kept Mozilla's from being read, all of them, if anything did."""
     try:
         own = ctx.get_ca_certs(binary_form=True) if ctx is not None else []
     except Exception:
         own = []
-    return [*_mozilla_roots(), *_load(own)]
+    try:
+        mozilla, problem = _mozilla_roots()
+    except Exception as e:
+        mozilla, problem = (), str(e)
+    return [*mozilla, *own], problem and f"Mozilla's roots could not be read from the certifi package: {problem}"
 
 
 # ---- the CRL ----
@@ -198,6 +220,10 @@ def _reason(entry) -> str:
         return "unrecognized"  # a code RFC 5280 does not define: revoked all the same
 
 
+def _is_one_element(der: bytes) -> bool:
+    return der[:1] == b"\x30" and len(der) > 2 and _first_element(der + b"\0") == der
+
+
 def _first_element(der: bytes) -> bytes:
     """der without what follows its first element, which nothing signs and pcverify does not read."""
     if len(der) < 2:
@@ -247,41 +273,50 @@ def _judge(der: bytes, url: str, leaf, issuer, now) -> Revocation:
     return Revocation("not_revoked", f"not on the CA's CRL (issued {_iso(this)}, next update by {_iso(nxt)})", url, **dates)
 
 
+@dataclass
+class Limit:
+    """The time.monotonic() by which what a client is doing must be done."""
+
+    at: float
+
+
 def _download(ways: list, url: str, timeout: float) -> bytes:
-    """By the first way that gets it, each with a share of the time that is left. Which way
-    it came does not matter: its signature is checked."""
-    until, errors = time.monotonic() + timeout, []
-    for i, client_until in enumerate(ways):
+    """By the first way that gets it, each with a share of the time there is for an answer.
+    Which way it came does not matter: its signature is checked."""
+    start, errors = time.monotonic(), []
+    for i, client_within in enumerate(ways):
         now = time.monotonic()
-        share = max(until - now, 0) / (len(ways) - i)
+        limit = Limit(now + max(start + min(ANSWER_TIMEOUT, timeout) - now, 0) / (len(ways) - i))
         try:
-            with client_until(now + share) as client:
-                return _get(client, url, share)
+            with client_within(limit) as client:
+                return _get(client, url, limit, start + timeout)
         except Exception as e:
             errors.append(str(e) or type(e).__name__)
     raise RuntimeError("; then ".join(dict.fromkeys(errors)))
 
 
-def _get(client, url: str, timeout: float) -> bytes:
+def _get(client, url: str, limit: Limit, until: float) -> bytes:
+    timeout = max(until - time.monotonic(), 0.001)
     # A redirect is not followed: the certificate names this address, nobody else.
     with client.stream("GET", url, headers={"accept-encoding": "identity"}, timeout=timeout, follow_redirects=False) as res:
         if res.status_code != 200:
-            raise RuntimeError(f"GET {url} returned {res.status_code}")
+            raise RuntimeError(f"status {res.status_code}")
+        limit.at = until  # it answers: a slow connection has the rest of the time
         buf = bytearray()
         for chunk in res.iter_bytes():
             buf += chunk
             if len(buf) > MAX_CRL:
-                raise RuntimeError(f"GET {url}: larger than {MAX_CRL} bytes")
+                raise RuntimeError(f"larger than {MAX_CRL} bytes")
         return bytes(buf)
 
 
-def check_revocation(chain: list[bytes], *, ways_for, roots: list, now: datetime.datetime | None = None,
+def check_revocation(chain: list[bytes], *, ways_for, roots, now: datetime.datetime | None = None,
                      timeout: float = FETCH_TIMEOUT) -> Revocation:
     """Whether the CA has revoked a certificate. chain is its certificate file, as DER,
-    leaf first; the rest may complete its path to one of roots. ways_for(url)
-    gives the ways to fetch the CRL, tried in turn: each a function giving a client
-    (httpx's or httpx2's) that ends everything it does by the time.monotonic() it is given,
-    headers included. It is asked only for a certificate that chains to a trusted root:
+    leaf first; the rest may complete its path to one of roots(), which returns what
+    trusted_roots does. ways_for(url) gives the ways to fetch the CRL, tried in turn: each
+    a function giving a client (httpx's or httpx2's) that ends everything it does within the
+    Limit it is given, headers included. It is asked only for a certificate that chains to a trusted root:
     anyone else's names any address it likes. Never raises: what cannot be decided is
     'unknown'."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
@@ -293,13 +328,15 @@ def check_revocation(chain: list[bytes], *, ways_for, roots: list, now: datetime
         url = _crl_url(leaf)
         if url is None:
             return Revocation("unknown", "the certificate names no CRL distribution point")
-        issuer = issuing_ca(leaf, rest, roots, now)
+        trusted, problem = roots()
+        issuer = issuing_ca(leaf, rest, trusted, now)
         if issuer is None:
-            return Revocation("unknown", "CRL not fetched: the certificate does not chain to a trusted CA", url)
+            why = f" ({problem})" if problem else ""
+            return Revocation("unknown", f"CRL not fetched: the certificate does not chain to a trusted CA{why}", url)
         try:
             der = _download(ways_for(url), url, min(timeout, FETCH_TIMEOUT))
         except Exception as e:
-            return Revocation("unknown", f"CRL not obtained: {e}", url)
+            return Revocation("unknown", f"CRL not obtained from {url}: {e}", url)
         return _judge(der, url, leaf, issuer, now)
     except Exception as e:
         return Revocation("unknown", f"the revocation check could not be made: {e}", url)

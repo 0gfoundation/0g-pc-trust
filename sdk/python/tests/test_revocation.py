@@ -8,16 +8,20 @@ import datetime
 import importlib
 import json
 import socket
+import ssl
 import threading
 import time
+import warnings
 
+import certifi
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from e2ee import REPO_ROOT
 from servers import CA, Gateway
 
-from pc_gateway_verify.attest.crl import Revocation, check_revocation, trusted_roots
+from pc_gateway_verify.attest import crl
+from pc_gateway_verify.attest.crl import Limit, Revocation, check_revocation, trusted_roots
 from pc_gateway_verify.gateway import _hooks, live
 from pc_gateway_verify.gateway.errors import GatewayNotAttested
 from pc_gateway_verify.gateway.live import GatewayVerifier, LiveResult, live_status
@@ -38,8 +42,7 @@ def ders(v):
 
 
 def check(c, ways_for, **kw):
-    roots = [x509.load_der_x509_certificate(b) for b in ders(c["roots"])]
-    return check_revocation(ders(c["chain"]), ways_for=ways_for, roots=roots, now=NOW, **kw)
+    return check_revocation(ders(c["chain"]), ways_for=ways_for, roots=lambda: (ders(c["roots"]), None), now=NOW, **kw)
 
 
 @pytest.mark.parametrize("lib_name", ["httpx", "httpx2"])
@@ -54,7 +57,7 @@ def test_the_same_conclusion_as_pcverify(name, lib_name):
 
     # follow_redirects: the check does not follow one, whatever the client does.
     with lib.Client(transport=lib.MockTransport(answer), follow_redirects=True) as client:
-        got = check(c, lambda url: [lambda until: contextlib.nullcontext(client)])
+        got = check(c, lambda url: [lambda limit: contextlib.nullcontext(client)])
     want = c["want"]
     assert got.state == DIVERGES.get(name, want["state"]), got.detail
     assert got.detail
@@ -119,7 +122,7 @@ def test_a_host_with_many_dead_addresses_does_not_extend_the_time(monkeypatch):
 
     t0 = time.monotonic()
     with pytest.raises(TimeoutError):
-        _hooks._BoundedBackend(Inner(), t0 + 0.4).connect_tcp("crl.example", 80, timeout=0.4)
+        _hooks._BoundedBackend(Inner(), Limit(t0 + 0.4)).connect_tcp("crl.example", 80, timeout=0.4)
     assert len(tried) == 8, "each gets a share of the time"
     assert time.monotonic() - t0 < 1
 
@@ -149,17 +152,102 @@ def test_a_file_full_of_certificates_named_like_the_ca_is_given_up_on():
     assert time.monotonic() - t0 < 3
 
 
+def test_a_slow_connection_has_longer_than_a_silent_ca(monkeypatch):
+    monkeypatch.setattr(crl, "ANSWER_TIMEOUT", 0.3)
+    c = CASES["not listed"]
+    body = base64.b64decode(c["crl"])
+
+    def slow(s):
+        s.sendall(b"HTTP/1.1 200 OK\r\ncontent-length: %d\r\n\r\n" % len(body) + body[:100])
+        time.sleep(0.8)
+        s.sendall(body[100:])
+
+    with raw_server(slow) as srv:
+        got = check(c, through(srv.getsockname()[1]))
+    assert got.state == "not_revoked", got
+
+
+def test_a_name_that_does_not_resolve_does_not_extend_the_time(monkeypatch):
+    monkeypatch.setattr(_hooks.socket, "getaddrinfo", lambda *a, **kw: time.sleep(1.5))
+    t0 = time.monotonic()
+    got = check(CASES["not listed"], GatewayVerifier(trust_env=False)._crl_ways, timeout=0.3)
+    assert got.state == "unknown" and "crl.example did not resolve in time" in got.detail
+    assert time.monotonic() - t0 < 1
+
+
+def subjects(ders):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return {x509.load_der_x509_certificate(d).subject.rfc4514_string() for d in ders}
+
+
 def test_the_roots_are_mozillas_and_the_contexts():
     ca = CA()
-    subjects = {r.subject.rfc4514_string() for r in trusted_roots(ca.client_context())}
-    assert any("ISRG Root X1" in s for s in subjects)
-    assert ca.cert.subject.rfc4514_string() in subjects
+    roots, problem = trusted_roots(ca.client_context())
+    assert problem is None
+    assert any("ISRG Root X1" in s for s in subjects(roots))
+    assert ca.cert.subject.rfc4514_string() in subjects(roots)
 
     class Platform:  # a context that leaves verification to the platform
         def get_ca_certs(self, binary_form=False):
             raise NotImplementedError
 
-    assert len(trusted_roots(Platform())) > 50
+    assert len(trusted_roots(Platform())[0]) > 50
+
+
+def test_the_processs_warnings_are_left_alone(monkeypatch):
+    # Mozilla's bundle and the system's hold roots `cryptography` warns of. Silencing that
+    # with warnings.catch_warnings, which is not thread-safe, can leave a program that runs
+    # two checks at once without warnings for good.
+    c = CASES["listed, reason 5"]
+    fetch = through(1)
+
+    def roots():
+        found, problem = trusted_roots(ssl.create_default_context())
+        return [*found, *ders(c["roots"])], problem
+
+    with warnings.catch_warnings(record=True) as emitted:
+        warnings.simplefilter("always")
+        with monkeypatch.context() as m:
+            for name in ("catch_warnings", "simplefilter", "filterwarnings", "resetwarnings"):
+                m.setattr(warnings, name, lambda *a, _name=name, **kw: pytest.fail(f"warnings.{_name} called"))
+            got = check_revocation(ders(c["chain"]), ways_for=fetch, roots=roots, now=NOW)
+    assert "CRL not obtained" in got.detail, got  # so a path was found
+    assert not [w for w in emitted if "serial" in str(w.message)]
+
+
+@pytest.fixture
+def certifi_holds(monkeypatch, tmp_path):
+    def holds(content):
+        path = tmp_path / "cacert.pem"
+        if content is not None:
+            path.write_bytes(content)
+        monkeypatch.setattr(certifi, "where", lambda: str(path))
+        crl._mozilla_roots.cache_clear()
+
+    yield holds
+    crl._mozilla_roots.cache_clear()
+
+
+@pytest.mark.parametrize("content", [None, b"", b"\xff not a bundle", b"-----BEGIN CERTIFICATE-----\n!\n-----END CERTIFICATE-----\n"])
+def test_a_certifi_bundle_that_cannot_be_read_is_named_and_the_contexts_roots_still_count(certifi_holds, content):
+    certifi_holds(content)
+    ca, c = CA(), CASES["not listed"]
+    roots, problem = trusted_roots(ca.client_context())
+    assert ca.cert.subject.rfc4514_string() in subjects(roots)
+    assert "certifi" in problem
+    got = check_revocation(ders(c["chain"]), ways_for=through(1), roots=trusted_roots, now=NOW)
+    assert got.state == "unknown" and "does not chain to a trusted CA (Mozilla's roots could not be read from the certifi package" in got.detail
+
+
+def test_a_damaged_certificate_in_certifis_bundle_is_told_and_the_others_count(certifi_holds):
+    with open(certifi.where(), "rb") as f:
+        good = f.read()
+    head = b"-----BEGIN CERTIFICATE-----\n"
+    total = good.count(head)
+    certifi_holds(good.replace(head + b"MII", head + b"MII****", 1).replace(head + b"MII", head + b"M", 1))
+    roots, problem = trusted_roots()
+    assert len(roots) in (total - 1, total - 2) and f"{len(roots)} of {total} certificates can be read" in problem
 
 
 def rc(state):
@@ -201,7 +289,7 @@ def crl_of(ca, *revoked):
 
 
 @pytest.mark.parametrize("lib_name", ["httpx", "httpx2"])
-def test_the_verifier_refuses_a_revoked_certificate(tmp_path, monkeypatch, lib_name):
+def test_the_verifier_refuses_a_revoked_certificate(tmp_path, monkeypatch, certifi_holds, lib_name):
     lib = importlib.import_module(lib_name)
     ca = CA()
     crl_server = Gateway([], routes={}).start(plain=True)
@@ -226,7 +314,7 @@ def test_the_verifier_refuses_a_revoked_certificate(tmp_path, monkeypatch, lib_n
         assert ei.value.result.revocation.reason == "keyCompromise"
         del crl_server.routes["/ca.crl"]
         crl_server.routes["/ca.crl"] = (503, b"")
-        with pytest.raises(GatewayNotAttested, match=r"\(attestation_incomplete\): whether its CA revoked it is not known: CRL not obtained: .*503"):
+        with pytest.raises(GatewayNotAttested, match=r"\(attestation_incomplete\): whether its CA revoked it is not known: CRL not obtained from http://127.0.0.1.*: status 503"):
             v.ensure("localhost", served.sha256)
         # Neither verdict was kept: once the CA answers that it is not revoked, it passes.
         crl_server.routes["/ca.crl"] = (200, crl_of(ca, serial + 1))
@@ -234,6 +322,23 @@ def test_the_verifier_refuses_a_revoked_certificate(tmp_path, monkeypatch, lib_n
         assert r.status == "attested" and r.revocation.state == "not_revoked"
         n = len(crl_server.requests)
         assert v.ensure("localhost", served.sha256) is r and len(crl_server.requests) == n, "an attested verdict is reused"
+
+        # certifi's bundle is missing: the client's own roots still lead to the CA.
+        certifi_holds(None)
+        v._cache.clear()
+        assert v.ensure("localhost", served.sha256).status == "attested"
+
+        # A CA that does not answer is what the refusal names, within the 5 s OpenAI's client
+        # allows a connection, though the rest of the check takes half of that.
+        def slowly(**kw):
+            time.sleep(2.5)
+            return record
+
+        monkeypatch.setattr(live, "verify_record", slowly)
+        v._cache.clear()
+        crl_server.delays["/ca.crl"] = 4
+        with pytest.raises(GatewayNotAttested, match="known: CRL not obtained from http://127.0.0.1"):
+            v.ensure("localhost", served.sha256, timeout=5)
     finally:
         gw.stop()
         crl_server.stop()
@@ -274,15 +379,15 @@ def test_where_the_https_proxy_does_not_get_the_crl_it_is_read_directly(monkeypa
     # A network that lets http out directly, behind a proxy that only tunnels.
     lib, ca = importlib.import_module(lib_name), CA()
     host = Gateway([], routes={"/ca.crl": (200, crl_of(ca))}).start(plain=True)
-    crl = f"http://127.0.0.1:{host.port}/ca.crl"
-    refusing = Gateway([], routes={crl: (405, b"")}).start(plain=True)
-    leaf = ca.issue("localhost", crl=crl).der
+    address = f"http://127.0.0.1:{host.port}/ca.crl"
+    refusing = Gateway([], routes={address: (405, b"")}).start(plain=True)
+    leaf = ca.issue("localhost", crl=address).der
     for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
         monkeypatch.delenv(k, raising=False)
         monkeypatch.delenv(k.lower(), raising=False)
 
     def state(proxy=None):
-        return check_revocation([leaf], ways_for=GatewayVerifier(http=lib, proxy=proxy)._crl_ways, roots=[ca.cert], timeout=1)
+        return check_revocation([leaf], ways_for=GatewayVerifier(http=lib, proxy=proxy)._crl_ways, roots=lambda: ([ca.cert.public_bytes(serialization.Encoding.DER)], None), timeout=1)
 
     try:
         with raw_server(lambda s: time.sleep(2)) as silent:

@@ -12,6 +12,10 @@ import { crlUrls } from './x509.js';
 
 const MAX_CRL = 16 << 20; // Let's Encrypt's shards are a few hundred kB; a mass revocation makes one larger
 const FETCH_TIMEOUT_MS = 10_000;
+// For the response to begin, however many ways are tried. Well within a connection's connect
+// timeout (10 s in undici, less in some clients), so that a CA that does not answer is what
+// the refused connection reports, and not only that the check took too long.
+const ANSWER_TIMEOUT_MS = 3_000;
 const CLOCK_SKEW_MS = 5 * 60_000; // a clock slightly behind the CA's
 const MAX_SIGNATURE_CHECKS = 100; // for one path, as crypto/x509 has it
 
@@ -293,14 +297,15 @@ function judge(der, url, leaf, issuer, ms) {
 }
 
 // By the first way of `ways` (functions like fetch) that gets it, each with a share of the
-// time that is left. Which way it came does not matter: its signature is checked.
+// time there is for an answer. Which way it came does not matter: its signature is checked.
 async function download(url, ways, timeoutMs) {
-  const until = performance.now() + Math.min(timeoutMs, FETCH_TIMEOUT_MS);
+  const start = performance.now();
   const errors = [];
   for (const [i, fetch] of ways.entries()) {
-    const share = Math.max(1, Math.floor((until - performance.now()) / (ways.length - i)));
+    const now = performance.now();
+    const share = Math.max(1, (start + Math.min(timeoutMs, ANSWER_TIMEOUT_MS) - now) / (ways.length - i));
     try {
-      return await get(url, fetch, AbortSignal.timeout(share));
+      return await get(url, fetch, share, Math.max(1, start + Math.min(timeoutMs, FETCH_TIMEOUT_MS) - now));
     } catch (e) {
       errors.push(e.cause?.message || e.message);
     }
@@ -308,18 +313,32 @@ async function download(url, ways, timeoutMs) {
   throw new Error([...new Set(errors)].join('; then '));
 }
 
-async function get(url, fetch, signal) {
-  // A redirect is not followed: the certificate names this address, nobody else.
-  const res = await fetch(url, { redirect: 'manual', signal });
+async function get(url, fetch, answerMs, totalMs) {
+  const stop = new AbortController();
+  const after = (ms) => setTimeout(() => stop.abort(new Error('timed out')), ms);
+  const total = after(totalMs);
+  const answer = after(answerMs);
+  try {
+    // A redirect is not followed: the certificate names this address, nobody else.
+    const res = await fetch(url, { redirect: 'manual', signal: stop.signal });
+    clearTimeout(answer); // it answers: a slow connection has the rest of the time
+    return await bodyOf(res);
+  } finally {
+    clearTimeout(answer);
+    clearTimeout(total);
+  }
+}
+
+async function bodyOf(res) {
   if (res.status !== 200) {
     await res.body?.cancel();
-    throw new Error(`GET ${url}: ${res.status}`);
+    throw new Error(`status ${res.status}`);
   }
   const chunks = [];
   let n = 0;
   for await (const c of res.body ?? []) {
     n += c.length;
-    if (n > MAX_CRL) throw new Error(`GET ${url}: larger than ${MAX_CRL} bytes`);
+    if (n > MAX_CRL) throw new Error(`larger than ${MAX_CRL} bytes`);
     chunks.push(c);
   }
   return Buffer.concat(chunks);
@@ -349,7 +368,7 @@ export async function checkRevocation(chain, { roots, ca = [], now = Date.now(),
     try {
       der = await download(url, ways, timeoutMs);
     } catch (e) {
-      return { state: 'unknown', url, detail: `CRL not obtained: ${e.message}` };
+      return { state: 'unknown', url, detail: `CRL not obtained from ${url}: ${e.message}` };
     }
     return judge(der, url, leaf, issuer, now);
   } catch (e) {
