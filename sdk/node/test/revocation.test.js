@@ -10,8 +10,13 @@ import http from 'node:http';
 import tls from 'node:tls';
 import { join } from 'node:path';
 import { checkRevocation, defaultRoots } from '../src/attest/crl.js';
+import { fetchCollateral } from '../src/attest/dcap.js';
+import { directFetch } from '../src/attest/fetch.js';
+import { Rpc } from '../src/attest/registry.js';
 import { GatewayNotAttested, liveStatus } from '../src/gateway/live.js';
-import { REPO_ROOT } from './e2ee.js';
+import { fetchReleases } from '../src/gateway/releases.js';
+import { vectorCapture } from './capture-cases.js';
+import { REPO_ROOT, skipWithoutE2ee } from './e2ee.js';
 
 const { now, cases } = JSON.parse(readFileSync(join(REPO_ROOT, 'sdk/testdata/revocation/cases.json'), 'utf8'));
 const der = (b) => Buffer.from(b, 'base64');
@@ -77,6 +82,62 @@ test('a slow connection has longer than a silent CA', async () => {
   });
   const got = await check(c, from(port));
   assert.equal(got.state, 'not_revoked', got.detail);
+});
+
+test('a way that does not get a CRL that decides leaves it to the next', async () => {
+  const c = byName('listed, reason 1');
+  const says = (body) => async () => new Response(body);
+  const fails = async () => Promise.reject(new Error('refused'));
+  const [good, stale, page] = [says(der(c.crl)), says(der(byName('stale').crl)), says('<html>blocked</html>')];
+  for (const ways of [[page, good], [stale, good], [fails, page, stale, good], [good, page]]) {
+    assert.equal((await check(c, null, { ways })).state, 'revoked');
+  }
+  const none = await check(c, null, { ways: [page, stale, fails, fails] });
+  assert.equal(none.state, 'unknown');
+  assert.match(none.detail, /^CRL does not parse: .*; CRL is stale: .*; CRL not obtained from http:\/\/crl\.example\/90\.crl: refused$/);
+  const { nextUpdate } = await check(c, null, { ways: [stale] });
+  for (const ways of [[page, stale], [stale, page]]) assert.equal((await check(c, null, { ways })).nextUpdate, nextUpdate);
+
+  // One that does not answer, or answers and then stalls, has only its share of the time.
+  const slow = from(await serve((req, res) => setTimeout(() => res.end(der(c.crl)), 200)));
+  const silent = from(await serve(() => {}));
+  const stalling = from(await serve((req, res) => res.writeHead(200).write('x')));
+  const got = await Promise.all([check(c, null, { ways: [silent, slow] }), check(c, null, { ways: [stalling, slow], timeoutMs: 1000 })]);
+  for (const r of got) assert.equal(r.state, 'revoked', r.detail);
+});
+
+// Next.js 14 replaces globalThis.fetch with one that keeps what it read, on disk, whatever
+// the method, and in places against cache: 'no-store'.
+test("nothing is read with a replaced globalThis.fetch, but Node's still serves another undici's global dispatcher", async () => {
+  const c = byName('not listed');
+  const native = globalThis.fetch;
+  const legacy = Symbol.for('undici.globalDispatcher.1');
+  const had = globalThis[legacy];
+  let asked = 0;
+  const port = await serve((req, res) => (asked++, res.writeHead(500).end()));
+  const base = `http://localhost:${port}`;
+  const reads = [
+    () => new Rpc(base).chainId(),
+    ...(skipWithoutE2ee ? [] : [() => fetchCollateral(vectorCapture().raw, { pccsUrl: base })]),
+    () => directFetch(base).then((r) => assert.equal(r.status, 500)),
+  ];
+  try {
+    globalThis.fetch = async () => assert.fail('globalThis.fetch was used');
+    for (const read of reads) await read().catch((e) => assert.match(e.message, /HTTP 500/));
+    assert.equal(asked, reads.length);
+    assert.doesNotMatch((await checkRevocation(c.chain.map(der), { roots: c.roots.map((r) => new X509Certificate(der(r))), now: Date.parse(now) })).detail, /globalThis/);
+    await assert.rejects(fetchReleases({ repo: 'x/y', timeoutMs: 1 }), (e) => !/globalThis/.test(e.message));
+
+    // As undici 7's setGlobalDispatcher leaves it.
+    let init;
+    globalThis.fetch = (url, i) => ((init = i), native(url, i));
+    globalThis[legacy] = { dispatch: (opts, handler) => (handler.onError(new Error('its dispatcher')), true) };
+    await assert.rejects(directFetch(base), (e) => e.cause.message === 'its dispatcher');
+    assert.equal(init.cache, 'no-store');
+  } finally {
+    globalThis.fetch = native;
+    globalThis[legacy] = had;
+  }
 });
 
 test('a CRL that does not end is not read to the end', async () => {

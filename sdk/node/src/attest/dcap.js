@@ -10,6 +10,7 @@
 import dcap from '@phala/dcap-qvl';
 import { AsnConvert } from '@peculiar/asn1-schema';
 import { Certificate } from '@peculiar/asn1-x509';
+import { directFetch } from './fetch.js';
 import * as go from './go.js';
 import { quoteVersion } from './tdx.js';
 import { crlUrls } from './x509.js';
@@ -84,7 +85,7 @@ export function checkSignedMember(url, body) {
  * what JSON.parse kept, which drops a copy under another letter case unseen). The
  * quote must carry its PCK certificate chain, as go-tdx-guest requires.
  */
-export async function fetchCollateral(raw, { pccsUrl = dcap.INTEL_PCS_URL, signal, fetchImpl = globalThis.fetch } = {}) {
+export async function fetchCollateral(raw, { pccsUrl = dcap.INTEL_PCS_URL, signal, fetchImpl = directFetch } = {}) {
   const q = dcap.Quote.parse(raw);
   const [fmspc, ca] = fmspcAndCa(raw);
   const base = pccsUrl.replace(/\/$/, '').replace(/\/(?:sgx|tdx)\/certification\/v4$/, '');

@@ -2,6 +2,8 @@
 // 0gfoundation/0g-pc-e2ee that carries docker-compose.release.yml (client/release).
 // Only consulted where the registry does not decide (mainnet, until it has a registry).
 
+import { directFetch } from '../attest/fetch.js';
+
 export const DEFAULT_REPO = '0gfoundation/0g-pc-e2ee';
 export const DEFAULT_ASSET = 'docker-compose.release.yml';
 const MAX_ASSET_BYTES = 1 << 20;
@@ -14,7 +16,7 @@ const MAX_PAGES = 100; // as client/release: a longer list is an error, never cu
 // timeoutMs bounds each request, not the whole read: the list grows by one file a
 // release, so a budget for all of it fails a verifier nobody changed. It did, at 28
 // releases read one after another. The files are read `concurrency` at a time.
-export async function fetchReleases({ repo = DEFAULT_REPO, asset = DEFAULT_ASSET, fetchImpl = globalThis.fetch, timeoutMs = 30000, token = process.env.GITHUB_TOKEN, concurrency = 8 } = {}) {
+export async function fetchReleases({ repo = DEFAULT_REPO, asset = DEFAULT_ASSET, fetchImpl = directFetch, timeoutMs = 30000, token = process.env.GITHUB_TOKEN, concurrency = 8 } = {}) {
   // An error names what was being read: "aborted due to timeout" alone does not say.
   const named = (what) => (e) => {
     throw new Error(`${what}: ${e?.name === 'TimeoutError' ? `no answer in ${timeoutMs} ms` : (e?.message ?? String(e))}`, { cause: e });

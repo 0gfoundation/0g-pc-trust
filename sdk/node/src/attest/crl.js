@@ -7,6 +7,7 @@ import { X509Certificate, verify as cryptoVerify } from 'node:crypto';
 import tls from 'node:tls';
 import { AsnConvert } from '@peculiar/asn1-schema';
 import { BasicConstraints, Certificate } from '@peculiar/asn1-x509';
+import { directFetch } from './fetch.js';
 import { children, derTimeNs, tlv } from './go.js';
 import { crlUrls } from './x509.js';
 
@@ -296,21 +297,36 @@ function judge(der, url, leaf, issuer, ms) {
   return { state: 'not_revoked', url, ...dates, detail: `not on the CA's CRL (issued ${dates.thisUpdate}, next update by ${dates.nextUpdate})` };
 }
 
-// By the first way of `ways` (functions like fetch) that gets it, each with a share of the
-// time there is for an answer. Which way it came does not matter: its signature is checked.
-async function download(url, ways, timeoutMs) {
-  const start = performance.now();
+// What judged(der) makes of the CRL, read by the first way of `ways` (functions like fetch)
+// that gets one it can decide by. Which way it came does not matter, since its signature is
+// checked, and a proxy can answer 200 with a page of its own or a CRL it kept too long. The
+// time is shared out, so that a way that is slow or silent leaves the next ones theirs.
+async function readAndJudge(url, ways, timeoutMs, judged) {
+  const until = performance.now() + Math.min(timeoutMs, FETCH_TIMEOUT_MS);
+  let forAnswers = Math.min(timeoutMs, ANSWER_TIMEOUT_MS);
+  let undecided;
+  const found = [];
   const errors = [];
   for (const [i, fetch] of ways.entries()) {
-    const now = performance.now();
-    const share = Math.max(1, (start + Math.min(timeoutMs, ANSWER_TIMEOUT_MS) - now) / (ways.length - i));
+    const began = performance.now();
+    const left = ways.length - i;
+    const answerMs = forAnswers / left;
+    let der;
     try {
-      return await get(url, fetch, share, Math.max(1, start + Math.min(timeoutMs, FETCH_TIMEOUT_MS) - now));
+      der = await get(url, fetch, answerMs, Math.max(1, (until - began) / left));
     } catch (e) {
       errors.push(e.cause?.message || e.message);
     }
+    forAnswers -= Math.min(performance.now() - began, answerMs);
+    if (!der) continue;
+    const r = judged(der);
+    if (r.state !== 'unknown') return r;
+    undecided = { ...undecided, ...r };
+    found.push(r.detail);
   }
-  throw new Error([...new Set(errors)].join('; then '));
+  const why = [...new Set(found)];
+  if (errors.length > 0) why.push(`CRL not obtained from ${url}: ${[...new Set(errors)].join('; then ')}`);
+  return { ...undecided, state: 'unknown', url, detail: why.join('; ') };
 }
 
 async function get(url, fetch, answerMs, totalMs) {
@@ -321,7 +337,7 @@ async function get(url, fetch, answerMs, totalMs) {
   try {
     // A redirect is not followed: the certificate names this address, nobody else.
     const res = await fetch(url, { redirect: 'manual', signal: stop.signal });
-    clearTimeout(answer); // it answers: a slow connection has the rest of the time
+    clearTimeout(answer); // it answers: a slow connection has longer
     return await bodyOf(res);
   } finally {
     clearTimeout(answer);
@@ -347,7 +363,8 @@ async function bodyOf(res) {
 /**
  * Whether the CA has revoked a certificate. chain is its certificate file, as DER, leaf
  * first; the rest may complete its path to one of roots, or to one of the certificates in
- * ca, PEM texts. ways are the functions like fetch to read the CRL with, tried in turn.
+ * ca, PEM texts. ways are the functions like fetch to read the CRL with, tried in turn
+ * until one gets a CRL that decides.
  * Never throws: what cannot be decided is 'unknown', which is not a pass.
  *
  * Returns { state, detail, url?, revokedAt?, reason?, thisUpdate?, nextUpdate? }, state
@@ -355,7 +372,7 @@ async function bodyOf(res) {
  * certificates from its CRL, so nothing is fetched). The CRL is fetched only for a
  * certificate that chains to a trusted root: anyone else's names any address it likes.
  */
-export async function checkRevocation(chain, { roots, ca = [], now = Date.now(), ways = [globalThis.fetch], timeoutMs = FETCH_TIMEOUT_MS } = {}) {
+export async function checkRevocation(chain, { roots, ca = [], now = Date.now(), ways = [directFetch], timeoutMs = FETCH_TIMEOUT_MS } = {}) {
   let url;
   try {
     const [leaf, ...rest] = chain.map((der) => new X509Certificate(der));
@@ -364,13 +381,7 @@ export async function checkRevocation(chain, { roots, ca = [], now = Date.now(),
     if (!url) return { state: 'unknown', detail: 'the certificate names no CRL distribution point' };
     const issuer = issuingCA(leaf, rest, [...(roots ?? defaultRoots()), ...rootsFrom(ca)], now);
     if (!issuer) return { state: 'unknown', url, detail: 'CRL not fetched: the certificate does not chain to a trusted CA' };
-    let der;
-    try {
-      der = await download(url, ways, timeoutMs);
-    } catch (e) {
-      return { state: 'unknown', url, detail: `CRL not obtained from ${url}: ${e.message}` };
-    }
-    return judge(der, url, leaf, issuer, now);
+    return await readAndJudge(url, ways, timeoutMs, (der) => judge(der, url, leaf, issuer, now));
   } catch (e) {
     return { state: 'unknown', ...(url ? { url } : {}), detail: `the revocation check could not be made: ${e.message}` };
   }

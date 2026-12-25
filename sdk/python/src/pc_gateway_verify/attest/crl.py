@@ -10,7 +10,7 @@ import hashlib
 import ssl
 import time
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 
 from cryptography import x509
@@ -280,19 +280,34 @@ class Limit:
     at: float
 
 
-def _download(ways: list, url: str, timeout: float) -> bytes:
-    """By the first way that gets it, each with a share of the time there is for an answer.
-    Which way it came does not matter: its signature is checked."""
-    start, errors = time.monotonic(), []
+def _read_and_judge(ways: list, url: str, timeout: float, judged) -> Revocation:
+    """What judged(der) makes of the CRL, read by the first way that gets one it can decide
+    by. Which way it came does not matter, since its signature is checked, and a proxy can
+    answer 200 with a page of its own or a CRL it kept too long. The time is shared out, so
+    that a way that is slow or silent leaves the next ones theirs."""
+    until, for_answers = time.monotonic() + timeout, min(ANSWER_TIMEOUT, timeout)
+    undecided, found, errors = Revocation("unknown", "", url), [], []
     for i, client_within in enumerate(ways):
-        now = time.monotonic()
-        limit = Limit(now + max(start + min(ANSWER_TIMEOUT, timeout) - now, 0) / (len(ways) - i))
+        began, left = time.monotonic(), len(ways) - i
+        limit = Limit(began + for_answers / left)
+        der = None
         try:
             with client_within(limit) as client:
-                return _get(client, url, limit, start + timeout)
+                der = _get(client, url, limit, began + max(until - began, 0) / left)
         except Exception as e:
             errors.append(str(e) or type(e).__name__)
-    raise RuntimeError("; then ".join(dict.fromkeys(errors)))
+        for_answers -= min(time.monotonic() - began, for_answers / left)
+        if der is None:
+            continue
+        r = judged(der)
+        if r.state != "unknown":
+            return r
+        if r.this_update:
+            undecided = r
+        found.append(r.detail)
+    if errors:
+        found.append(f"CRL not obtained from {url}: {'; then '.join(dict.fromkeys(errors))}")
+    return replace(undecided, detail="; ".join(dict.fromkeys(found)))
 
 
 def _get(client, url: str, limit: Limit, until: float) -> bytes:
@@ -301,7 +316,7 @@ def _get(client, url: str, limit: Limit, until: float) -> bytes:
     with client.stream("GET", url, headers={"accept-encoding": "identity"}, timeout=timeout, follow_redirects=False) as res:
         if res.status_code != 200:
             raise RuntimeError(f"status {res.status_code}")
-        limit.at = until  # it answers: a slow connection has the rest of the time
+        limit.at = until  # it answers: a slow connection has longer
         buf = bytearray()
         for chunk in res.iter_bytes():
             buf += chunk
@@ -314,11 +329,11 @@ def check_revocation(chain: list[bytes], *, ways_for, roots, now: datetime.datet
                      timeout: float = FETCH_TIMEOUT) -> Revocation:
     """Whether the CA has revoked a certificate. chain is its certificate file, as DER,
     leaf first; the rest may complete its path to one of roots(), which returns what
-    trusted_roots does. ways_for(url) gives the ways to fetch the CRL, tried in turn: each
-    a function giving a client (httpx's or httpx2's) that ends everything it does within the
-    Limit it is given, headers included. It is asked only for a certificate that chains to a trusted root:
-    anyone else's names any address it likes. Never raises: what cannot be decided is
-    'unknown'."""
+    trusted_roots does. ways_for(url) gives the ways to fetch the CRL, tried in turn until
+    one gets a CRL that decides: each a function giving a client (httpx's or httpx2's) that
+    ends everything it does within the Limit it is given, headers included. It is asked only
+    for a certificate that chains to a trusted root: anyone else's names any address it likes.
+    Never raises: what cannot be decided is 'unknown'."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     url = None
     try:
@@ -333,10 +348,6 @@ def check_revocation(chain: list[bytes], *, ways_for, roots, now: datetime.datet
         if issuer is None:
             why = f" ({problem})" if problem else ""
             return Revocation("unknown", f"CRL not fetched: the certificate does not chain to a trusted CA{why}", url)
-        try:
-            der = _download(ways_for(url), url, min(timeout, FETCH_TIMEOUT))
-        except Exception as e:
-            return Revocation("unknown", f"CRL not obtained from {url}: {e}", url)
-        return _judge(der, url, leaf, issuer, now)
+        return _read_and_judge(ways_for(url), url, min(timeout, FETCH_TIMEOUT), lambda der: _judge(der, url, leaf, issuer, now))
     except Exception as e:
         return Revocation("unknown", f"the revocation check could not be made: {e}", url)

@@ -173,18 +173,22 @@ function gatewayAgent(wrap, { ca, proxy, ...agentOptions } = {}) {
 }
 
 /**
- * The ways to the CA's CRL behind `proxy`, to try in turn. A CRL's address is plain http,
- * for which HTTP_PROXY is the variable. Where the environment sets only HTTPS_PROXY, some
- * networks let http out directly and others mean that proxy for everything: it is tried
- * first (it answers, where a firewall says nothing), then the direct way.
+ * The ways to the CA's CRL behind `proxy`, to try in turn. Its address is plain http, which
+ * a proxy is asked to forward, as is usual, and then to tunnel (CONNECT), which is all some
+ * proxies do. HTTP_PROXY is the variable for it. Where the environment sets only
+ * HTTPS_PROXY, some networks let http out directly and others mean that proxy for
+ * everything: it is tried first (it answers, where a firewall says nothing), then the
+ * direct way. (For a host in NO_PROXY each of these is direct.)
  */
 function crlAgents(proxy) {
   const p = proxyOptions(proxy);
-  if (proxy !== 'env') return [new ProxyAgent(p)];
+  if (proxy !== 'env') return [false, true].map((proxyTunnel) => new ProxyAgent({ ...p, proxyTunnel }));
   const env = process.env;
-  const https = env.https_proxy ?? env.HTTPS_PROXY;
-  const direct = new EnvHttpProxyAgent();
-  return (env.http_proxy ?? env.HTTP_PROXY) === undefined && https ? [new EnvHttpProxyAgent({ httpProxy: https }), direct] : [direct];
+  const http = env.http_proxy ?? env.HTTP_PROXY;
+  const httpProxy = http ?? env.https_proxy ?? env.HTTPS_PROXY;
+  const agents = httpProxy ? [false, true].map((proxyTunnel) => new EnvHttpProxyAgent({ httpProxy, proxyTunnel })) : [];
+  if (!httpProxy || http === undefined) agents.push(new EnvHttpProxyAgent());
+  return agents;
 }
 
 const peerCertificate = (socket) => (typeof socket?.getPeerCertificate === 'function' ? socket.getPeerCertificate(false)?.raw : undefined);
@@ -275,12 +279,11 @@ async function get(dispatcher, url, signal) {
  *                path to the CA whose CRL is read
  *   proxy        an HTTP CONNECT proxy for the connections to the gateway itself (its
  *                certificate and evidence) and to its CA's CRL host: a URL, 'env'
- *                (HTTPS_PROXY, HTTP_PROXY and NO_PROXY, as undici's EnvHttpProxyAgent reads them), or undici
- *                ProxyAgent options. SOCKS proxies are refused. The
- *                chain, Intel PCS and GitHub are read with the global fetch, which
- *                follows undici's global dispatcher: in a network that only has a
- *                proxy, point that at the proxy too (setGlobalDispatcher). Without
- *                `proxy`, so is the CRL.
+ *                (HTTPS_PROXY, HTTP_PROXY and NO_PROXY, as undici's EnvHttpProxyAgent
+ *                reads them), or undici ProxyAgent options. SOCKS proxies are refused.
+ *                The chain, Intel PCS and GitHub are read through undici's global
+ *                dispatcher: in a network that only has a proxy, point that at the
+ *                proxy too (setGlobalDispatcher). Without `proxy`, so is the CRL.
  *
  * An option given as undefined keeps its default.
  */
@@ -415,7 +418,7 @@ export class GatewayVerifier {
     } catch (e) {
       return { state: 'unknown', detail: `the revocation check could not be made: ${e.message}` };
     } finally {
-      for (const a of agents) a.close().catch(() => {});
+      for (const a of agents) a.destroy().catch(() => {}); // a CONNECT nothing answers outlives its request
     }
   }
 

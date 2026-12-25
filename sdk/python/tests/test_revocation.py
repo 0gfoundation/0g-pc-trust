@@ -18,7 +18,7 @@ import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from e2ee import REPO_ROOT
-from servers import CA, Gateway
+from servers import CA, Gateway, Proxy
 
 from pc_gateway_verify.attest import crl
 from pc_gateway_verify.attest.crl import Limit, Revocation, check_revocation, trusted_roots
@@ -276,8 +276,8 @@ def test_not_attested_says_that_the_certificate_is_revoked_or_why_that_is_not_kn
 # ---- GatewayVerifier against a gateway whose CA lists, or does not list, its certificate ----
 
 
-def crl_of(ca, *revoked):
-    now = datetime.datetime.now(datetime.timezone.utc)
+def crl_of(ca, *revoked, at=None):
+    now = at or datetime.datetime.now(datetime.timezone.utc)
     b = x509.CertificateRevocationListBuilder().issuer_name(ca.cert.subject).last_update(now - datetime.timedelta(hours=1)).next_update(now + datetime.timedelta(days=9))
     b = b.add_extension(x509.CRLNumber(1), critical=False)
     for serial in revoked:
@@ -401,3 +401,98 @@ def test_where_the_https_proxy_does_not_get_the_crl_it_is_read_directly(monkeypa
     finally:
         host.stop()
         refusing.stop()
+
+
+@pytest.fixture
+def crl_host(monkeypatch):
+    """A CA whose CRL host only a proxy can name, a leaf of its, and the check of it."""
+    for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(k, raising=False)
+        monkeypatch.delenv(k.lower(), raising=False)
+    ca = CA()
+    host = Gateway([], routes={"/ca.crl": (200, crl_of(ca))}).start(plain=True)
+    roots = [ca.cert.public_bytes(serialization.Encoding.DER)]
+
+    def state(lib, proxy, address="http://ca.example/ca.crl", timeout=2):
+        leaf = ca.issue("localhost", crl=address).der
+        return check_revocation([leaf], ways_for=GatewayVerifier(http=lib, proxy=proxy)._crl_ways, roots=lambda: (roots, None), timeout=timeout)
+
+    yield ca, host, state
+    host.stop()
+
+
+@pytest.mark.parametrize("lib_name", ["httpx", "httpx2"])
+def test_a_proxy_that_only_tunnels_is_asked_to(crl_host, monkeypatch, tmp_path, lib_name):
+    ca, host, state = crl_host
+    lib = importlib.import_module(lib_name)
+    targets = {"ca.example:80": host.port}
+    plain, over_tls = Proxy(targets).start(), Proxy(targets, tls=ca.issue("localhost").context(tmp_path, "proxy")).start()
+    refusing = Proxy({}).start()
+    try:
+        for proxy in (
+            f"http://user:p%40ss@127.0.0.1:{plain.port}",
+            lib.Proxy(f"http://127.0.0.1:{plain.port}", auth=("user", "p@ss"), headers={"x-own": "1"}),
+            lib.Proxy(f"https://localhost:{over_tls.port}", auth=("user", "p@ss"), ssl_context=ca.client_context()),
+        ):
+            got = state(lib, proxy)
+            assert got.state == "not_revoked", got
+        for px in (plain, over_tls):
+            assert px.connects[-1] == ("CONNECT", "ca.example:80")
+            assert "Proxy-Authorization: Basic dXNlcjpwQHNz" in px.heads[-1]
+        assert "x-own: 1" in [h.lower() for h in plain.heads[-1]]
+        monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{plain.port}")
+        assert state(lib, None).state == "not_revoked"
+
+        got = state(lib, f"http://127.0.0.1:{refusing.port}")
+        assert got.state == "unknown" and got.detail.endswith(": status 403; then proxy status 403 for CONNECT"), got
+    finally:
+        for px in (plain, over_tls, refusing):
+            px.stop()
+
+
+@pytest.mark.parametrize("lib_name", ["httpx", "httpx2"])
+def test_a_proxys_answer_that_is_not_a_crl_to_decide_by_leaves_it_to_the_next_way(crl_host, monkeypatch, lib_name):
+    ca, host, state = crl_host
+    lib = importlib.import_module(lib_name)
+    address = f"http://127.0.0.1:{host.port}/ca.crl"
+    now = datetime.datetime.now(datetime.timezone.utc)
+    stale = crl_of(ca, at=now - datetime.timedelta(days=20))
+
+    def stalls(s):
+        s.sendall(b"HTTP/1.1 200 OK\r\ncontent-length: 99\r\n\r\nx")
+        time.sleep(3)
+
+    pages = [Gateway([], routes={address: (200, body)}).start(plain=True) for body in (b"<html>blocked</html>", stale)]
+    try:
+        with raw_server(stalls) as stalling:
+            for port in (*(p.port for p in pages), stalling.getsockname()[1]):
+                monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{port}")
+                t0 = time.monotonic()
+                got = state(lib, None, address, timeout=3)
+                assert got.state == "not_revoked" and time.monotonic() - t0 < 2.7, got  # each has its share
+        # HTTP_PROXY, and a proxy given as such, are not gone around.
+        monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{pages[1].port}")
+        for proxy in (None, f"http://127.0.0.1:{pages[1].port}"):
+            got = state(lib, proxy, address)
+            assert got.state == "unknown" and got.detail.startswith("CRL is stale: ") and got.next_update, got
+    finally:
+        for p in pages:
+            p.stop()
+
+
+@pytest.mark.parametrize("answer", [b"", b"nonsense", b"x" * 70000, b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n"])
+def test_a_tunnel_that_does_not_open_leaves_the_result_unknown(crl_host, answer):
+    _, _, state = crl_host
+    with raw_server(lambda s: s.sendall(answer)) as srv:
+        t0 = time.monotonic()
+        got = state(importlib.import_module("httpx"), f"http://127.0.0.1:{srv.getsockname()[1]}", timeout=1)
+    assert got.state == "unknown" and "CRL not obtained" in got.detail and time.monotonic() - t0 < 2, got
+
+
+def test_however_many_ways_are_silent_the_wait_for_an_answer_is_one(crl_host, monkeypatch):
+    _, _, state = crl_host
+    monkeypatch.setattr(crl, "ANSWER_TIMEOUT", 1.0)
+    with raw_server(lambda s: time.sleep(3)) as silent:
+        t0 = time.monotonic()
+        got = state(importlib.import_module("httpx"), f"http://127.0.0.1:{silent.getsockname()[1]}", timeout=10)
+    assert got.state == "unknown" and time.monotonic() - t0 < 1.35, got

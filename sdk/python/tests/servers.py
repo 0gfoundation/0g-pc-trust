@@ -209,6 +209,7 @@ class Proxy:
     inspect: ssl.SSLContext | None = None
     tls: ssl.SSLContext | None = None
     connects: list = field(default_factory=list)
+    heads: list = field(default_factory=list)  # each request's headers, lines
     inspected: list = field(default_factory=list)
 
     def start(self):
@@ -224,8 +225,10 @@ class Proxy:
                         return
                 f = sock.makefile("rb")
                 line = f.readline().decode()
-                while f.readline() not in (b"\r\n", b"\n", b""):
-                    pass
+                head = []
+                while (h := f.readline()) not in (b"\r\n", b"\n", b""):
+                    head.append(h.decode().strip())
+                px.heads.append(head)
                 method, target, _ = line.split(" ", 2)
                 px.connects.append((method, target))
                 if method != "CONNECT" or target not in px.targets:

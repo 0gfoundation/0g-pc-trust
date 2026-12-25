@@ -21,7 +21,7 @@ if (args.length !== 1) {
   process.exit(2);
 }
 const domain = args[0];
-// The verifier reads the chain, Intel PCS and GitHub with the global fetch.
+// The verifier reads the chain, Intel PCS and GitHub through undici's global dispatcher.
 let v;
 try {
   v = new GatewayVerifier({ env, rpcUrl, proxy });

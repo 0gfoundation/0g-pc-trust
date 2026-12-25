@@ -76,16 +76,18 @@ undici routes them past the hook the check sits in.
 
 The verifier's own reads of the gateway (its certificate, `/evidences/`) and of the CA's
 CRL follow `proxy`. The CRL's address is plain `http` (Let's Encrypt: `*.c.lencr.org`,
-port 80), and the proxy has to forward it. With `'env'` it is read through `HTTP_PROXY`;
-where only `HTTPS_PROXY` is set, through that, and directly if that does not get it. If
-checks come out incomplete with "CRL not obtained", neither way is open: allow that host,
-or set `HTTP_PROXY`.
+port 80): the proxy is asked to forward it, and if that does not get a CRL that can be
+used, to tunnel to it (`CONNECT`). With `'env'` that proxy is `HTTP_PROXY`; where only
+`HTTPS_PROXY` is set, that one, and then the CRL is read directly if neither gets it. If
+checks come out incomplete with "CRL not obtained", no way is open: allow that host, or
+set `HTTP_PROXY`.
 
-The chain, Intel PCS and GitHub are read with the global `fetch`, which
-follows undici's global dispatcher: where only a proxy reaches the internet, set that
-too (`setGlobalDispatcher(new EnvHttpProxyAgent())`), or every check comes out
-incomplete. The CLI's `--proxy` does both, and so does
-[`examples/proxy.mjs`](examples/proxy.mjs).
+The chain, Intel PCS and GitHub are read through undici's global dispatcher: where only
+a proxy reaches the internet, set that too (`setGlobalDispatcher(new EnvHttpProxyAgent())`),
+or every check comes out incomplete. The CLI's `--proxy` does both, and so does
+[`examples/proxy.mjs`](examples/proxy.mjs). `globalThis.fetch` is not used, since
+Next.js replaces it with one that caches, and a verdict needs the chain and the CRL as
+they are now.
 
 The check itself is a wrapper around undici's `connect`, for a dispatcher of your own:
 
