@@ -367,9 +367,11 @@ revocations/<domain>/                      (on the evidence branch)
 - **A record needs no trust in whoever filed it.** The CA's signatures on `cert.der`
   and `crl.der`, and the certificate's serial number in the CRL, are the revocation;
   every run checks them again and fails if one no longer holds. The reader decides
-  whether the root `chain.pem` ends in is one to trust. With OpenSSL,
-  `openssl crl -inform DER -in crl.der -CAfile chain.pem -noout -text` checks the CRL's
-  signature and prints it. A record that no longer holds keeps its last listing in
+  whether the root `chain.pem` ends in is one to trust.
+  [0g-pc-records' README](https://github.com/0gfoundation/0g-pc-records#revocations) has
+  the OpenSSL commands. The certificate and the CRL have to be checked with the same one
+  CA certificate, the first in `chain.pem`: checked against the whole file, a CRL made
+  with another key under the CA's name can pass. A record that no longer holds keeps its last listing in
   `index.json`, marked with a `problem`, so damage does not hide a revocation.
 - **One record per reason.** The CA may change the reason to `keyCompromise` later, so
   a revoked certificate's CRL is read until that is on file or the certificate expires.
