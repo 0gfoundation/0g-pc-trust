@@ -3,10 +3,11 @@
 
 import { createHash, X509Certificate } from 'node:crypto';
 import { AsnConvert } from '@peculiar/asn1-schema';
-import { Certificate } from '@peculiar/asn1-x509';
+import { Certificate, CRLDistributionPoints } from '@peculiar/asn1-x509';
 import { parseCertificate, pemDecode } from './go.js';
 
 const SCT_LIST_OID = '1.3.6.1.4.1.11129.2.4.2';
+const CRL_DISTRIBUTION_POINTS = '2.5.29.31';
 
 /**
  * DER bytes of the certificates in a certificate file, in order, as pcverify's
@@ -74,6 +75,14 @@ export function issuanceSecs(der) {
     if (earliest === null || s < earliest) earliest = s;
   }
   return earliest;
+}
+
+/** The CRL distribution point URLs of a certificate, as crypto/x509 lists them. */
+export function crlUrls(der) {
+  const ext = (AsnConvert.parse(der, Certificate).tbsCertificate.extensions ?? []).find((e) => e.extnID === CRL_DISTRIBUTION_POINTS);
+  if (!ext) return [];
+  const dps = AsnConvert.parse(ext.extnValue.buffer, CRLDistributionPoints);
+  return dps.flatMap((dp) => dp.distributionPoint?.fullName ?? []).flatMap((n) => (n.uniformResourceIdentifier !== undefined ? [n.uniformResourceIdentifier] : []));
 }
 
 function derOctetString(b) {

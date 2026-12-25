@@ -1,7 +1,9 @@
 // Verify-before-send: a TLS connection to a 0G Private Computer gateway is used only
 // once the certificate it presents is shown, from the gateway's own evidence, to have
 // been obtained inside an attested CVM running an approved OS image and an approved
-// compose (0g-pc-e2ee protocol/GATEWAY-EVIDENCE.md V1–V6, with collateral fetched now).
+// compose (0g-pc-e2ee protocol/GATEWAY-EVIDENCE.md V1–V6, with collateral fetched now),
+// and that its CA has not revoked it (§6.4), which is how a retired release stops being
+// trusted before its certificates expire.
 //
 // Why this is enough: the certificate's private key was generated inside the CVM and
 // never leaves it (dstack-ingress), and the quote binds the bundle that names this
@@ -15,6 +17,7 @@ import { X509Certificate } from 'node:crypto';
 import { Agent, Client, Dispatcher1Wrapper, EnvHttpProxyAgent, Pool, ProxyAgent, Request, buildConnector, errors, fetch as undiciFetch, request } from 'undici';
 import { verifyRecord } from './record.js';
 import { sha256hex, pemCertificates } from '../attest/x509.js';
+import { checkRevocation, defaultRoots, rootsFrom } from '../attest/crl.js';
 import { checkQuoteNow } from '../attest/dcap.js';
 import { Registry } from '../attest/registry.js';
 import { DOMAIN_ENVIRONMENTS } from './domains.js';
@@ -26,10 +29,26 @@ const MAX_FILE = 1 << 20;
 const EVIDENCE = '/evidences/';
 const APP_COMPOSE = '/v1/gateway/app-compose';
 
+/**
+ * A live check's status (GATEWAY-EVIDENCE.md §6.3): the record's outcome, and what the CA
+ * says of the certificate. The latter only ever takes `attested` away: a revocation is no
+ * excuse for evidence that fails, and one that could not be looked up is not a pass.
+ */
+export function liveStatus(outcome, revocation) {
+  if (outcome === 'fail') return 'attestation_failed';
+  if (outcome !== 'pass') return 'attestation_incomplete';
+  if (revocation?.state === 'revoked') return 'revoked';
+  return revocation?.state === 'not_revoked' ? 'attested' : 'attestation_incomplete';
+}
+
 export class GatewayNotAttested extends Error {
   constructor(domain, result) {
     const bad = (result.steps || []).map((s, i) => [i, s]).filter(([, s]) => s && s.outcome !== 'pass' && s.outcome !== 'skipped');
-    const why = bad.map(([i, s]) => `V${i + 1} ${s.outcome}: ${s.detail}`).join('; ') || result.error || 'unknown';
+    const findings = bad.map(([i, s]) => `V${i + 1} ${s.outcome}: ${s.detail}`);
+    const rc = result.revocation;
+    if (rc?.state === 'revoked') findings.unshift(rc.detail);
+    else if (rc && rc.state !== 'not_revoked') findings.push(`whether its CA revoked it is not known: ${rc.detail}`);
+    const why = findings.join('; ') || result.error || 'unknown';
     super(`${domain}: the certificate it serves (${result.certSha256 || '?'}) is not attested (${result.status}): ${why}`);
     this.result = result;
   }
@@ -237,14 +256,16 @@ async function get(dispatcher, url, signal) {
  *                after a failed read, 5 s, doubling up to it)
  *   ttlMs        how long an attested verdict is reused (default 10 min; never past
  *                the certificate's notAfter). A failed verdict is not cached.
- *   ca           extra trust roots for the WebPKI check (default: Node's)
+ *   ca           extra trust roots for the WebPKI check (default: Node's), and for the
+ *                path to the CA whose CRL is read
  *   proxy        an HTTP CONNECT proxy for the connections to the gateway itself (its
  *                certificate and evidence): a URL, 'env' (HTTPS_PROXY, HTTP_PROXY and
  *                NO_PROXY, as undici's EnvHttpProxyAgent reads them), or undici
  *                ProxyAgent options. SOCKS proxies are refused. The
- *                chain, Intel PCS and GitHub are read with the global fetch, which
- *                follows undici's global dispatcher: in a network that only has a
- *                proxy, point that at the proxy too (setGlobalDispatcher).
+ *                chain, Intel PCS, the CA's CRL and GitHub are read with the global
+ *                fetch, which follows undici's global dispatcher: in a network
+ *                that only has a proxy, point that at the proxy too
+ *                (setGlobalDispatcher).
  *
  * An option given as undefined keeps its default.
  */
@@ -323,6 +344,7 @@ export class GatewayVerifier {
       }
 
       const env = this.#env(domain);
+      const revoked = this.#checkRevocation(files.get(`cert-${domain}.pem`), certSha256); // while the rest runs
       const cfg = {
         registry: new Registry(env, { rpcUrl: this.o.rpcUrl }),
         osImages: this.o.osImages ?? OS_IMAGES,
@@ -345,8 +367,9 @@ export class GatewayVerifier {
         cfg,
       });
 
-      const status = r.outcome === 'pass' ? 'attested' : r.outcome === 'fail' ? 'attestation_failed' : 'attestation_incomplete';
-      const out = { ...result, ...r, status };
+      const revocation = await revoked;
+      const status = liveStatus(r.outcome, revocation);
+      const out = { ...result, ...r, status, ...(revocation ? { revocation } : {}) };
       if (status === 'attested') {
         const leaf = pemCertificates(files.get(`cert-${domain}.pem`))[0];
         const notAfter = Date.parse(new X509Certificate(leaf).validTo);
@@ -356,6 +379,20 @@ export class GatewayVerifier {
     } finally {
       agent.close().catch(() => {});
     }
+  }
+
+  // §6.4, from the CRL the certificate names, as the CA serves it now. Null when the
+  // bundle does not hold the certificate, which fails V1. Never rejects.
+  async #checkRevocation(certFile, certSha256) {
+    let chain;
+    try {
+      chain = pemCertificates(certFile);
+    } catch {
+      return null;
+    }
+    if (sha256hex(chain[0]) !== certSha256) return null;
+    const roots = [...defaultRoots(), ...rootsFrom([this.o.ca ?? []].flat())];
+    return checkRevocation(chain, { roots, timeoutMs: this.o.timeoutMs });
   }
 
   // V2, live: DCAP with collateral as Intel serves it now, at now. This is also the

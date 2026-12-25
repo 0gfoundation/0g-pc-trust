@@ -2,7 +2,7 @@
 // pc-gateway-verify <domain> [--env staging|mainnet] [--rpc-url URL] [--proxy URL|env] [--json]
 // Checks the certificate <domain> serves now, as the dispatcher would before sending.
 // --proxy URL|env: an HTTP CONNECT proxy for every connection (the gateway, the chain,
-// Intel PCS, GitHub); env reads HTTPS_PROXY / NO_PROXY. Exit: 0 attested, 1 not, 2 usage.
+// Intel PCS, the CA's CRL, GitHub); env reads HTTPS_PROXY / NO_PROXY. Exit: 0 attested, 1 not, 2 usage.
 
 import { EnvHttpProxyAgent, ProxyAgent, setGlobalDispatcher } from 'undici';
 import { GatewayVerifier, STEPS } from '../src/index.js';
@@ -41,6 +41,7 @@ if (json) {
 } else {
   console.log(`${domain}  certificate ${r.certSha256 ?? '?'}`);
   (r.steps || []).forEach((s, i) => s && console.log(`  ${STEPS[i]}  ${s.outcome.padEnd(10)} ${s.detail}`));
+  if (r.revocation) console.log(`  CA revocation  ${r.revocation.state}: ${r.revocation.detail}`);
   if (r.error) console.log(`  error: ${r.error}`);
   for (const [k, label] of [['composeHash', 'compose hash'], ['release', 'release'], ['osImage', 'OS image'], ['appId', 'app id'], ['instanceId', 'instance id']]) {
     if (r[k]) console.log(`  ${label.padEnd(13)} ${r[k]}`);

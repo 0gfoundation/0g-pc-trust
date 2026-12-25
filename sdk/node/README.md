@@ -75,7 +75,7 @@ network has to exempt the gateway domains from inspection. SOCKS proxies are ref
 undici routes them past the hook the check sits in.
 
 The verifier's own reads of the gateway (its certificate, `/evidences/`) follow
-`proxy`. The chain, Intel PCS and GitHub are read with the global `fetch`, which
+`proxy`. The chain, Intel PCS, the CA's CRL and GitHub are read with the global `fetch`, which
 follows undici's global dispatcher: where only a proxy reaches the internet, set that
 too (`setGlobalDispatcher(new EnvHttpProxyAgent())`), or every check comes out
 incomplete. The CLI's `--proxy` does both, and so does
@@ -131,7 +131,18 @@ leaves it, and the quote binds the bundle that names the certificate. A handshak
 with that certificate ends in that CVM, whatever DNS, a CDN or the network did. A
 TLS-intercepting proxy is refused at V1 even when the machine trusts its CA.
 
-The same code verifies archived records offline (`verifyArchivedCert`) and passes
+**Revocation** (§6.4). A live check also asks whether the certificate's CA has revoked
+it, which is how a release that should no longer be used stops being trusted before its
+certificates expire. It reads the CRL the certificate names, signed by the CA that issued
+it. A certificate on it is refused (`revoked`), and so is one whose CRL cannot be read or
+judged (`attestation_incomplete`), as when Intel PCS cannot be read. So a machine that
+sends requests must reach the CA's CRL host, which for Let's Encrypt is **plain http, port
+80** (`*.c.lencr.org`), directly or through the proxy. A revocation takes effect here once
+the CA has published it and the kept verdict has run out (10 minutes, `ttlMs`); a connection already
+open stays open.
+
+The same code verifies archived records offline (`verifyArchivedCert`, which does not
+look up revocation) and passes
 every vector in 0g-pc-e2ee's `protocol/testdata/gateway-evidence`. Paths such as
 `client/…` and `protocol/…` in the source comments are in
 [0g-pc-e2ee](https://github.com/0gfoundation/0g-pc-e2ee), whose Go verifier
@@ -178,6 +189,8 @@ gateway's operator writes it): `node scripts/appcompose-parity.mjs`, into
 about 165 versions of the other two files the gateway writes, its certificate file and
 the JSON around its quote (the quote, the event log, a key-provider event):
 `node scripts/evidence-parity.mjs`, into `test/evidence-cases.js`.
+`test/revocation.test.js` runs [`../testdata/revocation`](../testdata/revocation/), which
+the [SDKs' README](../README.md#consistency-across-languages) describes.
 
 ## Platforms
 
@@ -205,7 +218,7 @@ evidence format and needs its own adapter.
   there. The certificates are still verified up to Intel's root, which dcap-qvl pins.
 - **TCB policy is strict** (`UpToDate`, as §6.2 requires). After an Intel TCB recovery,
   gateways fail V2 until their hosts are updated — clients then refuse them.
-- **First connection per certificate** waits for evidence, Intel PCS and the chain:
+- **First connection per certificate** waits for evidence, Intel PCS, the CRL and the chain:
   about 1–3 s.
 - **Mainnet stand-in** reads GitHub releases when first needed (every release's
   compose file, 8 at a time: a few seconds more on the first connection), and again
@@ -221,7 +234,7 @@ evidence format and needs its own adapter.
 - **Evidence is fetched over separate connections** pinned to the same certificate,
   not over the connection being verified; with several replicas behind one name it
   retries until one presents that certificate.
-- **Size**: about 2,800 lines; 52 kB packed; 7 MB of dependencies installed, most
+- **Size**: about 3,500 lines; 63 kB packed; 7 MB of dependencies installed, most
   of it `undici` (2.8 MB), which the dispatcher needs.
 - **DCAP library**: `@phala/dcap-qvl` 0.7.5 (pure JS). Not `@phala/dcap-qvl-node` ≤0.3.3,
   which skips QE identity verification (GHSA-796p-j2gh-9m2q). `npm audit` reports a

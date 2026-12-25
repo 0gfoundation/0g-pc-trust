@@ -9,9 +9,10 @@
 
 import dcap from '@phala/dcap-qvl';
 import { AsnConvert } from '@peculiar/asn1-schema';
-import { Certificate, CRLDistributionPoints } from '@peculiar/asn1-x509';
+import { Certificate } from '@peculiar/asn1-x509';
 import * as go from './go.js';
 import { quoteVersion } from './tdx.js';
+import { crlUrls } from './x509.js';
 
 /** A check that could not run (the outcome is incomplete, not fail). */
 export class CannotVerify extends Error {}
@@ -173,7 +174,6 @@ const INTEL_PCS = 'https://api.trustedservices.intel.com';
 const TCB_INFO_CHAIN = 'Tcb-Info-Issuer-Chain'; // go-tdx-guest looks these up by exact name
 const QE_IDENTITY_CHAIN = 'Sgx-Enclave-Identity-Issuer-Chain';
 const PCK_CRL_CHAIN = 'Sgx-Pck-Crl-Issuer-Chain';
-const CRL_DISTRIBUTION_POINTS = '2.5.29.31';
 const COMMON_NAME = '2.5.4.3';
 
 const WS = [0x20, 0x09, 0x0a, 0x0d];
@@ -414,14 +414,6 @@ function fmspcAndCa(raw) {
   const ca = { 'Intel SGX PCK Platform CA': 'platform', 'Intel SGX PCK Processor CA': 'processor' }[cn.at(-1)];
   if (!ca) throw new Error(`the PCK certificate's issuer ${JSON.stringify(cn.at(-1))} is not an Intel PCK CA`);
   return [fmspc, ca];
-}
-
-/** The CRL distribution point URLs of a certificate, as crypto/x509 lists them. */
-function crlUrls(der) {
-  const ext = (AsnConvert.parse(der, Certificate).tbsCertificate.extensions ?? []).find((e) => e.extnID === CRL_DISTRIBUTION_POINTS);
-  if (!ext) return [];
-  const dps = AsnConvert.parse(ext.extnValue.buffer, CRLDistributionPoints);
-  return dps.flatMap((dp) => dp.distributionPoint?.fullName ?? []).flatMap((n) => (n.uniformResourceIdentifier !== undefined ? [n.uniformResourceIdentifier] : []));
 }
 
 /**

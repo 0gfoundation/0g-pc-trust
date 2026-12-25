@@ -54,7 +54,7 @@ class CA:
         )
         self.pem = self.cert.public_bytes(serialization.Encoding.PEM)
 
-    def issue(self, *names: str) -> Cert:
+    def issue(self, *names: str, crl: str | None = None) -> Cert:
         key = ec.generate_private_key(ec.SECP256R1())
         now = datetime.datetime.now(datetime.timezone.utc)
         sans = []
@@ -63,8 +63,12 @@ class CA:
                 sans.append(x509.IPAddress(ipaddress.ip_address(n)))
             except ValueError:
                 sans.append(x509.DNSName(n))
+        builder = x509.CertificateBuilder()
+        if crl:
+            dp = x509.DistributionPoint([x509.UniformResourceIdentifier(crl)], None, None, None)
+            builder = builder.add_extension(x509.CRLDistributionPoints([dp]), critical=False)
         cert = (
-            x509.CertificateBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, names[0])]))
+            builder.subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, names[0])]))
             .issuer_name(self.cert.subject).public_key(key.public_key()).serial_number(x509.random_serial_number())
             .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=30))
             .add_extension(x509.SubjectAlternativeName(sans), critical=False)
@@ -101,13 +105,16 @@ class Gateway:
     requests: list = field(default_factory=list)
     silent: list = field(default_factory=list)  # connections that sent no request
 
-    def start(self):
+    def start(self, plain=False):
+        """plain: http, not https (no certificate is presented)."""
         gw = self
         counter = [0]
         lock = threading.Lock()
 
         class Handler(socketserver.StreamRequestHandler):
             def setup(self):
+                if plain:
+                    return super().setup()
                 with lock:
                     ctx = gw.contexts[counter[0] % len(gw.contexts)]
                     counter[0] += 1

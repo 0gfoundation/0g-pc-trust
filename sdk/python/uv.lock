@@ -554,6 +554,7 @@ version = "0.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "anyio" },
+    { name = "certifi" },
     { name = "cryptography" },
     { name = "dcap-qvl" },
 ]
@@ -580,6 +581,7 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "anyio", specifier = ">=4.1" },
+    { name = "certifi", specifier = ">=2024.7.4" },
     { name = "cryptography", specifier = ">=42" },
     { name = "dcap-qvl", specifier = "==0.7.1" },
     { name = "httpx", marker = "extra == 'httpx'", specifier = ">=0.27,<1" },
