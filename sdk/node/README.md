@@ -60,6 +60,20 @@ npx pc-gateway-verify router-api.0g.ai    # the same check, from a shell
 verifier given its `env`). Any other host, and plain `http`, is refused before
 connecting.
 
+### Next.js
+
+The package has to stay out of Next.js's bundle, where it cannot find its data files and
+the build fails ("Failed to collect page data"). In `next.config.mjs`:
+
+```js
+export default {
+  serverExternalPackages: ['@0gfoundation/pc-gateway-verify'], // Next.js 15
+  // Next.js 14: experimental: { serverComponentsExternalPackages: ['@0gfoundation/pc-gateway-verify'] },
+};
+```
+
+Next.js 16 builds without it. It runs on the server only, in the Node.js runtime, not Edge.
+
 ### Proxies, and your own dispatcher
 
 ```js
