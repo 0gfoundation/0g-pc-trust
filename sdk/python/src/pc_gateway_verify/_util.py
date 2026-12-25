@@ -21,6 +21,12 @@ def run_apart(fn, name: str) -> Future:
 
 UNCOMPRESSED = {"accept-encoding": "identity"}
 
+# What a verdict is made from has to be current, and a proxy may keep responses: a CRL read
+# before a revocation would hide it until that copy expires. no-cache has the proxy ask the
+# server. no-store, for one that then still answers from its copy when the server fails
+# (stale-if-error, which Let's Encrypt's CRLs allow).
+UNCACHED = {"cache-control": "no-cache, no-store", "pragma": "no-cache"}
+
 
 def read_body(res, limit: int) -> bytes:
     """The body of a response (httpx's or httpx2's, streamed, asked for UNCOMPRESSED), of at

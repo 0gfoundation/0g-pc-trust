@@ -7,7 +7,7 @@ import { X509Certificate, verify as cryptoVerify } from 'node:crypto';
 import tls from 'node:tls';
 import { AsnConvert } from '@peculiar/asn1-schema';
 import { BasicConstraints, Certificate } from '@peculiar/asn1-x509';
-import { directFetch } from './fetch.js';
+import { directFetch, UNCACHED } from './fetch.js';
 import { children, derTimeNs, tlv } from './go.js';
 import { crlUrls } from './x509.js';
 
@@ -356,7 +356,7 @@ async function get(url, fetch, signal, answerMs, totalMs, answered) {
   const answer = after(answerMs);
   try {
     // A redirect is not followed: the certificate names this address, nobody else.
-    const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.any([signal, stop.signal]) });
+    const res = await fetch(url, { redirect: 'manual', headers: UNCACHED, signal: AbortSignal.any([signal, stop.signal]) });
     clearTimeout(answer);
     answered();
     return await bodyOf(res);

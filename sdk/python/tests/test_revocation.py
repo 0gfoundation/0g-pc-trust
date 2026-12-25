@@ -561,6 +561,28 @@ def test_once_one_way_has_decided_the_others_are_ended(crl_host, monkeypatch):
 
 
 @pytest.mark.parametrize("lib_name", ["httpx", "httpx2"])
+def test_a_proxy_is_asked_not_to_answer_from_its_cache(crl_host, lib_name):
+    """One that does would hide a revocation until its copy expires."""
+    ca, _, state = crl_host
+    lib = importlib.import_module(lib_name)
+    body, heads = crl_of(ca), []
+
+    def answer(s):
+        heads.append(s.head.decode().lower().split("\r\n"))
+        s.sendall(b"HTTP/1.1 200 OK\r\ncontent-length: %d\r\n\r\n" % len(body) + body)
+
+    with raw_server(answer) as srv:
+        proxy = f"http://127.0.0.1:{srv.getsockname()[1]}"
+        assert state(lib, proxy).state == "not_revoked"
+        with GatewayVerifier(http=lib, proxy=proxy)._plain_client() as plain:  # Intel PCS, the chain
+            plain.get("http://pcs.example/")
+            plain.post("http://rpc.example/", json={})
+    assert len(heads) == 3
+    for head in heads:
+        assert "cache-control: no-cache, no-store" in head and "pragma: no-cache" in head, head
+
+
+@pytest.mark.parametrize("lib_name", ["httpx", "httpx2"])
 def test_a_compressed_answer_is_not_unpacked(crl_host, lib_name, monkeypatch):
     """httpx unpacks a chunk whole: a few kB would take gigabytes."""
     ca, _, state = crl_host

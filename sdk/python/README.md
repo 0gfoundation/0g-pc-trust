@@ -181,7 +181,8 @@ When a revocation takes effect here: once the CA has published it and the kept v
 run out (10 minutes by default), **for a client that gets the current CRL**. A CRL is trusted
 for its signature, not for how it arrived, so someone who controls the client's network can
 go on serving one from before the revocation until that expires, for Let's Encrypt about 9
-days after it was issued (§6.4). A connection already open stays open.
+days after it was issued (§6.4). A cache on the way, in a proxy or in the application, is
+asked not to answer. A connection already open stays open.
 
 The attested check is added to the library's normal certificate verification, never
 in place of it: `verify=False`, or an `SSLContext` that does not verify the chain and
