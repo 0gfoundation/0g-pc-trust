@@ -19,7 +19,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.x509.oid import ExtensionOID, SignatureAlgorithmOID
 
-from .._util import UNCOMPRESSED, read_body, run_apart
+from .._util import UNCACHED, UNCOMPRESSED, read_body, run_apart
 
 MAX_CRL = 16 << 20  # Let's Encrypt's shards are a few hundred kB; a mass revocation makes one larger
 FETCH_TIMEOUT = 10.0
@@ -352,7 +352,7 @@ def _read_and_judge(ways: list, url: str, timeout: float, judged) -> Revocation:
 def _get(client, url: str, limit: Limit, until: float, answered) -> bytes:
     timeout = max(until - time.monotonic(), 0.001)
     # A redirect is not followed: the certificate names this address, nobody else.
-    with client.stream("GET", url, headers=UNCOMPRESSED, timeout=timeout, follow_redirects=False) as res:
+    with client.stream("GET", url, headers={**UNCOMPRESSED, **UNCACHED}, timeout=timeout, follow_redirects=False) as res:
         limit.extend(until)
         answered()
         if res.status_code != 200:

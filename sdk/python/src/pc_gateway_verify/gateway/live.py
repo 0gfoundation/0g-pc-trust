@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from urllib.parse import quote
 
-from .._util import UNCOMPRESSED, read_body, run_apart
+from .._util import UNCACHED, UNCOMPRESSED, read_body, run_apart
 from ..attest.crl import FETCH_TIMEOUT, Revocation, check_revocation, trusted_roots
 from ..attest.dcap import INTEL_PCS_URL, CannotVerify, RepeatedSignedMember, fetch_collateral, iso, verify_quote
 from ..attest.registry import DEFAULT_RPC, DEPLOYMENTS, Registry, Rpc
@@ -321,7 +321,7 @@ class GatewayVerifier:
         """The chain and Intel PCS: ordinary HTTPS."""
         hx = self.http
         kw = {"proxy": self.proxy} if self.proxy is not None else {}
-        return hx.Client(verify=self.tls_verify, trust_env=self.trust_env, timeout=self.timeout, **kw)
+        return hx.Client(verify=self.tls_verify, trust_env=self.trust_env, timeout=self.timeout, headers=UNCACHED, **kw)
 
     def _crl_ways(self, url: str) -> list:
         """The ways to the CA's CRL, in the order to try them: each a function giving a

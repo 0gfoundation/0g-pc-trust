@@ -11,6 +11,7 @@ import http from 'node:http';
 import tls from 'node:tls';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
+import * as undici8 from 'undici';
 import * as undici6 from 'undici6';
 import * as undici7 from 'undici7';
 import { checkRevocation, defaultRoots } from '../src/attest/crl.js';
@@ -218,6 +219,43 @@ test("nothing is read with a replaced globalThis.fetch, whichever undici's globa
     globalThis.fetch = native;
     globalThis[legacy] = had;
   }
+});
+
+test('a CRL, or anything else read, does not come from a cache', async () => {
+  const c = byName('not listed');
+  let crl = der(c.crl);
+  const seen = [];
+  const port = await serve((req, res) => {
+    seen.push(req.headers);
+    // As Let's Encrypt serves its CRLs.
+    const headers = { expires: new Date(Date.now() + 1800e3).toUTCString(), 'cache-control': 'stale-if-error=600', etag: `"${crl?.length}"` };
+    crl ? res.writeHead(200, headers).end(crl) : res.writeHead(503).end();
+  });
+  const legacy = Symbol.for('undici.globalDispatcher.1');
+  const had = globalThis[legacy];
+  const own = undici8.getGlobalDispatcher();
+  const through = (url, init) => directFetch(`http://localhost:${port}/`, init);
+  try {
+    for (const undici of [undici8, undici7]) {
+      const cached = new undici.Agent().compose(undici.interceptors.cache());
+      undici.setGlobalDispatcher(cached);
+      crl = der(c.crl);
+      for (let i = 0; i < 2; i++) assert.equal((await check(c, through)).state, 'not_revoked');
+      crl = der(byName('listed, reason 1').crl);
+      assert.equal((await check(c, through)).state, 'revoked');
+      crl = null; // the CA fails: the copy does not stand in for it
+      assert.equal((await check(c, through)).state, 'unknown');
+    }
+  } finally {
+    undici8.setGlobalDispatcher(own);
+    globalThis[legacy] = had;
+  }
+  // Nor from that of a proxy, which goes by the same headers; and those a caller sends stay.
+  seen.length = 0;
+  await check(c, from(port));
+  await through('', { headers: { authorization: 'Bearer x' } });
+  for (const h of seen) assert.deepEqual([h['cache-control'], h.pragma], ['no-cache, no-store', 'no-cache']);
+  assert.deepEqual(seen.map((h) => h.authorization), [undefined, 'Bearer x']);
 });
 
 test('a CRL that does not end is not read to the end', async () => {

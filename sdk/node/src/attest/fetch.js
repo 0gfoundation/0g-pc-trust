@@ -4,12 +4,21 @@
 // fetchCache = 'force-cache' overrides cache: 'no-store'. A verdict would then be made
 // from the chain and the CRL as they were at build time, and miss every revocation since.
 
-import { fetch as undiciFetch } from 'undici';
+import { fetch as undiciFetch, Headers } from 'undici';
 
 const LEGACY_DISPATCHER = Symbol.for('undici.globalDispatcher.1');
 
-/** undici's fetch, through the global dispatcher (setGlobalDispatcher) of whichever undici set one last. */
+// What a verdict is made from has to be current, and an application's dispatcher or a proxy
+// may keep responses: a CRL read before a revocation would hide it until that copy expires.
+// no-cache has them ask the server. no-store, for those that then still answer from their
+// copy when the server fails (stale-if-error, which Let's Encrypt's CRLs allow).
+export const UNCACHED = { 'cache-control': 'no-cache, no-store', pragma: 'no-cache' };
+
+/** undici's fetch, past any cache, through the global dispatcher (setGlobalDispatcher) of whichever undici set one last. */
 export function directFetch(url, init) {
+  const headers = new Headers(init?.headers);
+  for (const [k, v] of Object.entries(UNCACHED)) headers.set(k, v);
+  init = { ...init, headers };
   // undici 6 and 7 keep their global dispatcher in a place of its own, where undici 8 puts
   // a wrapper of its own. Anything else there is an application's: a proxy, say.
   const legacy = globalThis[LEGACY_DISPATCHER];
