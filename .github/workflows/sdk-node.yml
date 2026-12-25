@@ -12,6 +12,7 @@ on:
   pull_request:
     paths:
       - "sdk/node/**"
+      - "sdk/testdata/**"
       - "contracts/deployments.json"
       - "web/src/lib/domains.json"
       - ".github/workflows/web.yml"
@@ -20,6 +21,7 @@ on:
     branches: [main]
     paths:
       - "sdk/node/**"
+      - "sdk/testdata/**"
       - "contracts/deployments.json"
       - "web/src/lib/domains.json"
       - ".github/workflows/web.yml"

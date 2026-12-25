@@ -14,6 +14,9 @@ dependencies = [
   # DCAP (V2): Phala's Rust verifier. Pinned: it decides whether a quote is genuine.
   "dcap-qvl==0.7.1",
   "cryptography>=42",
+  # Mozilla's roots, for the path to the CA whose CRL is read: httpx2 trusts the
+  # system's store, which not every platform lets a program list.
+  "certifi>=2024.7.4",
   # The async transports check off the event loop (abandon_on_cancel: 4.1).
   "anyio>=4.1",
 ]

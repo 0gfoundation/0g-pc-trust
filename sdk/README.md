@@ -17,6 +17,11 @@ evidence, but it is not a stable library API yet.
    replaying the RTMR3 event log, so the SDK needs the event log from the evidence
    bundle. Where the evidence comes from does not need to be trusted; all of it is
    checked.
+
+   It also reads the certificate authority's revocation list (CRL) and refuses a
+   certificate that is on it, or whose list cannot be read (`GATEWAY-EVIDENCE.md`
+   §6.4). Revoking its certificates is how a release that should no longer be used
+   stops being trusted before they expire.
 2. **Checks every connection.** It hooks the HTTP client's connection layer. After
    the TLS handshake, the connection is used only if both hold:
    - the certificate passes normal TLS validation: it chains to a publicly trusted
@@ -42,6 +47,16 @@ specifies it in `protocol/GATEWAY-EVIDENCE.md` and publishes end-to-end vectors 
 `protocol/testdata/gateway-evidence`; every SDK runs them in CI, at the commit
 [`web.yml`](../.github/workflows/web.yml) pins as `PCVERIFY_REF`, the same
 `pcverify` the website runs.
+
+Those vectors are offline, and a revocation is looked up live, so it has cases of its
+own: [`testdata/revocation`](testdata/revocation/) holds certificates and CRLs with what
+`pcverify`'s checker concludes from each, and every SDK must conclude the same. One
+exception, stricter in the SDKs: they take no SHA-1 signature on a CRL. To record the
+cases again (they get new keys), in a `0g-pc-e2ee` checkout at `PCVERIFY_REF`:
+
+```sh
+cd client && go run <this repo>/sdk/testdata/revocation/main.go <this repo>/sdk/testdata/revocation/cases.json
+```
 
 | Directory | Package |
 | --- | --- |

@@ -72,7 +72,8 @@ Registry state changes over time, so every check is made at a reference block.
   not are reported with the reason, and fail.
 - **Connection-time checks by an SDK.** The reference block is the latest
   finalized block in the SDK's view of the chain, and the SDK refuses to connect
-  if that view is too old.
+  if that view is too old. The SDK also reads the certificate authority's revocation
+  list, and refuses a certificate that is on it or whose list it cannot read.
 
 This imposes an order on operations:
 

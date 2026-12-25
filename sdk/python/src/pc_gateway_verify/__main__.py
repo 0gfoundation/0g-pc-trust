@@ -3,7 +3,8 @@
 
 Checks the certificate <domain> serves now, as a checked client does before sending a
 request. --proxy: an HTTP CONNECT proxy for every connection (the gateway, the chain,
-Intel PCS); without it HTTPS_PROXY / ALL_PROXY / NO_PROXY are read, as httpx reads them.
+Intel PCS, the CA's CRL); without it HTTPS_PROXY / ALL_PROXY / NO_PROXY are read, as
+httpx reads them.
 --release: an approved compose (docker-compose.release.yml) for the stand-in's V6,
 where the registry does not decide; reading the published list is not implemented.
 Exit: 0 attested, 1 not, 2 usage."""
@@ -73,6 +74,8 @@ def main(argv: list[str] | None = None) -> int:
         for name, s in zip(STEPS, r.steps):
             if s:
                 print(f"  {name}  {s.outcome:<10} {s.detail}")
+        if r.revocation:
+            print(f"  CA revocation  {r.revocation.state}: {r.revocation.detail}")
         if r.error:
             print(f"  error: {r.error}")
         rec = r.record

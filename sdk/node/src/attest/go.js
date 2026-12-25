@@ -648,7 +648,7 @@ export function derTimeNs(tag, text) {
 // ---- crypto/x509, as far as a CRL's dates and a certificate's extent ----
 
 /** The DER element at i: [tag, start of contents, end]; throws where cryptobyte would fail. */
-function tlv(b, i) {
+export function tlv(b, i) {
   if (i + 2 > b.length) throw new Error('truncated DER');
   const tag = b[i];
   if ((tag & 0x1f) === 0x1f) throw new Error('unsupported DER tag');
@@ -667,7 +667,8 @@ function tlv(b, i) {
   return [tag, start, start + len];
 }
 
-function children(b, start, end) {
+/** The DER elements between start and end, as tlv gives each. */
+export function children(b, start, end) {
   const out = [];
   for (let i = start; i < end; ) {
     const t = tlv(b, i);

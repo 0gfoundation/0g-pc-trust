@@ -18,7 +18,13 @@ class GatewayNotAttested(GatewayError):
 
     def __init__(self, domain: str, result):
         bad = [(i, s) for i, s in enumerate(result.steps) if s and s.outcome not in ("pass", "skipped")]
-        why = "; ".join(f"V{i + 1} {s.outcome}: {s.detail}" for i, s in bad) or result.error or "unknown"
+        findings = [f"V{i + 1} {s.outcome}: {s.detail}" for i, s in bad]
+        rc = result.revocation
+        if rc and rc.state == "revoked":
+            findings.insert(0, rc.detail)
+        elif rc and rc.state != "not_revoked":
+            findings.append(f"whether its CA revoked it is not known: {rc.detail}")
+        why = "; ".join(findings) or result.error or "unknown"
         super().__init__(f"{domain}: the certificate it serves ({result.cert_sha256 or '?'}) is not attested ({result.status}): {why}")
         self.result = result
 

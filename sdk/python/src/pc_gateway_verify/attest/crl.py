@@ -1,0 +1,290 @@
+"""Has the CA revoked a certificate: read from the CRL the certificate names, verified
+with the CA that issued it (0g-pc-e2ee protocol/GATEWAY-EVIDENCE.md §6.4; a port of
+client/evidence/crl.go). sdk/testdata/revocation holds what pcverify concludes case by
+case, and this must conclude the same."""
+
+import datetime
+import functools
+import time
+import warnings
+from collections import defaultdict
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+import certifi
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.x509.oid import ExtensionOID, SignatureAlgorithmOID
+
+MAX_CRL = 16 << 20  # Let's Encrypt's shards are a few hundred kB; a mass revocation makes one larger
+FETCH_TIMEOUT = 10.0
+CLOCK_SKEW = datetime.timedelta(minutes=5)  # a clock slightly behind the CA's
+MAX_SIGNATURE_CHECKS = 100  # for one path, as crypto/x509 has it
+
+# The signature algorithms accepted, for certificates and CRLs.
+_SIGNATURES = {
+    SignatureAlgorithmOID.ECDSA_WITH_SHA256, SignatureAlgorithmOID.ECDSA_WITH_SHA384, SignatureAlgorithmOID.ECDSA_WITH_SHA512,
+    SignatureAlgorithmOID.RSA_WITH_SHA256, SignatureAlgorithmOID.RSA_WITH_SHA384, SignatureAlgorithmOID.RSA_WITH_SHA512,
+    SignatureAlgorithmOID.ED25519,
+}  # fmt: skip
+
+
+@dataclass(frozen=True)
+class Revocation:
+    """state: 'not_revoked', 'revoked', 'unknown' (it could not be decided, which is not a
+    pass) or 'expired' (a CA drops expired certificates from its CRL, so nothing is
+    fetched). Times are RFC 3339."""
+
+    state: str
+    detail: str
+    url: str | None = None
+    revoked_at: str | None = None
+    reason: str | None = None  # the RFC 5280 CRLReason name
+    this_update: str | None = None
+    next_update: str | None = None
+
+
+def _iso(t: datetime.datetime) -> str:
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# ---- the issuer ----
+
+
+def _extension(cert, cls):
+    try:
+        return cert.extensions.get_extension_for_class(cls).value
+    except x509.ExtensionNotFound:
+        return None
+
+
+def _valid_at(cert, now) -> bool:
+    return cert.not_valid_before_utc <= now <= cert.not_valid_after_utc
+
+
+def _signed_by(cert, issuer) -> bool:
+    if cert.signature_algorithm_oid not in _SIGNATURES:
+        return False
+    try:
+        cert.verify_directly_issued_by(issuer)
+    except Exception:  # the names, the key type or the signature
+        return False
+    return True
+
+
+def issuing_ca(leaf, intermediates, roots, now):
+    """The CA certificate that signed leaf: the certificate above it on a path to one of
+    roots, valid at now, through intermediates. None when there is no such path.
+
+    Verifying the leaf's signature is not enough to name the issuer: whoever writes the
+    certificate file can put in it a certificate with the CA's name and public key but not
+    its right to sign CRLs, or another key the same signature verifies under. A path to a
+    root holds only certificates a CA issued."""
+    if not _valid_at(leaf, now):
+        return None
+    fp = functools.cache(lambda c: c.fingerprint(hashes.SHA256()))
+    trusted = {fp(c) for c in roots}
+    candidates = defaultdict(list)
+    for c in [*roots, *intermediates]:
+        candidates[c.subject].append(c)
+    seen, checks = set(), 0
+    # Breadth first, so a certificate is first met with the fewest CAs below it, which is
+    # when its path length constraint allows most.
+    level, below = [(leaf, None)], 0
+    while level:
+        above = []
+        for cert, first in level:
+            for c in candidates.get(cert.issuer, ()):
+                if fp(c) in seen or not _valid_at(c, now):
+                    continue
+                bc, ku = _extension(c, x509.BasicConstraints), _extension(c, x509.KeyUsage)
+                if not (bc and bc.ca) or (ku and not ku.key_cert_sign):
+                    continue
+                checks += 1
+                if checks > MAX_SIGNATURE_CHECKS:
+                    return None
+                if not _signed_by(cert, c) or (bc.path_length is not None and below > bc.path_length):
+                    continue
+                if fp(c) in trusted:
+                    return first or c
+                seen.add(fp(c))
+                above.append((c, first or c))
+        level, below = above, below + 1
+    return None
+
+
+def _load(ders) -> list:
+    out = []
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # old roots with a serial number RFC 5280 no longer allows
+        for der in ders:
+            try:
+                c = x509.load_der_x509_certificate(der)
+                _ = c.extensions, c.subject, c.issuer
+            except Exception:
+                continue  # a root that does not parse vouches for nothing
+            out.append(c)
+    return out
+
+
+@functools.cache
+def _mozilla_roots() -> tuple:
+    import ssl
+
+    with open(certifi.where(), encoding="ascii", errors="ignore") as f:
+        text = f.read()
+    begin, end = ssl.PEM_HEADER, ssl.PEM_FOOTER
+    blocks = [begin + b.split(end)[0] + end for b in text.split(begin)[1:]]
+    return tuple(_load(ssl.PEM_cert_to_DER_cert(b) for b in blocks))
+
+
+def trusted_roots(ctx=None) -> list:
+    """The roots a certificate may chain to: Mozilla's, and those ctx (an SSLContext) has
+    loaded. A context that leaves verification to the platform may not list any."""
+    try:
+        own = ctx.get_ca_certs(binary_form=True) if ctx is not None else []
+    except Exception:
+        own = []
+    return [*_mozilla_roots(), *_load(own)]
+
+
+# ---- the CRL ----
+
+
+def _crl_url(leaf) -> str | None:
+    """The first http or https URI among the certificate's CRL distribution points."""
+    for dp in _extension(leaf, x509.CRLDistributionPoints) or ():
+        for name in dp.full_name or ():
+            if isinstance(name, x509.UniformResourceIdentifier):
+                u = urlsplit(name.value)
+                if u.scheme in ("http", "https") and u.netloc:
+                    return name.value
+    return None
+
+
+def _not_covered(crl, url: str) -> str | None:
+    """Why crl does not cover every certificate that names url, or None when it does. A
+    sharded CA's other shards are validly signed too: without this, one that does not list
+    the certificate could stand in for the one that does."""
+    for ext in crl.extensions:
+        if ext.oid == ExtensionOID.DELTA_CRL_INDICATOR:
+            return "CRL is a delta CRL, which does not list every revocation"
+        if ext.oid == ExtensionOID.ISSUING_DISTRIBUTION_POINT:
+            idp = ext.value
+            if idp.indirect_crl:
+                return "CRL is indirect"
+            if idp.only_some_reasons is not None:
+                return "CRL covers only some revocation reasons"
+            if idp.only_contains_ca_certs or idp.only_contains_attribute_certs:
+                return "CRL covers only CA or attribute certificates"
+            if idp.relative_name is not None:
+                return "CRL names its distribution point relative to its issuer, which this verifier does not resolve"
+            uris = [n.value for n in idp.full_name or () if isinstance(n, x509.UniformResourceIdentifier)]
+            if not uris:
+                return "CRL has an issuing distribution point that names no URL, so what it covers is not known"
+            if url not in uris:
+                return f"CRL is for {', '.join(uris)}, not {url}"
+        elif ext.critical and ext.oid not in (ExtensionOID.AUTHORITY_KEY_IDENTIFIER, ExtensionOID.CRL_NUMBER):
+            return f"CRL carries critical extension {ext.oid.dotted_string}, which this verifier does not understand"
+    return None
+
+
+def _reason(entry) -> str:
+    try:
+        return entry.extensions.get_extension_for_class(x509.CRLReason).value.reason.value
+    except x509.ExtensionNotFound:
+        return "unspecified"
+    except Exception:
+        return "unrecognized"  # a code RFC 5280 does not define: revoked all the same
+
+
+def _first_element(der: bytes) -> bytes:
+    """der without what follows its first element, which nothing signs and pcverify does not read."""
+    if len(der) < 2:
+        return der
+    n, off = der[1], 2
+    if n & 0x80:
+        off += n & 0x7F
+        n = int.from_bytes(der[2:off], "big")
+    return der[: off + n]
+
+
+def _judge(der: bytes, url: str, leaf, issuer, now) -> Revocation:
+    """§6.4's judgement of leaf from der, the CRL read from url. issuer is from issuing_ca."""
+    try:
+        crl = x509.load_der_x509_crl(_first_element(der))
+        this, nxt = crl.last_update_utc, crl.next_update_utc
+    except Exception as e:
+        return Revocation("unknown", f"CRL does not parse: {e}", url)
+    if crl.issuer != leaf.issuer:
+        return Revocation("unknown", "CRL issuer is not the certificate's issuer", url)
+    ku = _extension(issuer, x509.KeyUsage)
+    if ku and not ku.crl_sign:
+        return Revocation("unknown", "the certificate's issuer may not sign CRLs", url)
+    if crl.signature_algorithm_oid not in _SIGNATURES or not crl.is_signature_valid(issuer.public_key()):
+        return Revocation("unknown", "CRL signature does not verify with the certificate's issuer", url)
+    dates = {"this_update": _iso(this), "next_update": _iso(nxt) if nxt else None}
+
+    def unknown(detail):
+        return Revocation("unknown", detail, url, **dates)
+
+    if this > now + CLOCK_SKEW:
+        return unknown(f"CRL thisUpdate {_iso(this)} is in the future")
+    if nxt is None:
+        return unknown("CRL has no nextUpdate, so its freshness cannot be judged")
+    if now >= nxt:
+        return unknown(f"CRL is stale: nextUpdate {_iso(nxt)} has passed")
+    try:
+        why = _not_covered(crl, url)
+    except Exception as e:
+        why = f"CRL extensions do not parse: {e}"
+    if why:
+        return unknown(why)
+    entry = crl.get_revoked_certificate_by_serial_number(leaf.serial_number)
+    if entry is not None:
+        at, reason = _iso(entry.revocation_date_utc), _reason(entry)
+        return Revocation("revoked", f"revoked by the CA at {at} ({reason})", url, revoked_at=at, reason=reason, **dates)
+    return Revocation("not_revoked", f"not on the CA's CRL (issued {_iso(this)}, next update by {_iso(nxt)})", url, **dates)
+
+
+def _download(client, url: str, timeout: float) -> bytes:
+    deadline = time.monotonic() + timeout
+    # A redirect is not followed: the certificate names this address, nobody else.
+    with client.stream("GET", url, headers={"accept-encoding": "identity"}, timeout=timeout, follow_redirects=False) as res:
+        if res.status_code != 200:
+            raise RuntimeError(f"GET {url} returned {res.status_code}")
+        buf = bytearray()
+        for chunk in res.iter_bytes():
+            buf += chunk
+            if len(buf) > MAX_CRL:
+                raise RuntimeError(f"GET {url}: larger than {MAX_CRL} bytes")
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"GET {url}: not finished in {timeout:.3g} s")
+        return bytes(buf)
+
+
+def check_revocation(chain: list[bytes], *, client, roots: list, now: datetime.datetime | None = None,
+                     timeout: float = FETCH_TIMEOUT) -> Revocation:
+    """Whether the CA has revoked a certificate. chain is its certificate file, as DER,
+    leaf first; the rest may complete its path to one of roots. client (httpx or httpx2)
+    fetches the CRL, and only for a certificate that chains to a trusted root: anyone
+    else's names any address it likes. Never raises: what cannot be decided is 'unknown'."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    url = None
+    try:
+        leaf, *rest = (x509.load_der_x509_certificate(der) for der in chain)
+        if now >= leaf.not_valid_after_utc:
+            return Revocation("expired", f"expired {_iso(leaf.not_valid_after_utc)}; CAs drop expired certificates from their CRLs")
+        url = _crl_url(leaf)
+        if url is None:
+            return Revocation("unknown", "the certificate names no CRL distribution point")
+        issuer = issuing_ca(leaf, rest, roots, now)
+        if issuer is None:
+            return Revocation("unknown", "CRL not fetched: the certificate does not chain to a trusted CA", url)
+        try:
+            der = _download(client, url, min(timeout, FETCH_TIMEOUT))
+        except Exception as e:
+            return Revocation("unknown", f"CRL not obtained: {e or type(e).__name__}", url)
+        return _judge(der, url, leaf, issuer, now)
+    except Exception as e:
+        return Revocation("unknown", f"the revocation check could not be made: {e}", url)

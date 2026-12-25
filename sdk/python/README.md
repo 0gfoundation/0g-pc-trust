@@ -66,7 +66,7 @@ counted from the start of the TLS handshake. A check that takes longer fails the
 request with the library's `ConnectTimeout` (`__cause__`: `GatewayCheckTimeout`), and
 nothing is sent. The check itself goes on and its verdict is kept, so a retry uses it
 (OpenAI's and Anthropic's clients retry twice by default). The first check of a
-certificate reads the evidence, the registry and Intel PCS, which can take seconds; to
+certificate reads the evidence, the registry, Intel PCS and the CRL, which can take seconds; to
 keep that off the first request, run it before:
 
 ```python
@@ -129,8 +129,8 @@ the attested one, so the connection is refused before the request is written, ev
 when the machine trusts the proxy's CA. Such a network has to exempt the gateway
 domains from inspection. SOCKS proxies are refused.
 
-The verifier reads the gateway (its certificate, `/evidences/`), the chain and Intel
-PCS through the same proxy: the client passes its `proxy`, `verify` and `trust_env`
+The verifier reads the gateway (its certificate, `/evidences/`), the chain, Intel PCS
+and the CA's CRL through the same proxy: the client passes its `proxy`, `verify` and `trust_env`
 to the verifier it makes. Without a `proxy`, each of those connections, and the
 gateway connection itself, takes the proxy the library picks for its URL by its own
 reading of the environment, so a `NO_PROXY` entry means the same to all of them. A
@@ -158,11 +158,22 @@ leaves it, and the quote binds the bundle that names the certificate. A handshak
 with that certificate ends in that CVM, whatever DNS, a CDN or the network did. A
 TLS-intercepting proxy is refused at V1 even when the machine trusts its CA.
 
+**Revocation** (§6.4). A live check also asks whether the certificate's CA has revoked
+it, which is how a release that should no longer be used stops being trusted before its
+certificates expire. It reads the CRL the certificate names, signed by the CA that issued
+it. A certificate on it is refused (`revoked`), and so is one whose CRL cannot be read or
+judged (`attestation_incomplete`), as when Intel PCS cannot be read. So a machine that
+sends requests must reach the CA's CRL host, which for Let's Encrypt is **plain http, port
+80** (`*.c.lencr.org`), directly or through the proxy. A revocation takes effect here once
+the CA has published it and the kept verdict has run out (10 minutes by default); a connection already
+open stays open.
+
 The attested check is added to the library's normal certificate verification, never
 in place of it: `verify=False`, or an `SSLContext` that does not verify the chain and
 the host name, is refused.
 
-The same code verifies archived records offline (`verify_archived_cert`) and passes
+The same code verifies archived records offline (`verify_archived_cert`, which does not
+look up revocation) and passes
 every vector in 0g-pc-e2ee's `protocol/testdata/gateway-evidence`. Paths such as
 `client/…` and `protocol/…` in the source comments are in
 [0g-pc-e2ee](https://github.com/0gfoundation/0g-pc-e2ee), whose Go verifier
@@ -207,6 +218,8 @@ other two files the gateway writes, its certificate file and the JSON around its
 `PCVERIFY_REF`, re-record them with `uv run python scripts/capture_parity.py`,
 `scripts/appcompose_parity.py` and `scripts/evidence_parity.py` (needs Go; they run
 pcverify's own code from the checkout).
+`tests/test_revocation.py` runs [`../testdata/revocation`](../testdata/revocation/), which
+the [SDKs' README](../README.md#consistency-across-languages) describes.
 
 ## Platforms
 
@@ -231,7 +244,7 @@ evidence format and needs its own adapter.
   `enclaveIdentity`, in any letter case) fails V2 in both, archived or live (§5.2).
 - **TCB policy is strict** (`UpToDate`, as §6.2 requires). After an Intel TCB recovery,
   gateways fail V2 until their hosts are updated — clients then refuse them.
-- **First connection per certificate** waits for evidence, Intel PCS and the chain:
+- **First connection per certificate** waits for evidence, Intel PCS, the CRL and the chain:
   about 1–3 s. A refused gateway costs that on every attempt, retries included
   (OpenAI's client retries a connection error twice by default).
 - **It hooks httpcore's connection pool** (`transport._pool._network_backend`), which
@@ -242,5 +255,5 @@ evidence format and needs its own adapter.
   not over the connection being verified; with several replicas behind one name it
   retries until one presents that certificate.
 - **Python 3.11 or later** (httpx2 needs it).
-- **Size**: about 2,600 lines; a 52 kB wheel; 26 MB installed with its dependencies,
+- **Size**: about 3,900 lines; a 76 kB wheel; 26 MB installed with its dependencies,
   most of it `cryptography` (15 MB) and `dcap-qvl` (6 MB, Phala's Rust verifier).

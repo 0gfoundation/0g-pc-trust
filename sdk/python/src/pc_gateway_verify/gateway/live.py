@@ -1,7 +1,9 @@
 """Verify-before-send: a TLS connection to a 0G Private Computer gateway is used only
 once the certificate it presents is shown, from the gateway's own evidence, to have been
 obtained inside an attested CVM running an approved OS image and an approved compose
-(0g-pc-e2ee protocol/GATEWAY-EVIDENCE.md V1–V6, with collateral fetched now).
+(0g-pc-e2ee protocol/GATEWAY-EVIDENCE.md V1–V6, with collateral fetched now), and that
+its CA has not revoked it (§6.4), which is how a retired release stops being trusted
+before its certificates expire.
 
 Why this is enough: the certificate's private key was generated inside the CVM and never
 leaves it (dstack-ingress), and the quote binds the bundle that names this certificate.
@@ -18,6 +20,7 @@ from concurrent.futures import TimeoutError as _WaitTimeout
 from dataclasses import dataclass, field
 from urllib.parse import quote
 
+from ..attest.crl import Revocation, check_revocation, trusted_roots
 from ..attest.dcap import INTEL_PCS_URL, CannotVerify, RepeatedSignedMember, fetch_collateral, iso, verify_quote
 from ..attest.registry import DEFAULT_RPC, DEPLOYMENTS, Registry, Rpc
 from ..attest.x509 import not_after_secs, pem_certificates, sha256hex
@@ -41,13 +44,25 @@ class LiveResult:
     domain: str
     cert_sha256: str
     checked_at: int
-    status: str = "attestation_incomplete"  # 'attested' | 'attestation_failed' | 'attestation_incomplete'
+    status: str = "attestation_incomplete"  # 'attested' | 'revoked' | 'attestation_failed' | 'attestation_incomplete'
     error: str | None = None
     record: RecordResult | None = None
+    revocation: Revocation | None = None  # None: the evidence did not hold the certificate
 
     @property
     def steps(self) -> list[Step]:
         return list(self.record.steps) if self.record else []
+
+
+def live_status(outcome: str, revocation: Revocation | None) -> str:
+    """A live check's status (GATEWAY-EVIDENCE.md §6.3): the record's outcome, and what the
+    CA says of the certificate. The latter only ever takes `attested` away: a revocation is
+    no excuse for evidence that fails, and one that could not be looked up is not a pass."""
+    if outcome == "fail":
+        return "attestation_failed"
+    if outcome != "pass" or revocation is None:
+        return "attestation_incomplete"
+    return {"not_revoked": "attested", "revoked": "revoked"}.get(revocation.state, "attestation_incomplete")
 
 
 class _WrongReplica(Exception):
@@ -84,9 +99,10 @@ class GatewayVerifier:
                  certificate's notAfter). A failed verdict is not cached.
     timeout      seconds for each part of a check (default 30). A connection waits for
                  a check only until its own connect timeout (see ensure's timeout)
-    verify       trust roots for the WebPKI check, as httpx takes them (default: its own)
+    verify       trust roots for the WebPKI check, as httpx takes them (default: its own),
+                 and, with Mozilla's, for the path to the CA whose CRL is read
     proxy        an HTTP CONNECT proxy for every read the verifier makes (the gateway,
-                 the chain, Intel PCS). Default, with trust_env: for each, the one the
+                 the chain, Intel PCS, the CA's CRL). Default, with trust_env: for each, the one the
                  HTTP library picks for its URL from the environment (or the system).
     trust_env    read proxies (and, for httpx2, the system trust store) from the
                  environment (default True)
@@ -225,8 +241,9 @@ class GatewayVerifier:
                 read_app_compose=read_app_compose,
                 cfg=cfg,
             )
+            result.revocation = self._check_revocation(files.get(f"cert-{domain}.pem", b""), cert_sha256, plain)
         result.record = r
-        result.status = {"pass": "attested", "fail": "attestation_failed"}.get(r.outcome, "attestation_incomplete")
+        result.status = live_status(r.outcome, result.revocation)
         if result.status == "attested":
             leaf = pem_certificates(files[f"cert-{domain}.pem"])[0]
             until = min(time.time() + self.ttl, not_after_secs(leaf))
@@ -254,6 +271,18 @@ class GatewayVerifier:
             raise GatewayRefused(f"no public RPC endpoint is known for chain {e.get('chainId')}: pass rpc_url")
         return Registry(env, rpc=Rpc(url, plain))
 
+    # §6.4, from the CRL the certificate names, as the CA serves it now. None when the
+    # bundle does not hold the certificate, which fails V1.
+    def _check_revocation(self, cert_file: bytes, cert_sha256: str, plain) -> Revocation | None:
+        try:
+            chain = pem_certificates(cert_file)
+        except ValueError:
+            return None
+        if sha256hex(chain[0]) != cert_sha256:
+            return None
+        ctx = self.http.create_ssl_context(verify=self.tls_verify, trust_env=self.trust_env)
+        return check_revocation(chain, client=plain, roots=trusted_roots(ctx), timeout=self.timeout)
+
     # V2, live: DCAP with collateral as Intel serves it now, at now. This is also the
     # revocation check (§6.2): a PCK certificate revoked since fails here.
     def _check_quote_now(self, raw: bytes, plain) -> Step:
@@ -279,7 +308,7 @@ class GatewayVerifier:
     # ---- the verifier's own connections ----
 
     def _plain_client(self):
-        """The chain and Intel PCS: ordinary HTTPS."""
+        """The chain, Intel PCS and the CA's CRL (which is plain http: its signature is checked)."""
         hx = self.http
         kw = {"proxy": self.proxy} if self.proxy is not None else {}
         return hx.Client(verify=self.tls_verify, trust_env=self.trust_env, timeout=self.timeout, **kw)
