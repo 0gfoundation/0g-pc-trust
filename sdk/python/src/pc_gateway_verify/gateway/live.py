@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from urllib.parse import quote
 
-from ..attest.crl import Revocation, check_revocation, trusted_roots
+from ..attest.crl import FETCH_TIMEOUT, Revocation, check_revocation, trusted_roots
 from ..attest.dcap import INTEL_PCS_URL, CannotVerify, RepeatedSignedMember, fetch_collateral, iso, verify_quote
 from ..attest.registry import DEFAULT_RPC, DEPLOYMENTS, Registry, Rpc
 from ..attest.x509 import not_after_secs, pem_certificates, sha256hex
@@ -234,6 +234,9 @@ class GatewayVerifier:
                 # incomplete, not failed. It has no newer list to read.
                 reload_releases=_fixed_release_list,
             )
+            # While the rest runs: the connection waits for both.
+            revocation = _hooks.run_apart(lambda: self._check_revocation(files.get(f"cert-{domain}.pem", b""), cert_sha256),
+                                          f"pc-gateway-verify CRL {domain}")
             r = verify_record(
                 domain=domain,
                 cert_dir=cert_sha256,
@@ -244,7 +247,7 @@ class GatewayVerifier:
                 read_app_compose=read_app_compose,
                 cfg=cfg,
             )
-            result.revocation = self._check_revocation(files.get(f"cert-{domain}.pem", b""), cert_sha256)
+            result.revocation = revocation.result()
         result.record = r
         result.status = live_status(r.outcome, result.revocation)
         if result.status == "attested":
@@ -283,8 +286,11 @@ class GatewayVerifier:
             return None
         if sha256hex(chain[0]) != cert_sha256:
             return None
-        ctx = self.http.create_ssl_context(verify=self.tls_verify, trust_env=self.trust_env)
-        return check_revocation(chain, ways_for=self._crl_ways, roots=trusted_roots(ctx), timeout=self.timeout)
+
+        def roots():
+            return trusted_roots(self.http.create_ssl_context(verify=self.tls_verify, trust_env=self.trust_env))
+
+        return check_revocation(chain, ways_for=self._crl_ways, roots=roots, timeout=min(self.timeout, FETCH_TIMEOUT))
 
     # V2, live: DCAP with collateral as Intel serves it now, at now. This is also the
     # revocation check (§6.2): a PCK certificate revoked since fails here.
@@ -317,14 +323,14 @@ class GatewayVerifier:
         return hx.Client(verify=self.tls_verify, trust_env=self.trust_env, timeout=self.timeout, **kw)
 
     def _crl_ways(self, url: str) -> list:
-        """The ways to the CA's CRL, to try in turn: each a function giving a client whose
-        every step ends by the time.monotonic() it is given. A CRL is plain http (its
+        """The ways to the CA's CRL, to try in turn: each a function giving a client that
+        ends everything it does within the Limit it is given. A CRL is plain http (its
         signature is checked), so anyone on the way can answer, as slowly as they like."""
         hx = self.http
 
-        def client(proxy, until):
+        def client(proxy, limit):
             kw = {"proxy": proxy} if proxy is not None else {}
-            t = _hooks.bound(hx.HTTPTransport(verify=self.tls_verify, trust_env=self.trust_env, **kw), until)
+            t = _hooks.bound(hx.HTTPTransport(verify=self.tls_verify, trust_env=self.trust_env, **kw), limit)
             return hx.Client(transport=t, trust_env=False)
 
         return [partial(client, p) for p in _net.proxies_for_crl(url, self.proxy, self.trust_env, hx)]

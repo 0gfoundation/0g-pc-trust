@@ -143,9 +143,16 @@ certificates expire. It reads the CRL the certificate names, signed by the CA th
 it. A certificate on it is refused (`revoked`), and so is one whose CRL cannot be read or
 judged (`attestation_incomplete`), as when Intel PCS cannot be read. So a machine that
 sends requests must reach the CA's CRL host, which for Let's Encrypt is **plain http, port
-80** (`*.c.lencr.org`), directly or [through the proxy](#proxies-and-your-own-dispatcher). A revocation takes effect here once
-the CA has published it and the kept verdict has run out (10 minutes, `ttlMs`); a connection already
-open stays open.
+80** (`*.c.lencr.org`), directly or [through the proxy](#proxies-and-your-own-dispatcher).
+
+A CA that does not answer within 3 s counts as one that cannot be read, so that the
+refused connection says so ("CRL not obtained from …") before its connect timeout ends.
+
+When a revocation takes effect here: once the CA has published it and the kept verdict has
+run out (10 minutes, `ttlMs`), **for a client that gets the current CRL**. A CRL is trusted
+for its signature, not for how it arrived, so someone who controls the client's network can
+go on serving one from before the revocation until that expires, for Let's Encrypt about 9
+days after it was issued (§6.4). A connection already open stays open.
 
 The same code verifies archived records offline (`verifyArchivedCert`, which does not
 look up revocation) and passes

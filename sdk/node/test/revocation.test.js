@@ -68,6 +68,17 @@ test('a CA that does not answer, or not in time, leaves the result unknown', asy
   assert.ok(performance.now() - t0 < 2000);
 });
 
+test('a slow connection has longer than a silent CA', async () => {
+  const c = byName('not listed');
+  const body = der(c.crl);
+  const port = await serve((req, res) => {
+    res.writeHead(200).write(body.subarray(0, 100));
+    setTimeout(() => res.end(body.subarray(100)), 3300);
+  });
+  const got = await check(c, from(port));
+  assert.equal(got.state, 'not_revoked', got.detail);
+});
+
 test('a CRL that does not end is not read to the end', async () => {
   const mb = Buffer.alloc(1 << 20);
   let sent = 0;

@@ -114,7 +114,7 @@ crlDistributionPoints = URI:http://localhost:${crlPort}/ca.crl
   };
   gencrl();
   status = 503;
-  await assert.rejects(send(), refused('attestation_incomplete', /whether its CA revoked it is not known: CRL not obtained: .*503/));
+  await assert.rejects(send(), refused('attestation_incomplete', /whether its CA revoked it is not known: CRL not obtained from http:\/\/localhost.*: status 503/));
   assert.equal(posts, 0);
 
   // That verdict was not kept: once the CA answers, the certificate passes, and that is.
@@ -160,6 +160,15 @@ crlDistributionPoints = URI:http://localhost:${crlPort}/ca.crl
   } finally {
     for (const k of vars) had[k] === undefined ? delete process.env[k] : (process.env[k] = had[k]);
   }
+
+  // A CA that does not answer is what the refusal names, well within a connect timeout.
+  Object.assign(way, { proxy: 'silent', direct: 'silent' });
+  verifier.o.timeoutMs = 30_000; // its default
+  await assert.rejects(verifier.ensure('localhost', sha, { timeoutMs: 5000 }), (e) => {
+    assert.ok(e instanceof GatewayNotAttested, e.message);
+    assert.match(e.message, /CRL not obtained from http:.*: timed out$/);
+    return true;
+  });
 
   Object.assign(way, { proxy: 'crl', direct: 'blocked' });
   // A `ca` in a form Node's TLS takes and this check does not read: not a crash.
