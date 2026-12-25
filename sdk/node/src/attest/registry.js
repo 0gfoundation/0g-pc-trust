@@ -5,6 +5,7 @@
 
 import { readFileSync } from 'node:fs';
 import { keccak_256 } from '@noble/hashes/sha3.js';
+import { directFetch } from './fetch.js';
 
 // A copy of contracts/deployments.json, the file the site and 0g-pc-e2ee read too
 // (npm run sync-pins; test/pins.test.js fails when the two differ).
@@ -56,9 +57,9 @@ export class RpcError extends Error {
   }
 }
 
-/** A minimal JSON-RPC client. fetchImpl defaults to the global fetch. */
+/** A minimal JSON-RPC client. fetchImpl defaults to directFetch. */
 export class Rpc {
-  constructor(url, { fetchImpl = globalThis.fetch, timeoutMs = 15000 } = {}) {
+  constructor(url, { fetchImpl = directFetch, timeoutMs = 15000 } = {}) {
     Object.assign(this, { url, fetchImpl, timeoutMs, id: 0 });
   }
   async call(method, params) {

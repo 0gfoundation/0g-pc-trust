@@ -328,12 +328,18 @@ class GatewayVerifier:
         signature is checked), so anyone on the way can answer, as slowly as they like."""
         hx = self.http
 
-        def client(proxy, limit):
-            kw = {"proxy": proxy} if proxy is not None else {}
+        def client(proxy, tunnel, limit):
+            kw = {"proxy": proxy} if proxy is not None and not tunnel else {}
             t = _hooks.bound(hx.HTTPTransport(verify=self.tls_verify, trust_env=self.trust_env, **kw), limit)
+            if tunnel:
+                _hooks.tunnel(t, proxy if hasattr(proxy, "raw_auth") else hx.Proxy(url=proxy), hx.create_ssl_context)
             return hx.Client(transport=t, trust_env=False)
 
-        return [partial(client, p) for p in _net.proxies_for_crl(url, self.proxy, self.trust_env, hx)]
+        # A proxy is asked to forward plain http, as is usual, and then to tunnel it
+        # (CONNECT), which is all some proxies do.
+        return [partial(client, p, tunnel)
+                for p in _net.proxies_for_crl(url, self.proxy, self.trust_env, hx)
+                for tunnel in ((False, True) if _net.can_tunnel(p) else (False,))]
 
     def _checked_client(self, domain: str, on_tls):
         """A client for domain whose handshakes go to on_tls(ctx, server_hostname, tls,

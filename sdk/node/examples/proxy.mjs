@@ -7,9 +7,9 @@
 //   1. the gateway itself: the request, and the verifier's own reads of the gateway
 //      (its certificate, /evidences/) and of its CA's revocation list, which is plain
 //      http, port 80. That is createGatewayFetch's `proxy` option.
-//   2. the chain, Intel PCS and GitHub, which the verifier reads with the global fetch.
-//      That is undici's global dispatcher. Leave it out and every check comes out
-//      incomplete, so every request is refused.
+//   2. the chain, Intel PCS and GitHub, which the verifier reads through undici's global
+//      dispatcher. Leave it out and every check comes out incomplete, so every request
+//      is refused.
 //
 // TLS still runs between this process and the gateway's CVM, inside the tunnel: the
 // proxy relays ciphertext, and the certificate checked is the gateway's own. A proxy

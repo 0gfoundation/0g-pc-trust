@@ -65,6 +65,11 @@ def check_proxy(proxy) -> None:
         raise GatewayRefused(f"proxy {scheme}:// is not supported: only an HTTP CONNECT proxy is")
 
 
+def can_tunnel(proxy) -> bool:
+    url = proxy_url(proxy)
+    return url is not None and urlsplit(url).scheme.lower() in ("http", "https")
+
+
 def proxy_for(host: str, proxy, trust_env: bool, hx):
     """The proxy a connection to https://host uses: `proxy` if given; else, with
     trust_env, the one the HTTP library hx (httpx or httpx2) itself takes from the

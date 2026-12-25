@@ -12,6 +12,7 @@ of the handshake plus the connect timeout httpcore gave it (the client's, or the
 request's), or None without one. httpcore's timeout covers the handshake and nothing
 after it, so on_tls must keep to the deadline itself."""
 
+import base64
 import socket
 import threading
 import time
@@ -208,14 +209,58 @@ def _left(limit, timeout) -> float:
 
 def bound(transport, limit):
     """Ends everything `transport` (a fresh httpx HTTPTransport) does by limit.at, a
-    time.monotonic() that may be moved meanwhile. httpx's own timeouts bound each read, so a peer that sends a byte at a time, in
-    the response's headers for one, holds a request for as long as it likes."""
+    time.monotonic() that may be moved meanwhile. httpx's own timeouts bound each read, so a
+    peer that sends a byte at a time, in the response's headers for one, holds a request for
+    as long as it likes."""
     pool = getattr(transport, "_pool", None)
     backend = getattr(pool, "_network_backend", None)
     if backend is None:
         raise RuntimeError(f"cannot bound the time of {type(transport).__module__}.{type(transport).__name__}: this httpx version is not supported")
     pool._network_backend = _BoundedBackend(backend, limit)
     return transport
+
+
+class _TunnelBackend:
+    def __init__(self, inner, proxy, default_ssl_context):
+        self._inner = inner
+        self._proxy = proxy
+        self._default_ssl_context = default_ssl_context
+
+    def connect_tcp(self, host, port, timeout=None, **kwargs):
+        proxy, tls = self._proxy, self._proxy.url.scheme == "https"
+        stream = self._inner.connect_tcp(proxy.url.host, proxy.url.port or (443 if tls else 80), timeout=timeout, **kwargs)
+        try:
+            if tls:
+                stream = stream.start_tls(proxy.ssl_context or self._default_ssl_context(), proxy.url.host, timeout)
+            target = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+            headers = [(b"Host", target.encode()), *proxy.headers.raw]
+            if proxy.raw_auth is not None:
+                headers.append((b"Proxy-Authorization", b"Basic " + base64.b64encode(b":".join(proxy.raw_auth))))
+            stream.write(b"\r\n".join([f"CONNECT {target} HTTP/1.1".encode(), *(k + b": " + v for k, v in headers), b"", b""]), timeout)
+            head = b""
+            while b"\r\n\r\n" not in head:
+                chunk = stream.read(4096, timeout)
+                head += chunk
+                if not chunk or len(head) > 65536:
+                    raise OSError("the proxy did not answer CONNECT with an HTTP response")
+            status = head.split(None, 2)[1]
+            if not status.startswith(b"2"):
+                raise OSError(f"proxy status {status.decode('ascii', 'replace')} for CONNECT")
+        except BaseException:
+            stream.close()
+            raise
+        return stream
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def tunnel(transport, proxy, default_ssl_context) -> None:
+    """Sends the connections of `transport` (from bound, made without a proxy) through
+    `proxy` (httpx's Proxy) with CONNECT. httpcore does that for https alone: it has a proxy
+    forward plain http."""
+    pool = transport._pool
+    pool._network_backend = _TunnelBackend(pool._network_backend, proxy, default_ssl_context)
 
 
 _POOLS = {"ConnectionPool", "HTTPProxy", "AsyncConnectionPool", "AsyncHTTPProxy"}
