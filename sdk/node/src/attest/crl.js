@@ -116,9 +116,12 @@ export function issuingCA(leaf, intermediates, roots, ms) {
 }
 
 let mozillaAndSystem;
-/** The roots a certificate may chain to: Mozilla's as Node carries them, and Node's defaults (NODE_EXTRA_CA_CERTS, --use-system-ca). */
+/**
+ * The roots a certificate may chain to: Mozilla's as Node carries them, and Node's defaults
+ * (NODE_EXTRA_CA_CERTS, --use-system-ca). Node 23.0 to 23.9 cannot list the latter.
+ */
 export function defaultRoots() {
-  mozillaAndSystem ??= rootsFrom([...new Set([...tls.getCACertificates('bundled'), ...tls.getCACertificates('default')])]);
+  mozillaAndSystem ??= rootsFrom([...new Set([...tls.rootCertificates, ...(tls.getCACertificates?.('default') ?? [])])]);
   return mozillaAndSystem;
 }
 
@@ -289,9 +292,25 @@ function judge(der, url, leaf, issuer, ms) {
   return { state: 'not_revoked', url, ...dates, detail: `not on the CA's CRL (issued ${dates.thisUpdate}, next update by ${dates.nextUpdate})` };
 }
 
-async function download(url, fetch, timeoutMs) {
+// By the first way of `ways` (functions like fetch) that gets it, each with a share of the
+// time that is left. Which way it came does not matter: its signature is checked.
+async function download(url, ways, timeoutMs) {
+  const until = performance.now() + Math.min(timeoutMs, FETCH_TIMEOUT_MS);
+  const errors = [];
+  for (const [i, fetch] of ways.entries()) {
+    const share = Math.max(1, Math.floor((until - performance.now()) / (ways.length - i)));
+    try {
+      return await get(url, fetch, AbortSignal.timeout(share));
+    } catch (e) {
+      errors.push(e.cause?.message || e.message);
+    }
+  }
+  throw new Error([...new Set(errors)].join('; then '));
+}
+
+async function get(url, fetch, signal) {
   // A redirect is not followed: the certificate names this address, nobody else.
-  const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(Math.min(timeoutMs, FETCH_TIMEOUT_MS)) });
+  const res = await fetch(url, { redirect: 'manual', signal });
   if (res.status !== 200) {
     await res.body?.cancel();
     throw new Error(`GET ${url}: ${res.status}`);
@@ -308,28 +327,29 @@ async function download(url, fetch, timeoutMs) {
 
 /**
  * Whether the CA has revoked a certificate. chain is its certificate file, as DER, leaf
- * first; the rest may complete its path to a root. Never throws: what cannot be decided
- * is 'unknown', which is not a pass.
+ * first; the rest may complete its path to one of roots, or to one of the certificates in
+ * ca, PEM texts. ways are the functions like fetch to read the CRL with, tried in turn.
+ * Never throws: what cannot be decided is 'unknown', which is not a pass.
  *
  * Returns { state, detail, url?, revokedAt?, reason?, thisUpdate?, nextUpdate? }, state
  * one of 'not_revoked', 'revoked', 'unknown' and 'expired' (a CA drops expired
  * certificates from its CRL, so nothing is fetched). The CRL is fetched only for a
  * certificate that chains to a trusted root: anyone else's names any address it likes.
  */
-export async function checkRevocation(chain, { roots = defaultRoots(), now = Date.now(), fetch = globalThis.fetch, timeoutMs = FETCH_TIMEOUT_MS } = {}) {
+export async function checkRevocation(chain, { roots, ca = [], now = Date.now(), ways = [globalThis.fetch], timeoutMs = FETCH_TIMEOUT_MS } = {}) {
   let url;
   try {
     const [leaf, ...rest] = chain.map((der) => new X509Certificate(der));
     if (now >= Date.parse(leaf.validTo)) return { state: 'expired', detail: `expired ${iso(Date.parse(leaf.validTo))}; CAs drop expired certificates from their CRLs` };
     url = crlUrls(leaf.raw).find((u) => /^https?:$/.test(URL.canParse(u) ? new URL(u).protocol : ''));
     if (!url) return { state: 'unknown', detail: 'the certificate names no CRL distribution point' };
-    const issuer = issuingCA(leaf, rest, roots, now);
+    const issuer = issuingCA(leaf, rest, [...(roots ?? defaultRoots()), ...rootsFrom(ca)], now);
     if (!issuer) return { state: 'unknown', url, detail: 'CRL not fetched: the certificate does not chain to a trusted CA' };
     let der;
     try {
-      der = await download(url, fetch, timeoutMs);
+      der = await download(url, ways, timeoutMs);
     } catch (e) {
-      return { state: 'unknown', url, detail: `CRL not obtained: ${e.cause?.message ?? e.message}` };
+      return { state: 'unknown', url, detail: `CRL not obtained: ${e.message}` };
     }
     return judge(der, url, leaf, issuer, now);
   } catch (e) {

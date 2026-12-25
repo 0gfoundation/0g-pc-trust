@@ -18,6 +18,7 @@ import time
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as _WaitTimeout
 from dataclasses import dataclass, field
+from functools import partial
 from urllib.parse import quote
 
 from ..attest.crl import Revocation, check_revocation, trusted_roots
@@ -102,8 +103,10 @@ class GatewayVerifier:
     verify       trust roots for the WebPKI check, as httpx takes them (default: its own),
                  and, with Mozilla's, for the path to the CA whose CRL is read
     proxy        an HTTP CONNECT proxy for every read the verifier makes (the gateway,
-                 the chain, Intel PCS, the CA's CRL). Default, with trust_env: for each, the one the
-                 HTTP library picks for its URL from the environment (or the system).
+                 the chain, Intel PCS, the CA's CRL). Default, with trust_env: for each, the
+                 one the HTTP library picks for its URL from the environment (or the
+                 system); for the CRL, whose URL is plain http, the one for https where
+                 there is none for http, then none.
     trust_env    read proxies (and, for httpx2, the system trust store) from the
                  environment (default True)
     http         the HTTP library to read with: the httpx2 or httpx module (default:
@@ -241,7 +244,7 @@ class GatewayVerifier:
                 read_app_compose=read_app_compose,
                 cfg=cfg,
             )
-            result.revocation = self._check_revocation(files.get(f"cert-{domain}.pem", b""), cert_sha256, plain)
+            result.revocation = self._check_revocation(files.get(f"cert-{domain}.pem", b""), cert_sha256)
         result.record = r
         result.status = live_status(r.outcome, result.revocation)
         if result.status == "attested":
@@ -273,7 +276,7 @@ class GatewayVerifier:
 
     # §6.4, from the CRL the certificate names, as the CA serves it now. None when the
     # bundle does not hold the certificate, which fails V1.
-    def _check_revocation(self, cert_file: bytes, cert_sha256: str, plain) -> Revocation | None:
+    def _check_revocation(self, cert_file: bytes, cert_sha256: str) -> Revocation | None:
         try:
             chain = pem_certificates(cert_file)
         except ValueError:
@@ -281,7 +284,7 @@ class GatewayVerifier:
         if sha256hex(chain[0]) != cert_sha256:
             return None
         ctx = self.http.create_ssl_context(verify=self.tls_verify, trust_env=self.trust_env)
-        return check_revocation(chain, client=plain, roots=trusted_roots(ctx), timeout=self.timeout)
+        return check_revocation(chain, ways_for=self._crl_ways, roots=trusted_roots(ctx), timeout=self.timeout)
 
     # V2, live: DCAP with collateral as Intel serves it now, at now. This is also the
     # revocation check (§6.2): a PCK certificate revoked since fails here.
@@ -308,10 +311,23 @@ class GatewayVerifier:
     # ---- the verifier's own connections ----
 
     def _plain_client(self):
-        """The chain, Intel PCS and the CA's CRL (which is plain http: its signature is checked)."""
+        """The chain and Intel PCS: ordinary HTTPS."""
         hx = self.http
         kw = {"proxy": self.proxy} if self.proxy is not None else {}
         return hx.Client(verify=self.tls_verify, trust_env=self.trust_env, timeout=self.timeout, **kw)
+
+    def _crl_ways(self, url: str) -> list:
+        """The ways to the CA's CRL, to try in turn: each a function giving a client whose
+        every step ends by the time.monotonic() it is given. A CRL is plain http (its
+        signature is checked), so anyone on the way can answer, as slowly as they like."""
+        hx = self.http
+
+        def client(proxy, until):
+            kw = {"proxy": proxy} if proxy is not None else {}
+            t = _hooks.bound(hx.HTTPTransport(verify=self.tls_verify, trust_env=self.trust_env, **kw), until)
+            return hx.Client(transport=t, trust_env=False)
+
+        return [partial(client, p) for p in _net.proxies_for_crl(url, self.proxy, self.trust_env, hx)]
 
     def _checked_client(self, domain: str, on_tls):
         """A client for domain whose handshakes go to on_tls(ctx, server_hostname, tls,

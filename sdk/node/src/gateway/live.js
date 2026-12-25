@@ -17,7 +17,7 @@ import { X509Certificate } from 'node:crypto';
 import { Agent, Client, Dispatcher1Wrapper, EnvHttpProxyAgent, Pool, ProxyAgent, Request, buildConnector, errors, fetch as undiciFetch, request } from 'undici';
 import { verifyRecord } from './record.js';
 import { sha256hex, pemCertificates } from '../attest/x509.js';
-import { checkRevocation, defaultRoots, rootsFrom } from '../attest/crl.js';
+import { checkRevocation } from '../attest/crl.js';
 import { checkQuoteNow } from '../attest/dcap.js';
 import { Registry } from '../attest/registry.js';
 import { DOMAIN_ENVIRONMENTS } from './domains.js';
@@ -172,6 +172,21 @@ function gatewayAgent(wrap, { ca, proxy, ...agentOptions } = {}) {
   return new ProxyAgent({ ...rest, ...p, ...ours });
 }
 
+/**
+ * The ways to the CA's CRL behind `proxy`, to try in turn. A CRL's address is plain http,
+ * for which HTTP_PROXY is the variable. Where the environment sets only HTTPS_PROXY, some
+ * networks let http out directly and others mean that proxy for everything: it is tried
+ * first (it answers, where a firewall says nothing), then the direct way.
+ */
+function crlAgents(proxy) {
+  const p = proxyOptions(proxy);
+  if (proxy !== 'env') return [new ProxyAgent(p)];
+  const env = process.env;
+  const https = env.https_proxy ?? env.HTTPS_PROXY;
+  const direct = new EnvHttpProxyAgent();
+  return (env.http_proxy ?? env.HTTP_PROXY) === undefined && https ? [new EnvHttpProxyAgent({ httpProxy: https }), direct] : [direct];
+}
+
 const peerCertificate = (socket) => (typeof socket?.getPeerCertificate === 'function' ? socket.getPeerCertificate(false)?.raw : undefined);
 
 /** The leaf a TLS handshake with domain presents now. No request is sent. */
@@ -259,13 +274,13 @@ async function get(dispatcher, url, signal) {
  *   ca           extra trust roots for the WebPKI check (default: Node's), and for the
  *                path to the CA whose CRL is read
  *   proxy        an HTTP CONNECT proxy for the connections to the gateway itself (its
- *                certificate and evidence): a URL, 'env' (HTTPS_PROXY, HTTP_PROXY and
- *                NO_PROXY, as undici's EnvHttpProxyAgent reads them), or undici
+ *                certificate and evidence) and to its CA's CRL host: a URL, 'env'
+ *                (HTTPS_PROXY, HTTP_PROXY and NO_PROXY, as undici's EnvHttpProxyAgent reads them), or undici
  *                ProxyAgent options. SOCKS proxies are refused. The
- *                chain, Intel PCS, the CA's CRL and GitHub are read with the global
- *                fetch, which follows undici's global dispatcher: in a network
- *                that only has a proxy, point that at the proxy too
- *                (setGlobalDispatcher).
+ *                chain, Intel PCS and GitHub are read with the global fetch, which
+ *                follows undici's global dispatcher: in a network that only has a
+ *                proxy, point that at the proxy too (setGlobalDispatcher). Without
+ *                `proxy`, so is the CRL.
  *
  * An option given as undefined keeps its default.
  */
@@ -382,7 +397,8 @@ export class GatewayVerifier {
   }
 
   // §6.4, from the CRL the certificate names, as the CA serves it now. Null when the
-  // bundle does not hold the certificate, which fails V1. Never rejects.
+  // bundle does not hold the certificate, which fails V1. Never rejects: it runs beside
+  // the rest of the check, where nothing would handle that yet, which ends the process.
   async #checkRevocation(certFile, certSha256) {
     let chain;
     try {
@@ -391,8 +407,16 @@ export class GatewayVerifier {
       return null;
     }
     if (sha256hex(chain[0]) !== certSha256) return null;
-    const roots = [...defaultRoots(), ...rootsFrom([this.o.ca ?? []].flat())];
-    return checkRevocation(chain, { roots, timeoutMs: this.o.timeoutMs });
+    let agents = [];
+    try {
+      if (this.o.proxy) agents = crlAgents(this.o.proxy);
+      const ways = agents.length > 0 ? agents.map((dispatcher) => (url, init) => undiciFetch(url, { ...init, dispatcher })) : undefined;
+      return await checkRevocation(chain, { ca: [this.o.ca ?? []].flat(), ways, timeoutMs: this.o.timeoutMs });
+    } catch (e) {
+      return { state: 'unknown', detail: `the revocation check could not be made: ${e.message}` };
+    } finally {
+      for (const a of agents) a.close().catch(() => {});
+    }
   }
 
   // V2, live: DCAP with collateral as Intel serves it now, at now. This is also the

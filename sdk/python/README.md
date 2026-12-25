@@ -133,7 +133,12 @@ The verifier reads the gateway (its certificate, `/evidences/`), the chain, Inte
 and the CA's CRL through the same proxy: the client passes its `proxy`, `verify` and `trust_env`
 to the verifier it makes. Without a `proxy`, each of those connections, and the
 gateway connection itself, takes the proxy the library picks for its URL by its own
-reading of the environment, so a `NO_PROXY` entry means the same to all of them. A
+reading of the environment, so a `NO_PROXY` entry means the same to all of them. The
+CRL's address is plain `http` (Let's Encrypt: `*.c.lencr.org`, port 80), and the proxy
+has to forward it. From the environment it is read through `HTTP_PROXY`; where only
+`HTTPS_PROXY` is set, through that, and directly if that does not get it. If checks come
+out incomplete with "CRL not obtained", neither way is open: allow that host, or set
+`HTTP_PROXY`. A
 verifier you make yourself (to share its verdicts between clients, or to give it
 `releases`) reads with its own options: give it the same `proxy`.
 
@@ -164,7 +169,7 @@ certificates expire. It reads the CRL the certificate names, signed by the CA th
 it. A certificate on it is refused (`revoked`), and so is one whose CRL cannot be read or
 judged (`attestation_incomplete`), as when Intel PCS cannot be read. So a machine that
 sends requests must reach the CA's CRL host, which for Let's Encrypt is **plain http, port
-80** (`*.c.lencr.org`), directly or through the proxy. A revocation takes effect here once
+80** (`*.c.lencr.org`), directly or [through the proxy](#proxies-and-your-own-verifier). A revocation takes effect here once
 the CA has published it and the kept verdict has run out (10 minutes by default); a connection already
 open stays open.
 

@@ -12,6 +12,7 @@ of the handshake plus the connect timeout httpcore gave it (the client's, or the
 request's), or None without one. httpcore's timeout covers the handshake and nothing
 after it, so on_tls must keep to the deadline itself."""
 
+import socket
 import time
 
 
@@ -132,6 +133,64 @@ class _AsyncBackend:
 
     def __getattr__(self, name):
         return getattr(self._inner, name)
+
+
+class _BoundedStream:
+    def __init__(self, inner, until):
+        self._inner = inner
+        self._until = until
+
+    def read(self, max_bytes, timeout=None):
+        return self._inner.read(max_bytes, _left(self._until, timeout))
+
+    def write(self, buffer, timeout=None):
+        return self._inner.write(buffer, _left(self._until, timeout))
+
+    def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+        return _BoundedStream(self._inner.start_tls(ssl_context, server_hostname, _left(self._until, timeout)), self._until)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+class _BoundedBackend:
+    def __init__(self, inner, until):
+        self._inner = inner
+        self._until = until
+
+    def connect_tcp(self, host, port, timeout=None, **kwargs):
+        # One address at a time: given the name, the backend allows each the whole timeout.
+        addresses = list(dict.fromkeys(a[4][0] for a in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)))
+        error = None
+        for i, address in enumerate(addresses):
+            share = _left(self._until, timeout) / (len(addresses) - i)
+            try:
+                return _BoundedStream(self._inner.connect_tcp(address, port, timeout=share, **kwargs), self._until)
+            except Exception as e:
+                error = e
+        raise error or OSError(f"{host} has no address")
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def _left(until: float, timeout) -> float:
+    left = until - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("not finished in time")
+    return left if timeout is None else min(left, timeout)
+
+
+def bound(transport, until: float):
+    """Ends everything `transport` (a fresh httpx HTTPTransport) does by time.monotonic()
+    until. httpx's own timeouts bound each read, so a peer that sends a byte at a time, in
+    the response's headers for one, holds a request for as long as it likes."""
+    pool = getattr(transport, "_pool", None)
+    backend = getattr(pool, "_network_backend", None)
+    if backend is None:
+        raise RuntimeError(f"cannot bound the time of {type(transport).__module__}.{type(transport).__name__}: this httpx version is not supported")
+    pool._network_backend = _BoundedBackend(backend, until)
+    return transport
 
 
 _POOLS = {"ConnectionPool", "HTTPProxy", "AsyncConnectionPool", "AsyncHTTPProxy"}
