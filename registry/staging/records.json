@@ -3,6 +3,7 @@
     {"kind": "OS_IMAGE", "version": "dstack-0.6.5", "file": "os-image/dstack-0.6.5.json"},
     {"kind": "GATEWAY", "version": "release-2026.12.15.1", "file": "gateway/release-2026.12.15.1-81497faf65bf.json"},
     {"kind": "GATEWAY", "version": "release-2026.12.18.1", "file": "gateway/release-2026.12.18.1-7f87d6fe5562.json"},
+    {"kind": "GATEWAY", "version": "release-2026.12.25.1", "file": "gateway/release-2026.12.25.1-3edfb3883192.json"},
     {"kind": "PROVIDER_COMPOSE", "version": "glm-5.3-26314ed0", "file": "provider/0g-foundation/glm-5.3-26314ed0.json", "provider": "0xD179F4526064846dE9a9E9D93683AF75CB72E503"},
     {"kind": "PROVIDER_COMPOSE", "version": "b300-usw8-backup-20b1f5aa", "file": "provider/0g-foundation/b300-usw8-backup-20b1f5aa.json", "provider": "0x13571422Ab3A9270D96dbF349176Fc2Fe9559285"},
     {"kind": "PROVIDER_COMPOSE", "version": "b300-usw8-backup-20b1f5aa", "file": "provider/0g-foundation/b300-usw8-backup-20b1f5aa.json", "provider": "0x203dC5194585BB497873B76290653ebf05F07B31"},
