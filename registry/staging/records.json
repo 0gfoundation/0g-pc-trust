@@ -22,14 +22,14 @@
     {"kind": "PROVIDER_OS_IMAGE", "version": "dstack-nvidia-0.5.15", "file": "provider-os-image/dstack-nvidia-0.5.15.json"},
     {"kind": "PROVIDER_OS_IMAGE", "version": "dstack-0.6.5", "file": "provider-os-image/dstack-0.6.5.json"},
     {"kind": "PROVIDER_COMPOSE", "version": "b300-44d-usw8-ded2b5bb", "file": "provider/0g-foundation/b300-44d-usw8-ded2b5bb.json", "provider": "0xd14B937aD1C5d944124717BDc8d1c6e8D675150E"},
-    {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-r2-af957a8e", "file": "provider/0g-foundation/h200-merged-in2c-r2-af957a8e.json", "provider": "0x158468A43ae7FEfDB53aDF0d6081d1959AaB1333"},
-    {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-r2-af957a8e", "file": "provider/0g-foundation/h200-merged-in2c-r2-af957a8e.json", "provider": "0x15aDd680050Ecd0B25eb7d480e7BB1f48594Eabe"},
-    {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-r2-af957a8e", "file": "provider/0g-foundation/h200-merged-in2c-r2-af957a8e.json", "provider": "0x2161583F7Ba3A01C011987e418f8cE957649348c"},
-    {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-r2-af957a8e", "file": "provider/0g-foundation/h200-merged-in2c-r2-af957a8e.json", "provider": "0x54aCA19a4CA09B1F9b5b710531FE5717E1C8bB4a"},
-    {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-r2-af957a8e", "file": "provider/0g-foundation/h200-merged-in2c-r2-af957a8e.json", "provider": "0x59E598DB6E8c63D7fEeB64a69De36510a221C762"},
-    {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-r2-af957a8e", "file": "provider/0g-foundation/h200-merged-in2c-r2-af957a8e.json", "provider": "0x787A66B5dB48F23494aA7384f51EDfEF1911341D"},
-    {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-r2-af957a8e", "file": "provider/0g-foundation/h200-merged-in2c-r2-af957a8e.json", "provider": "0xE63C4F83abFbDFCaB884247EaC21f59e2e8d502e"},
-    {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-r2-af957a8e", "file": "provider/0g-foundation/h200-merged-in2c-r2-af957a8e.json", "provider": "0xE6c9957c95C4c5cB5514Fd7717C2f5985540C72D"},
-    {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-r2-af957a8e", "file": "provider/0g-foundation/h200-merged-in2c-r2-af957a8e.json", "provider": "0xf4FB8d2bD856e672b5f9848b0eD235A20079B250"}
+    {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-r2-2268a8ec", "file": "provider/0g-foundation/h200-merged-in2c-r2-2268a8ec.json", "provider": "0x158468A43ae7FEfDB53aDF0d6081d1959AaB1333"},
+    {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-r2-2268a8ec", "file": "provider/0g-foundation/h200-merged-in2c-r2-2268a8ec.json", "provider": "0x15aDd680050Ecd0B25eb7d480e7BB1f48594Eabe"},
+    {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-r2-2268a8ec", "file": "provider/0g-foundation/h200-merged-in2c-r2-2268a8ec.json", "provider": "0x2161583F7Ba3A01C011987e418f8cE957649348c"},
+    {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-r2-2268a8ec", "file": "provider/0g-foundation/h200-merged-in2c-r2-2268a8ec.json", "provider": "0x54aCA19a4CA09B1F9b5b710531FE5717E1C8bB4a"},
+    {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-r2-2268a8ec", "file": "provider/0g-foundation/h200-merged-in2c-r2-2268a8ec.json", "provider": "0x59E598DB6E8c63D7fEeB64a69De36510a221C762"},
+    {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-r2-2268a8ec", "file": "provider/0g-foundation/h200-merged-in2c-r2-2268a8ec.json", "provider": "0x787A66B5dB48F23494aA7384f51EDfEF1911341D"},
+    {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-r2-2268a8ec", "file": "provider/0g-foundation/h200-merged-in2c-r2-2268a8ec.json", "provider": "0xE63C4F83abFbDFCaB884247EaC21f59e2e8d502e"},
+    {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-r2-2268a8ec", "file": "provider/0g-foundation/h200-merged-in2c-r2-2268a8ec.json", "provider": "0xE6c9957c95C4c5cB5514Fd7717C2f5985540C72D"},
+    {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-r2-2268a8ec", "file": "provider/0g-foundation/h200-merged-in2c-r2-2268a8ec.json", "provider": "0xf4FB8d2bD856e672b5f9848b0eD235A20079B250"}
   ]
 }
