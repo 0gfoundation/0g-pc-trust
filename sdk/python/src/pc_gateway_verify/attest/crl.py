@@ -6,23 +6,28 @@ case, and this must conclude the same."""
 import contextlib
 import datetime
 import functools
-import hashlib
+import math
+import queue
 import ssl
 import time
 from collections import defaultdict
 from dataclasses import dataclass, replace
+from functools import partial
 from urllib.parse import urlsplit
 
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.x509.oid import ExtensionOID, SignatureAlgorithmOID
 
+from .._util import UNCOMPRESSED, read_body, run_apart
+
 MAX_CRL = 16 << 20  # Let's Encrypt's shards are a few hundred kB; a mass revocation makes one larger
 FETCH_TIMEOUT = 10.0
-# For the response to begin, however many ways are tried. Well within a connection's connect
-# timeout (5 s in OpenAI's client), so that a CA that does not answer is what the refused
-# connection reports, and not only that the check took too long.
+# For the response to begin. Well within a connection's connect timeout (5 s in OpenAI's
+# client), so that a CA that does not answer is what the refused connection reports, and not
+# only that the check took too long.
 ANSWER_TIMEOUT = 3.0
+HEAD_START = 0.25  # what a way to the CRL has before the next is tried beside it
 CLOCK_SKEW = datetime.timedelta(minutes=5)  # a clock slightly behind the CA's
 MAX_SIGNATURE_CHECKS = 100  # for one path, as crypto/x509 has it
 
@@ -279,58 +284,88 @@ class Limit:
 
     at: float
 
+    def extend(self, at: float) -> None:
+        self.at = at if self.at != -math.inf else self.at
+
+    def end(self) -> None:
+        self.at = -math.inf
+
 
 def _read_and_judge(ways: list, url: str, timeout: float, judged) -> Revocation:
-    """What judged(der) makes of the CRL, read by the first way that gets one it can decide
+    """What judged(der) makes of the CRL, read by whichever way first gets one it can decide
     by. Which way it came does not matter, since its signature is checked, and a proxy can
-    answer 200 with a page of its own or a CRL it kept too long. The time is shared out, so
-    that a way that is slow or silent leaves the next ones theirs."""
-    until, for_answers = time.monotonic() + timeout, min(ANSWER_TIMEOUT, timeout)
-    undecided, found, errors = Revocation("unknown", "", url), [], []
-    for i, client_within in enumerate(ways):
-        began, left = time.monotonic(), len(ways) - i
-        limit = Limit(began + for_answers / left)
-        der = None
+    answer 200 with a page of its own or a CRL it kept too long. A way starts when the one
+    before it has failed, or is slow, which does not end that one: each has the whole time
+    to answer, and the wait is not the sum of them."""
+    until = time.monotonic() + timeout
+    events: queue.SimpleQueue = queue.SimpleQueue()  # (way, what happened, with what)
+
+    def read(i: int, limit: Limit) -> None:
         try:
-            with client_within(limit) as client:
-                der = _get(client, url, limit, began + max(until - began, 0) / left)
+            with ways[i](limit) as client:
+                r = judged(_get(client, url, limit, until, lambda: events.put((i, "answered", None))))
+            events.put((i, "judged", r))
         except Exception as e:
-            errors.append(str(e) or type(e).__name__)
-        for_answers -= min(time.monotonic() - began, for_answers / left)
-        if der is None:
+            events.put((i, "failed", str(e) or type(e).__name__))
+
+    undecided, found, errors, limits = Revocation("unknown", "", url), [], [], []
+    running, next_at = 0, until
+    while True:
+        now = time.monotonic()
+        if len(limits) < len(ways) and (not limits or now >= next_at):
+            limits.append(Limit(now + min(ANSWER_TIMEOUT, until - now)))
+            running, next_at = running + 1, now + HEAD_START
+            run_apart(partial(read, len(limits) - 1, limits[-1]), f"CRL {url}")
+        if not running:
+            break
+        try:
+            wait_until = next_at if len(limits) < len(ways) else until + 0.25  # each says itself what it ran out of time at
+            i, what, r = events.get(timeout=max(wait_until - time.monotonic(), 0))
+        except queue.Empty:
+            if len(limits) < len(ways) and time.monotonic() < until:
+                continue
+            errors.append("timed out")
+            break
+        latest = i == len(limits) - 1
+        if what == "answered":
+            if latest:
+                next_at = time.monotonic() + min(ANSWER_TIMEOUT, timeout / 3)  # it reads now: let it, unless it stalls
             continue
-        r = judged(der)
-        if r.state != "unknown":
-            return r
-        if r.this_update:
-            undecided = r
-        found.append(r.detail)
+        running -= 1
+        if latest:
+            next_at = 0
+        if what == "failed":
+            errors.append(r)
+        elif r.state != "unknown":
+            undecided, found, errors = r, [r.detail], []
+            break
+        else:
+            undecided = r if r.this_update else undecided
+            found.append(r.detail)
+    for limit in limits:
+        limit.end()
     if errors:
         found.append(f"CRL not obtained from {url}: {'; then '.join(dict.fromkeys(errors))}")
     return replace(undecided, detail="; ".join(dict.fromkeys(found)))
 
 
-def _get(client, url: str, limit: Limit, until: float) -> bytes:
+def _get(client, url: str, limit: Limit, until: float, answered) -> bytes:
     timeout = max(until - time.monotonic(), 0.001)
     # A redirect is not followed: the certificate names this address, nobody else.
-    with client.stream("GET", url, headers={"accept-encoding": "identity"}, timeout=timeout, follow_redirects=False) as res:
+    with client.stream("GET", url, headers=UNCOMPRESSED, timeout=timeout, follow_redirects=False) as res:
+        limit.extend(until)
+        answered()
         if res.status_code != 200:
             raise RuntimeError(f"status {res.status_code}")
-        limit.at = until  # it answers: a slow connection has longer
-        buf = bytearray()
-        for chunk in res.iter_bytes():
-            buf += chunk
-            if len(buf) > MAX_CRL:
-                raise RuntimeError(f"larger than {MAX_CRL} bytes")
-        return bytes(buf)
+        return read_body(res, MAX_CRL)
 
 
 def check_revocation(chain: list[bytes], *, ways_for, roots, now: datetime.datetime | None = None,
                      timeout: float = FETCH_TIMEOUT) -> Revocation:
     """Whether the CA has revoked a certificate. chain is its certificate file, as DER,
     leaf first; the rest may complete its path to one of roots(), which returns what
-    trusted_roots does. ways_for(url) gives the ways to fetch the CRL, tried in turn until
-    one gets a CRL that decides: each a function giving a client (httpx's or httpx2's) that
+    trusted_roots does. ways_for(url) gives the ways to fetch the CRL, each tried when
+    those before it have not got one that decides, or not yet: a function giving a client (httpx's or httpx2's) that
     ends everything it does within the Limit it is given, headers included. It is asked only
     for a certificate that chains to a trusted root: anyone else's names any address it likes.
     Never raises: what cannot be decided is 'unknown'."""

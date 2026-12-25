@@ -201,7 +201,7 @@ crlDistributionPoints = URI:http://localhost:${crlPort}/ca.crl
   verifier.o.timeoutMs = 30_000; // its default
   await assert.rejects(verifier.ensure('localhost', sha, { timeoutMs: 5000 }), (e) => {
     assert.ok(e instanceof GatewayNotAttested, e.message);
-    assert.match(e.message, /CRL not obtained from http:.*: timed out/);
+    assert.match(e.message, /CRL not obtained from http:.*: Proxy response \(403\).*; then timed out$/);
     return true;
   });
 

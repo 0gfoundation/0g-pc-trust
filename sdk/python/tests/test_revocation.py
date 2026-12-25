@@ -5,13 +5,16 @@ leave out (the download's bounds) and what a verdict makes of the result."""
 import base64
 import contextlib
 import datetime
+import gzip
 import importlib
 import json
+import queue
 import socket
 import ssl
 import threading
 import time
 import warnings
+import zlib
 
 import certifi
 import pytest
@@ -76,16 +79,22 @@ def through(port, lib_name="httpx"):
 
 
 def raw_server(handle):
+    """handle(s) for each connection, once s.head, what it sent first, has been read."""
     srv = socket.create_server(("127.0.0.1", 0))
 
+    class Conn(socket.socket):
+        head = b""
+
+    def one(s):
+        with contextlib.suppress(OSError), s:
+            s.head = s.recv(65536)
+            handle(s)
+
     def run():
-        try:
-            s, _ = srv.accept()
-            with s:
-                s.recv(65536)
-                handle(s)
-        except OSError:
-            pass
+        with contextlib.suppress(OSError):
+            while True:
+                s = Conn(fileno=srv.accept()[0].detach())
+                threading.Thread(target=one, args=(s,), daemon=True).start()
 
     threading.Thread(target=run, daemon=True).start()
     return srv
@@ -469,7 +478,7 @@ def test_a_proxys_answer_that_is_not_a_crl_to_decide_by_leaves_it_to_the_next_wa
                 monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{port}")
                 t0 = time.monotonic()
                 got = state(lib, None, address, timeout=3)
-                assert got.state == "not_revoked" and time.monotonic() - t0 < 2.7, got  # each has its share
+                assert got.state == "not_revoked" and time.monotonic() - t0 < 2.7, got  # it does not hold up the next
         # HTTP_PROXY, and a proxy given as such, are not gone around.
         monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{pages[1].port}")
         for proxy in (None, f"http://127.0.0.1:{pages[1].port}"):
@@ -489,10 +498,85 @@ def test_a_tunnel_that_does_not_open_leaves_the_result_unknown(crl_host, answer)
     assert got.state == "unknown" and "CRL not obtained" in got.detail and time.monotonic() - t0 < 2, got
 
 
-def test_however_many_ways_are_silent_the_wait_for_an_answer_is_one(crl_host, monkeypatch):
+def test_however_many_ways_are_silent_the_wait_is_not_their_sum(crl_host, monkeypatch):
     _, _, state = crl_host
     monkeypatch.setattr(crl, "ANSWER_TIMEOUT", 1.0)
     with raw_server(lambda s: time.sleep(3)) as silent:
         t0 = time.monotonic()
         got = state(importlib.import_module("httpx"), f"http://127.0.0.1:{silent.getsockname()[1]}", timeout=10)
-    assert got.state == "unknown" and time.monotonic() - t0 < 1.35, got
+    assert got.state == "unknown" and time.monotonic() - t0 < 1.6, got
+
+
+@pytest.mark.parametrize("lib_name", ["httpx", "httpx2"])
+def test_a_slow_proxy_has_the_whole_time_to_answer(crl_host, monkeypatch, lib_name):
+    ca, _, state = crl_host
+    monkeypatch.setattr(crl, "ANSWER_TIMEOUT", 0.9)
+    body = crl_of(ca)
+
+    def slow(s):
+        if s.head.startswith(b"GET "):  # it forwards, and does not answer a CONNECT
+            time.sleep(0.6)
+            s.sendall(b"HTTP/1.1 200 OK\r\ncontent-length: %d\r\n\r\n" % len(body) + body)
+        time.sleep(1)
+
+    with raw_server(slow) as srv:
+        proxy = f"http://127.0.0.1:{srv.getsockname()[1]}"
+        assert state(importlib.import_module(lib_name), proxy).state == "not_revoked"
+        monkeypatch.setenv("HTTPS_PROXY", proxy)
+        assert state(importlib.import_module(lib_name), None).state == "not_revoked"
+
+
+def test_the_next_way_is_not_asked_while_one_that_answers_is_being_read(crl_host, monkeypatch):
+    ca, _, state = crl_host
+    body, asked = crl_of(ca), []
+
+    def slow(s):
+        asked.append(s.head[:4])
+        s.sendall(b"HTTP/1.1 200 OK\r\ncontent-length: %d\r\n\r\n" % len(body) + body[:50])
+        time.sleep(0.5)
+        s.sendall(body[50:])
+
+    with raw_server(slow) as srv:
+        assert state(importlib.import_module("httpx"), f"http://127.0.0.1:{srv.getsockname()[1]}").state == "not_revoked"
+    assert asked == [b"GET "]
+
+
+def test_once_one_way_has_decided_the_others_are_ended(crl_host, monkeypatch):
+    _, host, state = crl_host
+    ended = queue.Queue()
+
+    def drips(s):
+        try:
+            for _ in range(60):
+                s.sendall(b"H")
+                time.sleep(0.05)
+        except OSError:
+            ended.put(time.monotonic())
+
+    with raw_server(drips) as srv:
+        monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{srv.getsockname()[1]}")
+        assert state(importlib.import_module("httpx"), None, f"http://127.0.0.1:{host.port}/ca.crl", timeout=9).state == "not_revoked"
+        t0 = time.monotonic()
+        assert max(ended.get(timeout=3) for _ in range(2)) - t0 < 0.5  # asked to forward, and to tunnel
+
+
+@pytest.mark.parametrize("lib_name", ["httpx", "httpx2"])
+def test_a_compressed_answer_is_not_unpacked(crl_host, lib_name, monkeypatch):
+    """httpx unpacks a chunk whole: a few kB would take gigabytes."""
+    ca, _, state = crl_host
+    lib = importlib.import_module(lib_name)
+    unpacked = []
+    monkeypatch.setattr(zlib, "decompressobj", lambda *a: unpacked.append(a))
+    bomb = gzip.compress(gzip.compress(bytes(64 << 20)))
+    head = b"HTTP/1.1 200 OK\r\ncontent-encoding: gzip\r\nContent-Encoding: gzip\r\ncontent-length: %d\r\n\r\n" % len(bomb)
+    with raw_server(lambda s: s.sendall(head + bomb)) as srv:
+        url = f"http://127.0.0.1:{srv.getsockname()[1]}/ca.crl"
+        got = state(lib, None, url)
+        assert got.state == "unknown" and got.detail.endswith("compressed (gzip, gzip), which was not asked for"), got
+        with lib.Client() as client, pytest.raises(RuntimeError, match=r"GET /ca.crl: compressed"):  # an evidence file
+            GatewayVerifier(http=lib)._get(client, url, time.monotonic() + 5, "00")
+    assert not unpacked
+    ways = [lambda limit: lib.Client(transport=lib.MockTransport(lambda r: lib.Response(200, content=crl_of(ca), headers={"content-encoding": "Identity"})))]
+    leaf = ca.issue("localhost", crl="http://ca.example/ca.crl").der
+    roots = [ca.cert.public_bytes(serialization.Encoding.DER)]
+    assert check_revocation([leaf], ways_for=lambda url: ways, roots=lambda: (roots, None)).state == "not_revoked"

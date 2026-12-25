@@ -147,8 +147,10 @@ judged (`attestation_incomplete`), as when Intel PCS cannot be read. So a machin
 sends requests must reach the CA's CRL host, which for Let's Encrypt is **plain http, port
 80** (`*.c.lencr.org`), directly or [through the proxy](#proxies-and-your-own-dispatcher).
 
-A CA that does not answer within 3 s counts as one that cannot be read, so that the
-refused connection says so ("CRL not obtained from …") before its connect timeout ends.
+A CA, or a proxy, that does not answer within 3 s counts as one that cannot be read, so
+that the refused connection says so ("CRL not obtained from …") before its connect timeout
+ends. Where there are several ways to the CRL, one that is slow keeps its 3 s, and the next
+is tried beside it.
 
 When a revocation takes effect here: once the CA has published it and the kept verdict has
 run out (10 minutes, `ttlMs`), **for a client that gets the current CRL**. A CRL is trusted

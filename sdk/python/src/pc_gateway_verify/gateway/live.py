@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from urllib.parse import quote
 
+from .._util import UNCOMPRESSED, read_body, run_apart
 from ..attest.crl import FETCH_TIMEOUT, Revocation, check_revocation, trusted_roots
 from ..attest.dcap import INTEL_PCS_URL, CannotVerify, RepeatedSignedMember, fetch_collateral, iso, verify_quote
 from ..attest.registry import DEFAULT_RPC, DEPLOYMENTS, Registry, Rpc
@@ -235,8 +236,8 @@ class GatewayVerifier:
                 reload_releases=_fixed_release_list,
             )
             # While the rest runs: the connection waits for both.
-            revocation = _hooks.run_apart(lambda: self._check_revocation(files.get(f"cert-{domain}.pem", b""), cert_sha256),
-                                          f"pc-gateway-verify CRL {domain}")
+            revocation = run_apart(lambda: self._check_revocation(files.get(f"cert-{domain}.pem", b""), cert_sha256),
+                                   f"pc-gateway-verify CRL {domain}")
             r = verify_record(
                 domain=domain,
                 cert_dir=cert_sha256,
@@ -323,9 +324,10 @@ class GatewayVerifier:
         return hx.Client(verify=self.tls_verify, trust_env=self.trust_env, timeout=self.timeout, **kw)
 
     def _crl_ways(self, url: str) -> list:
-        """The ways to the CA's CRL, to try in turn: each a function giving a client that
-        ends everything it does within the Limit it is given. A CRL is plain http (its
-        signature is checked), so anyone on the way can answer, as slowly as they like."""
+        """The ways to the CA's CRL, in the order to try them: each a function giving a
+        client that ends everything it does within the Limit it is given. A CRL is plain
+        http (its signature is checked), so anyone on the way can answer, as slowly as they
+        like."""
         hx = self.http
 
         def client(proxy, tunnel, limit):
@@ -390,15 +392,13 @@ class GatewayVerifier:
             if left <= 0:
                 raise TimeoutError(f"GET /{path}: no answer in {self.timeout} s")
             try:
-                with client.stream("GET", url, headers={"accept": "*/*", "accept-encoding": "identity"}, timeout=left) as res:
+                with client.stream("GET", url, headers={"accept": "*/*", **UNCOMPRESSED}, timeout=left) as res:
                     if res.status_code != 200:
                         raise RuntimeError(f"GET /{path} returned {res.status_code}")
-                    buf = bytearray()
-                    for chunk in res.iter_bytes():
-                        buf += chunk
-                        if len(buf) > MAX_FILE:
-                            raise RuntimeError(f"GET /{path}: larger than {MAX_FILE} bytes")
-                    return bytes(buf)
+                    try:
+                        return read_body(res, MAX_FILE)
+                    except RuntimeError as e:
+                        raise RuntimeError(f"GET /{path}: {e}") from None
             except _WrongReplica as e:
                 last = e.got
         raise RuntimeError(f"could not reach the replica serving certificate {cert_sha256} (last: {last})")
