@@ -74,8 +74,14 @@ before the request is written, even when the machine trusts the proxy's CA. Such
 network has to exempt the gateway domains from inspection. SOCKS proxies are refused:
 undici routes them past the hook the check sits in.
 
-The verifier's own reads of the gateway (its certificate, `/evidences/`) follow
-`proxy`. The chain, Intel PCS, the CA's CRL and GitHub are read with the global `fetch`, which
+The verifier's own reads of the gateway (its certificate, `/evidences/`) and of the CA's
+CRL follow `proxy`. The CRL's address is plain `http` (Let's Encrypt: `*.c.lencr.org`,
+port 80), and the proxy has to forward it. With `'env'` it is read through `HTTP_PROXY`;
+where only `HTTPS_PROXY` is set, through that, and directly if that does not get it. If
+checks come out incomplete with "CRL not obtained", neither way is open: allow that host,
+or set `HTTP_PROXY`.
+
+The chain, Intel PCS and GitHub are read with the global `fetch`, which
 follows undici's global dispatcher: where only a proxy reaches the internet, set that
 too (`setGlobalDispatcher(new EnvHttpProxyAgent())`), or every check comes out
 incomplete. The CLI's `--proxy` does both, and so does
@@ -137,7 +143,7 @@ certificates expire. It reads the CRL the certificate names, signed by the CA th
 it. A certificate on it is refused (`revoked`), and so is one whose CRL cannot be read or
 judged (`attestation_incomplete`), as when Intel PCS cannot be read. So a machine that
 sends requests must reach the CA's CRL host, which for Let's Encrypt is **plain http, port
-80** (`*.c.lencr.org`), directly or through the proxy. A revocation takes effect here once
+80** (`*.c.lencr.org`), directly or [through the proxy](#proxies-and-your-own-dispatcher). A revocation takes effect here once
 the CA has published it and the kept verdict has run out (10 minutes, `ttlMs`); a connection already
 open stays open.
 

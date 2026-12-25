@@ -3,6 +3,7 @@ sdk/testdata/revocation, for which pcverify's own conclusions are recorded, then
 leave out (the download's bounds) and what a verdict makes of the result."""
 
 import base64
+import contextlib
 import datetime
 import importlib
 import json
@@ -17,7 +18,7 @@ from e2ee import REPO_ROOT
 from servers import CA, Gateway
 
 from pc_gateway_verify.attest.crl import Revocation, check_revocation, trusted_roots
-from pc_gateway_verify.gateway import live
+from pc_gateway_verify.gateway import _hooks, live
 from pc_gateway_verify.gateway.errors import GatewayNotAttested
 from pc_gateway_verify.gateway.live import GatewayVerifier, LiveResult, live_status
 from pc_gateway_verify.gateway.record import RecordResult, pass_
@@ -36,9 +37,9 @@ def ders(v):
     return [base64.b64decode(b) for b in v or []]
 
 
-def check(c, client, **kw):
+def check(c, ways_for, **kw):
     roots = [x509.load_der_x509_certificate(b) for b in ders(c["roots"])]
-    return check_revocation(ders(c["chain"]), client=client, roots=roots, now=NOW, **kw)
+    return check_revocation(ders(c["chain"]), ways_for=ways_for, roots=roots, now=NOW, **kw)
 
 
 @pytest.mark.parametrize("lib_name", ["httpx", "httpx2"])
@@ -53,7 +54,7 @@ def test_the_same_conclusion_as_pcverify(name, lib_name):
 
     # follow_redirects: the check does not follow one, whatever the client does.
     with lib.Client(transport=lib.MockTransport(answer), follow_redirects=True) as client:
-        got = check(c, client)
+        got = check(c, lambda url: [lambda until: contextlib.nullcontext(client)])
     want = c["want"]
     assert got.state == DIVERGES.get(name, want["state"]), got.detail
     assert got.detail
@@ -65,14 +66,10 @@ def test_the_same_conclusion_as_pcverify(name, lib_name):
     assert (got.revoked_at, got.this_update, got.next_update) == tuple(want.get(k) for k in ("revoked_at", "this_update", "next_update"))
 
 
-class Redirected:
-    """A client whose every request goes to a local port."""
-
-    def __init__(self, port):
-        self.port, self.client = port, importlib.import_module("httpx").Client(trust_env=False)
-
-    def stream(self, method, url, **kw):
-        return self.client.stream(method, f"http://127.0.0.1:{self.port}/", **kw)
+def through(port, lib_name="httpx"):
+    """The verifier's own client for a CRL, sent to a local port as its proxy."""
+    v = GatewayVerifier(proxy=f"http://127.0.0.1:{port}", trust_env=False, http=importlib.import_module(lib_name))
+    return v._crl_ways
 
 
 def raw_server(handle):
@@ -91,20 +88,40 @@ def raw_server(handle):
     return srv
 
 
-def test_a_ca_that_does_not_answer_in_time_leaves_the_result_unknown():
+@pytest.mark.parametrize("lib_name", ["httpx", "httpx2"])
+@pytest.mark.parametrize("head", [b"HTTP/1.1 200 OK\r\ncontent-length: 100000\r\n\r\n", b"HTTP/1.1 200 OK\r\nx: ", b""], ids=["body", "headers", "status line"])
+def test_a_ca_that_does_not_answer_in_time_leaves_the_result_unknown(head, lib_name):
     def drip(s):  # a byte at a time, so that no single read times out
-        s.sendall(b"HTTP/1.1 200 OK\r\ncontent-length: 100000\r\n\r\n")
-        for _ in range(100):
-            s.sendall(b"0")
+        s.sendall(head)
+        for b in b"HTTP/1.1 200 " + b"0" * 87:
+            s.sendall(bytes([b]))
             time.sleep(0.05)
 
     with raw_server(drip) as srv:
         t0 = time.monotonic()
-        got = check(CASES["not listed"], Redirected(srv.getsockname()[1]), timeout=0.3)
+        got = check(CASES["not listed"], through(srv.getsockname()[1], lib_name), timeout=0.3)
     assert got.state == "unknown" and "CRL not obtained" in got.detail, got
     assert time.monotonic() - t0 < 2
-    got = check(CASES["not listed"], Redirected(1))
+    got = check(CASES["not listed"], through(1))
     assert got.state == "unknown" and "CRL not obtained" in got.detail, got
+
+
+def test_a_host_with_many_dead_addresses_does_not_extend_the_time(monkeypatch):
+    dead = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (f"192.0.2.{i}", 80)) for i in range(1, 9)]
+    monkeypatch.setattr(_hooks.socket, "getaddrinfo", lambda *a, **kw: dead)
+    tried = []
+
+    class Inner:
+        def connect_tcp(self, host, port, timeout=None, **kw):
+            tried.append(host)
+            time.sleep(timeout)
+            raise TimeoutError(host)
+
+    t0 = time.monotonic()
+    with pytest.raises(TimeoutError):
+        _hooks._BoundedBackend(Inner(), t0 + 0.4).connect_tcp("crl.example", 80, timeout=0.4)
+    assert len(tried) == 8, "each gets a share of the time"
+    assert time.monotonic() - t0 < 1
 
 
 def test_a_crl_that_does_not_end_is_not_read_to_the_end():
@@ -117,7 +134,7 @@ def test_a_crl_that_does_not_end_is_not_read_to_the_end():
             sent[0] += 1
 
     with raw_server(flood) as srv:
-        got = check(CASES["not listed"], Redirected(srv.getsockname()[1]))
+        got = check(CASES["not listed"], through(srv.getsockname()[1]))
     assert got.state == "unknown" and "larger than" in got.detail, got
     assert sent[0] < 64
 
@@ -126,7 +143,7 @@ def test_a_file_full_of_certificates_named_like_the_ca_is_given_up_on():
     c = CASES["another key under the issuer's identifier before the real one"]
     leaf, other, real = c["chain"]
     t0 = time.monotonic()
-    got = check(dict(c, chain=[leaf, *[other] * 2000, real]), Redirected(1))
+    got = check(dict(c, chain=[leaf, *[other] * 2000, real]), through(1))
     assert got.state == "unknown"
     assert "does not chain" in got.detail  # though the real one is there, after 2000 others
     assert time.monotonic() - t0 < 3
@@ -220,3 +237,62 @@ def test_the_verifier_refuses_a_revoked_certificate(tmp_path, monkeypatch, lib_n
     finally:
         gw.stop()
         crl_server.stop()
+
+
+@pytest.mark.parametrize("lib_name", ["httpx", "httpx2"])
+def test_the_crl_takes_the_proxy_the_environment_gives_for_https_unless_it_gives_one_for_http(monkeypatch, lib_name):
+    # The CA's host does not resolve: only a proxy reaches it. Many networks set only HTTPS_PROXY.
+    lib, c = importlib.import_module(lib_name), CASES["not listed"]
+    proxy = Gateway([], routes={"http://crl.example/90.crl": (200, base64.b64decode(c["crl"]))}).start(plain=True)
+    url, dead = f"http://127.0.0.1:{proxy.port}", "http://127.0.0.1:1"
+    try:
+        for env, state in [
+            ({"HTTPS_PROXY": url}, "not_revoked"),
+            ({"ALL_PROXY": url}, "not_revoked"),
+            ({"HTTPS_PROXY": dead, "HTTP_PROXY": url}, "not_revoked"),
+            ({"HTTPS_PROXY": url, "HTTP_PROXY": dead}, "unknown"),
+            ({"HTTPS_PROXY": url, "NO_PROXY": "crl.example"}, "unknown"),
+            ({"HTTPS_PROXY": url, "NO_PROXY": "http://crl.example"}, "unknown"),
+            ({}, "unknown"),
+        ]:
+            for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+                monkeypatch.delenv(k, raising=False)
+                monkeypatch.delenv(k.lower(), raising=False)
+            for k, v in env.items():
+                monkeypatch.setenv(k, v)
+            got = check(c, GatewayVerifier(http=lib)._crl_ways, timeout=3)
+            assert got.state == state, (env, got.detail)
+        monkeypatch.setenv("HTTPS_PROXY", url)
+        got = check(c, GatewayVerifier(http=lib, trust_env=False)._crl_ways, timeout=3)
+        assert got.state == "unknown"
+    finally:
+        proxy.stop()
+
+
+@pytest.mark.parametrize("lib_name", ["httpx", "httpx2"])
+def test_where_the_https_proxy_does_not_get_the_crl_it_is_read_directly(monkeypatch, lib_name):
+    # A network that lets http out directly, behind a proxy that only tunnels.
+    lib, ca = importlib.import_module(lib_name), CA()
+    host = Gateway([], routes={"/ca.crl": (200, crl_of(ca))}).start(plain=True)
+    crl = f"http://127.0.0.1:{host.port}/ca.crl"
+    refusing = Gateway([], routes={crl: (405, b"")}).start(plain=True)
+    leaf = ca.issue("localhost", crl=crl).der
+    for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(k, raising=False)
+        monkeypatch.delenv(k.lower(), raising=False)
+
+    def state(proxy=None):
+        return check_revocation([leaf], ways_for=GatewayVerifier(http=lib, proxy=proxy)._crl_ways, roots=[ca.cert], timeout=1)
+
+    try:
+        with raw_server(lambda s: time.sleep(2)) as silent:
+            for port in (refusing.port, silent.getsockname()[1]):
+                monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{port}")
+                assert state().state == "not_revoked", state()
+        assert refusing.requests, "the proxy was asked first"
+        # A proxy given as such is not gone around.
+        got = state(f"http://127.0.0.1:{refusing.port}")
+        assert got.state == "unknown" and "405" in got.detail
+    finally:
+        host.stop()
+        refusing.stop()

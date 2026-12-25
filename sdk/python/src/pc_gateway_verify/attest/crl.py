@@ -247,8 +247,22 @@ def _judge(der: bytes, url: str, leaf, issuer, now) -> Revocation:
     return Revocation("not_revoked", f"not on the CA's CRL (issued {_iso(this)}, next update by {_iso(nxt)})", url, **dates)
 
 
-def _download(client, url: str, timeout: float) -> bytes:
-    deadline = time.monotonic() + timeout
+def _download(ways: list, url: str, timeout: float) -> bytes:
+    """By the first way that gets it, each with a share of the time that is left. Which way
+    it came does not matter: its signature is checked."""
+    until, errors = time.monotonic() + timeout, []
+    for i, client_until in enumerate(ways):
+        now = time.monotonic()
+        share = max(until - now, 0) / (len(ways) - i)
+        try:
+            with client_until(now + share) as client:
+                return _get(client, url, share)
+        except Exception as e:
+            errors.append(str(e) or type(e).__name__)
+    raise RuntimeError("; then ".join(dict.fromkeys(errors)))
+
+
+def _get(client, url: str, timeout: float) -> bytes:
     # A redirect is not followed: the certificate names this address, nobody else.
     with client.stream("GET", url, headers={"accept-encoding": "identity"}, timeout=timeout, follow_redirects=False) as res:
         if res.status_code != 200:
@@ -258,17 +272,18 @@ def _download(client, url: str, timeout: float) -> bytes:
             buf += chunk
             if len(buf) > MAX_CRL:
                 raise RuntimeError(f"GET {url}: larger than {MAX_CRL} bytes")
-            if time.monotonic() > deadline:
-                raise TimeoutError(f"GET {url}: not finished in {timeout:.3g} s")
         return bytes(buf)
 
 
-def check_revocation(chain: list[bytes], *, client, roots: list, now: datetime.datetime | None = None,
+def check_revocation(chain: list[bytes], *, ways_for, roots: list, now: datetime.datetime | None = None,
                      timeout: float = FETCH_TIMEOUT) -> Revocation:
     """Whether the CA has revoked a certificate. chain is its certificate file, as DER,
-    leaf first; the rest may complete its path to one of roots. client (httpx or httpx2)
-    fetches the CRL, and only for a certificate that chains to a trusted root: anyone
-    else's names any address it likes. Never raises: what cannot be decided is 'unknown'."""
+    leaf first; the rest may complete its path to one of roots. ways_for(url)
+    gives the ways to fetch the CRL, tried in turn: each a function giving a client
+    (httpx's or httpx2's) that ends everything it does by the time.monotonic() it is given,
+    headers included. It is asked only for a certificate that chains to a trusted root:
+    anyone else's names any address it likes. Never raises: what cannot be decided is
+    'unknown'."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     url = None
     try:
@@ -282,9 +297,9 @@ def check_revocation(chain: list[bytes], *, client, roots: list, now: datetime.d
         if issuer is None:
             return Revocation("unknown", "CRL not fetched: the certificate does not chain to a trusted CA", url)
         try:
-            der = _download(client, url, min(timeout, FETCH_TIMEOUT))
+            der = _download(ways_for(url), url, min(timeout, FETCH_TIMEOUT))
         except Exception as e:
-            return Revocation("unknown", f"CRL not obtained: {e or type(e).__name__}", url)
+            return Revocation("unknown", f"CRL not obtained: {e}", url)
         return _judge(der, url, leaf, issuer, now)
     except Exception as e:
         return Revocation("unknown", f"the revocation check could not be made: {e}", url)

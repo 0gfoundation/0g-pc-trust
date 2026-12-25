@@ -29,9 +29,16 @@ test('GatewayVerifier: a certificate its CA revoked is refused, and so is one it
   const at = (f) => join(dir, f);
   let hits = 0;
   let status = 200;
-  const crls = http.createServer((req, res) => (hits++, res.writeHead(status).end(readFileSync(at('ca.crl')))));
+  // What the CA's host answers directly, and what the proxy does when asked to forward to it.
+  const way = { proxy: 'crl', direct: 'blocked' };
+  const answer = (what, res) => {
+    if (what === 'crl') return hits++, res.writeHead(status).end(readFileSync(at('ca.crl')));
+    if (what === 'blocked') return res.writeHead(405).end();
+    // 'silent': no answer at all
+  };
+  const crls = http.createServer((req, res) => answer(way.direct, res));
   await new Promise((r) => crls.listen(0, 'localhost', r));
-  after(() => crls.close());
+  after(() => (crls.closeAllConnections(), crls.close()));
   const crlPort = crls.address().port;
   writeFileSync(at('ca.cnf'), `[ca]
 default_ca = d
@@ -74,7 +81,10 @@ crlDistributionPoints = URI:http://localhost:${crlPort}/ca.crl
   await new Promise((r) => gw.listen(0, 'localhost', r));
   after(() => (gw.closeAllConnections(), gw.close()));
   // https://localhost/ reaches the gateway through a tunnel to its port.
-  const proxy = http.createServer();
+  const proxy = http.createServer((req, res) => {
+    assert.equal(req.url, `http://localhost:${crlPort}/ca.crl`);
+    answer(way.proxy, res);
+  });
   proxy.on('connect', (r, client) => {
     const up = net.connect(gw.address().port, 'localhost', () => {
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
@@ -83,7 +93,7 @@ crlDistributionPoints = URI:http://localhost:${crlPort}/ca.crl
     for (const x of [up, client]) x.on('error', () => (up.destroy(), client.destroy()));
   });
   await new Promise((r) => proxy.listen(0, 'localhost', r));
-  after(() => proxy.close());
+  after(() => (proxy.closeAllConnections(), proxy.close()));
 
   const caPem = readFileSync(at('ca.pem'));
   const verifier = new GatewayVerifier({ env: 'staging', ca: caPem, proxy: `http://localhost:${proxy.address().port}`, timeoutMs: 5000 });
@@ -121,6 +131,37 @@ crlDistributionPoints = URI:http://localhost:${crlPort}/ca.crl
   await assert.rejects(send(), refused('revoked', /\(revoked\): revoked by the CA at .* \(keyCompromise\)$/));
   assert.equal(posts, 2, 'the refused request was not sent');
 
+  // From the environment, where many networks set only HTTPS_PROXY.
+  const url = `http://localhost:${proxy.address().port}`;
+  const vars = ['http_proxy', 'HTTP_PROXY', 'https_proxy', 'HTTPS_PROXY', 'no_proxy', 'NO_PROXY'];
+  const had = Object.fromEntries(vars.map((k) => [k, process.env[k]]));
+  try {
+    const dead = 'http://localhost:1';
+    for (const [set, viaProxy, direct, state] of [
+      [{ HTTPS_PROXY: url }, 'crl', 'blocked', 'revoked'],
+      [{ HTTPS_PROXY: url }, 'crl', 'silent', 'revoked'],
+      [{ HTTPS_PROXY: url }, 'blocked', 'crl', 'revoked'], // a proxy that only tunnels, http let out directly
+      [{ HTTPS_PROXY: url }, 'silent', 'crl', 'revoked'],
+      [{ HTTPS_PROXY: url }, 'blocked', 'blocked', 'unknown'],
+      [{ HTTPS_PROXY: url, HTTP_PROXY: dead }, 'crl', 'crl', 'unknown'], // the one set for http is the one used
+      [{ HTTPS_PROXY: url, HTTP_PROXY: '' }, 'crl', 'blocked', 'unknown'], // set to none
+      [{ HTTPS_PROXY: url, NO_PROXY: `localhost:${crlPort}` }, 'crl', 'blocked', 'unknown'],
+      [{ HTTPS_PROXY: url, NO_PROXY: `localhost:${crlPort}` }, 'blocked', 'crl', 'revoked'],
+    ]) {
+      for (const k of vars) delete process.env[k];
+      Object.assign(process.env, set);
+      Object.assign(way, { proxy: viaProxy, direct });
+      const r = await new GatewayVerifier({ env: 'staging', ca: caPem, proxy: 'env', timeoutMs: 1000 }).verify('localhost', sha);
+      assert.equal(r.revocation?.state, state, JSON.stringify([set, viaProxy, direct, r.error, r.revocation]));
+    }
+    // A proxy given as such is not gone around.
+    Object.assign(way, { proxy: 'blocked', direct: 'crl' });
+    assert.equal((await verifier.verify('localhost', sha)).revocation.state, 'unknown');
+  } finally {
+    for (const k of vars) had[k] === undefined ? delete process.env[k] : (process.env[k] = had[k]);
+  }
+
+  Object.assign(way, { proxy: 'crl', direct: 'blocked' });
   // A `ca` in a form Node's TLS takes and this check does not read: not a crash.
   const trusted = String(caPem).replaceAll(' CERTIFICATE-----', ' X509 CERTIFICATE-----');
   const other = new GatewayVerifier({ env: 'staging', ca: [trusted], proxy: `http://localhost:${proxy.address().port}`, timeoutMs: 5000 });

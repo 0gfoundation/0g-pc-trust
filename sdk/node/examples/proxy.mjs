@@ -5,7 +5,8 @@
 // an HTTP CONNECT proxy. Two kinds of traffic have to go through it:
 //
 //   1. the gateway itself: the request, and the verifier's own reads of the gateway
-//      (its certificate, /evidences/). That is createGatewayFetch's `proxy` option.
+//      (its certificate, /evidences/) and of its CA's revocation list, which is plain
+//      http, port 80. That is createGatewayFetch's `proxy` option.
 //   2. the chain, Intel PCS and GitHub, which the verifier reads with the global fetch.
 //      That is undici's global dispatcher. Leave it out and every check comes out
 //      incomplete, so every request is refused.

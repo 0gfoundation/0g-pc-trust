@@ -6,10 +6,11 @@
 #
 #   1. the gateway itself: the request, and the verifier's reads of the gateway (its
 #      certificate, /evidences/). That is the client's `proxy`.
-#   2. the chain and Intel PCS, which the verifier reads. That is the verifier's `proxy`.
+#   2. the chain, Intel PCS and the CA's revocation list (plain http, port 80), which the
+#      verifier reads. That is the verifier's `proxy`.
 #
 # Without `proxy`, both read HTTPS_PROXY / ALL_PROXY / NO_PROXY, as httpx does
-# (trust_env=False turns that off). A verifier you make yourself needs the same proxy as
+# (trust_env=False turns that off); the revocation list goes through HTTP_PROXY if it is set. A verifier you make yourself needs the same proxy as
 # the client: the client passes its own only to the verifier it makes.
 #
 # TLS still runs between this process and the gateway's CVM, inside the tunnel: the

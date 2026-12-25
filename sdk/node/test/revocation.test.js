@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import http from 'node:http';
+import tls from 'node:tls';
 import { join } from 'node:path';
 import { checkRevocation, defaultRoots } from '../src/attest/crl.js';
 import { GatewayNotAttested, liveStatus } from '../src/gateway/live.js';
@@ -20,7 +21,7 @@ const byName = (name) => cases.find((c) => c.name === name);
 const DIVERGES = { 'signed with SHA1-RSA': { state: 'unknown' } };
 
 function check(c, fetch, more) {
-  return checkRevocation(c.chain.map(der), { roots: (c.roots ?? []).map((b) => new X509Certificate(der(b))), now: Date.parse(now), fetch, ...more });
+  return checkRevocation(c.chain.map(der), { roots: (c.roots ?? []).map((b) => new X509Certificate(der(b))), now: Date.parse(now), ways: [fetch], ...more });
 }
 
 for (const c of cases) {
@@ -96,6 +97,32 @@ test('a certificate file full of certificates named like the CA is given up on',
 
 test('the default roots include Mozilla\'s', () => {
   assert.ok(defaultRoots().some((r) => r.subject.includes('ISRG Root X1')));
+});
+
+test('on Node 23.0 to 23.9, which has no tls.getCACertificates, Mozilla\'s roots still count', async () => {
+  const had = tls.getCACertificates;
+  tls.getCACertificates = undefined;
+  try {
+    const old = await import('../src/attest/crl.js?without-getCACertificates');
+    assert.ok(old.defaultRoots().some((r) => r.subject.includes('ISRG Root X1')));
+  } finally {
+    tls.getCACertificates = had;
+  }
+});
+
+test('roots that cannot be read leave the result unknown: nothing is thrown', async () => {
+  const had = tls.getCACertificates;
+  tls.getCACertificates = () => {
+    throw new Error('no roots here');
+  };
+  try {
+    const { checkRevocation: check } = await import('../src/attest/crl.js?failing-roots');
+    const got = await check(byName('not listed').chain.map(der), { now: Date.parse(now) });
+    assert.equal(got.state, 'unknown');
+    assert.match(got.detail, /no roots here/);
+  } finally {
+    tls.getCACertificates = had;
+  }
 });
 
 test('the verdict: only a certificate known not to be revoked is attested', () => {
