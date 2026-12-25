@@ -313,15 +313,19 @@ What a reader has to take on trust, and what not:
   wildcard certificate is filed under each domain it covers), and a `crl.der`, as
   `revocations/<domain>/<cert_sha256>/<crl_sha256>`. An entry of the
   workflow's that names a directory in none of these places is a record removed, with
-  two exceptions. One is a CRL a run signed and could not push: the next run may read
-  a newer CRL and file that. The other is a certificate. A run that signed a record but could not push it normally leaves
-  no such entry: Cert Spotter keeps listing the certificate, so the next run files
+  two exceptions, both of a run that signed a record but could not push it.
+  For a certificate that normally leaves no such entry: Cert Spotter keeps listing the certificate, so the next run files
   the same `cert.der` and signs the same bytes. But if, before that next run,
   Cert Spotter replaced a precertificate with its certificate, or the certificate
   expired, the entry is left without a directory. Looking the digest up in
   Certificate Transparency tells that apart from a removal: the precertificate's
   certificate (same `tbs_sha256`) is on file, or the certificate expired minutes
   after the entry's time.
+  For a CRL, the next run may read a newer one and file that instead, and its digest
+  cannot be looked up: Certificate Transparency holds no CRLs, and the CA serves only
+  its latest. The certificate that signed the entry names the workflow run, and that
+  run's log says which record it filed and whether the push failed. GitHub deletes logs
+  after at most 90 days; after that such an entry cannot be told from a removal.
   `first_seen` and the source in `meta.json` are not timestamped: they are the
   operator's word, and the entry's own time is the bound that counts.
 
