@@ -30,6 +30,12 @@
     {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-r2-2268a8ec", "file": "provider/0g-foundation/h200-merged-in2c-r2-2268a8ec.json", "provider": "0x787A66B5dB48F23494aA7384f51EDfEF1911341D"},
     {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-r2-2268a8ec", "file": "provider/0g-foundation/h200-merged-in2c-r2-2268a8ec.json", "provider": "0xE63C4F83abFbDFCaB884247EaC21f59e2e8d502e"},
     {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-r2-2268a8ec", "file": "provider/0g-foundation/h200-merged-in2c-r2-2268a8ec.json", "provider": "0xE6c9957c95C4c5cB5514Fd7717C2f5985540C72D"},
-    {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-r2-2268a8ec", "file": "provider/0g-foundation/h200-merged-in2c-r2-2268a8ec.json", "provider": "0xf4FB8d2bD856e672b5f9848b0eD235A20079B250"}
+    {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-r2-2268a8ec", "file": "provider/0g-foundation/h200-merged-in2c-r2-2268a8ec.json", "provider": "0xf4FB8d2bD856e672b5f9848b0eD235A20079B250"},
+    {"kind": "PROVIDER_COMPOSE", "version": "b300-usw8-backup-r2-97507b79", "file": "provider/0g-foundation/b300-usw8-backup-r2-97507b79.json", "provider": "0x13571422Ab3A9270D96dbF349176Fc2Fe9559285"},
+    {"kind": "PROVIDER_COMPOSE", "version": "b300-usw8-backup-r2-97507b79", "file": "provider/0g-foundation/b300-usw8-backup-r2-97507b79.json", "provider": "0x203dC5194585BB497873B76290653ebf05F07B31"},
+    {"kind": "PROVIDER_COMPOSE", "version": "b300-usw8-backup-r2-97507b79", "file": "provider/0g-foundation/b300-usw8-backup-r2-97507b79.json", "provider": "0x6137A19564f26196a7CDFE633b84E77b8153D68A"},
+    {"kind": "PROVIDER_COMPOSE", "version": "b300-usw8-backup-r2-97507b79", "file": "provider/0g-foundation/b300-usw8-backup-r2-97507b79.json", "provider": "0x70d2a2881C34Edd3A97Ac836bA39418FCe063Ce3"},
+    {"kind": "PROVIDER_COMPOSE", "version": "b300-usw8-backup-r2-97507b79", "file": "provider/0g-foundation/b300-usw8-backup-r2-97507b79.json", "provider": "0x82416467C55897aD54F993E7a04112F456Af401d"},
+    {"kind": "PROVIDER_COMPOSE", "version": "b300-usw8-backup-r2-97507b79", "file": "provider/0g-foundation/b300-usw8-backup-r2-97507b79.json", "provider": "0xfAB6c91e7d81457DCe11613258F25c86E0bD2153"}
   ]
 }
