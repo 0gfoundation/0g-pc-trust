@@ -36,6 +36,7 @@
     {"kind": "PROVIDER_COMPOSE", "version": "b300-usw8-backup-r2-97507b79", "file": "provider/0g-foundation/b300-usw8-backup-r2-97507b79.json", "provider": "0x6137A19564f26196a7CDFE633b84E77b8153D68A"},
     {"kind": "PROVIDER_COMPOSE", "version": "b300-usw8-backup-r2-97507b79", "file": "provider/0g-foundation/b300-usw8-backup-r2-97507b79.json", "provider": "0x70d2a2881C34Edd3A97Ac836bA39418FCe063Ce3"},
     {"kind": "PROVIDER_COMPOSE", "version": "b300-usw8-backup-r2-97507b79", "file": "provider/0g-foundation/b300-usw8-backup-r2-97507b79.json", "provider": "0x82416467C55897aD54F993E7a04112F456Af401d"},
-    {"kind": "PROVIDER_COMPOSE", "version": "b300-usw8-backup-r2-97507b79", "file": "provider/0g-foundation/b300-usw8-backup-r2-97507b79.json", "provider": "0xfAB6c91e7d81457DCe11613258F25c86E0bD2153"}
+    {"kind": "PROVIDER_COMPOSE", "version": "b300-usw8-backup-r2-97507b79", "file": "provider/0g-foundation/b300-usw8-backup-r2-97507b79.json", "provider": "0xfAB6c91e7d81457DCe11613258F25c86E0bD2153"},
+    {"kind": "PROVIDER_COMPOSE", "version": "provider-19-glm53-h200-in1-r2-c2104a4b", "file": "provider/0g-foundation/provider-19-glm53-h200-in1-r2-c2104a4b.json", "provider": "0xD179F4526064846dE9a9E9D93683AF75CB72E503"}
   ]
 }
