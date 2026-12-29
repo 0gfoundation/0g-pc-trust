@@ -265,9 +265,10 @@ record approves, and why it is a kind of its own, is in
 [contracts/README.md](../contracts/README.md#what-a-provider_teetls_compose-record-approves).
 Proposed by the provider admin.
 
-**No record of this kind yet.** 0g-serving-broker's `main` takes the vendors' domains from
-the environment variable `TEETLS_UPSTREAMS`, which fails check 3 below. The first record
-waits for the version that checks them against a contract.
+**Which versions can have a record.** Images built from
+[0g-serving-broker#824](https://github.com/0gfoundation/0g-serving-broker/pull/824) or
+later. An earlier one takes the vendors' domains from the environment variable
+`TEETLS_UPSTREAMS` with no contract to check them against, which fails check 3 below.
 
 **The file**, `provider-teetls/<line>-<hash>.json`: the CVM's `app-compose.json`, byte for
 byte. `<line>` is the supply line's name in the router and `<hash>` the first 8 hex digits
@@ -330,7 +331,22 @@ of the compose hash; use the same `<line>-<hash>` as the `version`. The line has
    - `public_logs` is `false`. If it is true, anyone can read the containers' logs, and
      these containers handle requests in plaintext.
    - `runner` is `docker-compose`, and any other field that can carry a script
-     (`init_script`, `bash_script`) is absent or empty.
+     (`init_script`, `bash_script`) is absent or empty, with one exception: `init_script`
+     may hold exactly one script, Phala's "user_config verification v1", whose SHA-256 is
+     `31bdb7e71f97cdfdbb9360976dfc7bc30edfb4cce58cbfe43e9481db6a5dd605`. Phala Cloud adds
+     it, not us. This prints that hash only when it is the one script there:
+
+     ```sh
+     jq -j '[.init_script] | flatten | join("\n--\n")' <file> | sha256sum
+     ```
+
+     It runs as root before the compose. It keeps the `user_config` the host supplies only
+     if Phala signed it for this app, and otherwise replaces it with `{}`. It downloads
+     nothing and adds no way in. What Phala signs is not covered by the compose hash, so
+     the description names the script by its SHA-256 and says what else in the file reads
+     `/dstack/user_config`, if anything. Any other script in these two fields,
+     a new version of this one included, is first read in full and added here by a pull
+     request of its own.
 6. **The OS image** is a `PROVIDER_OS_IMAGE` record in force.
 
 **The contract keeps its past readable.** It emits an event for every change to the list,
@@ -353,11 +369,14 @@ contract each names says which vendors it listed. Which of them a line was runni
 shown only by its quote from that time, and nothing archives those: the evidence archive
 (0g-pc-records) holds the gateway's. The same is true of brokers.
 
-**Where it is read: not yet.** The gateway's TeeTLS support
-([0g-pc-e2ee#296](https://github.com/0gfoundation/0g-pc-e2ee/pull/296)) checks a line
-against a compose hash in its own configuration. Until it reads these records, one here
-changes nothing the gateway does. The line's address comes from the router alone, and is
-not in the record.
+**Where it is read.** By a gateway built from
+[0g-pc-e2ee#296](https://github.com/0gfoundation/0g-pc-e2ee/pull/296) or later and run with
+`-teetls` (`ZG_GATEWAY_TEETLS`). It takes the lines from the router's provider catalog,
+looks up the record for the compose hash in each line's quote, and seals to a line only if
+that record is in force. `-teetls` is off by default, and needs `-provider-enforce`,
+`-verify-responses` and an environment whose registry is deployed. While it is off, a
+record here changes nothing the gateway does. The line's address comes from the router
+alone, and is not in the record. `pcverify` does not check a line yet.
 
 ## Provider OS image (`PROVIDER_OS_IMAGE`)
 
