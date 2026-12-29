@@ -26,7 +26,7 @@ approved deployment:
 | Guest OS image | the dstack OS measurement (MRTD and RTMR1–2) of the gateway's CVMs |
 | Provider deployment | the provider CVM's compose hash, defined the same way |
 | Provider OS image | the same OS measurement, of the provider CVMs: a list of its own |
-| TeeTLS line | the compose hash of a forwarder 0G runs, defined the same way: a list of its own, because the model behind it does not run in a TEE (see [what you still trust](#what-you-still-trust)). None is approved yet, and the gateway does not read this list yet |
+| TeeTLS line | the compose hash of a forwarder 0G runs, defined the same way: a list of its own, because the model behind it does not run in a TEE (see [what you still trust](#what-you-still-trust)). No gateway in service reads this list yet |
 
 Each entry links to its original (the app-compose or measurement file) and its
 review report. Entries are append-only. The blocks that mark an entry's lifecycle
