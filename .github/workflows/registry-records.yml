@@ -19,7 +19,7 @@ name: registry records
 #
 # On a push to main: apply, for each environment the push concerns (ops/affected.sh), in
 # the GitHub environment registry-<environment>, whose REGISTRY_PUBLISHER_KEY signs.
-# registry-mainnet's protection rules hold the job until someone approves it
+# If that environment requires reviewers, the job waits for one
 # (contracts/README.md, The GitHub environments). A record is published only if the
 # commit that added its line came through a merged pull request, which becomes its
 # reviewURI; it is retired only if the commit that deleted its line came through a
