@@ -43,14 +43,15 @@ Kinds so far:
 | 0 | `GATEWAY` | compose hash of a gateway CVM: SHA-256 of its `app-compose.json`. This is **not** the raw `mr_config_id`: only V1 layouts carry the hash in the clear, while dstack 0.6 (V3) commits to a launch document that verifiers rebuild from the RTMR3 event log |
 | 1 | `OS_IMAGE` | guest-OS measurement of a CVM 0G Private Computer runs itself (the gateway): SHA-256(MRTD ‖ RTMR1 ‖ RTMR2), 144 bytes in. RTMR0 records VM shape and is left out. Verifiers must check it alongside the compose hash: the compose hash recovered from `mr_config_id` is only meaningful if an approved guest OS enforced it |
 | 2 | `PROVIDER_COMPOSE` | compose hash of a provider (broker) CVM, defined as for `GATEWAY` |
-| 3 | `PROVIDER_OS_IMAGE` | guest-OS measurement of a provider CVM (a broker's or a TeeTLS line's), defined as for `OS_IMAGE` |
+| 3 | `PROVIDER_OS_IMAGE` | guest-OS measurement of a provider CVM (a broker's, a TeeTLS line's or a tool machine's), defined as for `OS_IMAGE` |
 | 4 | `PROVIDER_TEETLS_COMPOSE` | compose hash of a TeeTLS line's CVM, defined as for `GATEWAY` |
+| 5 | `PROVIDER_TOOL_COMPOSE` | compose hash of a tool machine's CVM, defined as for `GATEWAY` |
 
 Scopes:
 
 | Kind | `scope` |
 | --- | --- |
-| `GATEWAY`, `OS_IMAGE`, `PROVIDER_OS_IMAGE`, `PROVIDER_TEETLS_COMPOSE` | empty |
+| `GATEWAY`, `OS_IMAGE`, `PROVIDER_OS_IMAGE`, `PROVIDER_TEETLS_COMPOSE`, `PROVIDER_TOOL_COMPOSE` | empty |
 | `PROVIDER_COMPOSE` | `abi.encode(address provider)`: exactly one provider. A compose run by several providers is published once per provider |
 
 The environment (mainnet, staging) is not in the scope: each environment
@@ -100,6 +101,26 @@ environment variable or an admin API vouches for, which its hash does not cover,
 not be approved. The checks are in
 [registry/README.md](../registry/README.md#teetls-line-provider_teetls_compose).
 
+### What a `PROVIDER_TOOL_COMPOSE` record approves
+
+A tool machine runs the tools a model may call, web search for now: a CVM that unseals a
+tool request, redacts the query, sends the redacted query over HTTPS to Exa, an outside
+search service, and seals and signs the result. Exa is not in a TEE. The record makes the
+code that opens and redacts the query, and the one place it sends to, public and reviewed.
+It says nothing about Exa, and does not promise that redaction catches everything.
+
+It is a kind of its own. A `PROVIDER_COMPOSE` record says the model runs in the TEE, and a
+`PROVIDER_TEETLS_COMPOSE` one approves handing the whole request to an outside vendor; a
+tool machine runs no model, and sends out only the redacted query. Neither statement may
+pass for the other.
+
+The scope is empty, as for a TeeTLS line: a tool machine has no account in the
+InferenceServing contract. So **the record approves only the code, and does not show that
+0G runs the machine**: anyone can boot an approved compose, with an Exa key and tokens of
+their own, and its quote passes. Which machine a gateway uses comes from the router's
+configuration, not from the registry. The checks are in
+[registry/README.md](../registry/README.md#tool-machine-provider_tool_compose).
+
 Numbers are never reused. A kind whose rule changes gets a new number, and the
 old number keeps its old meaning for the records already published under it.
 
@@ -123,16 +144,16 @@ for one approves it for the other.
   gateway's certificates. The timelock is per kind, so roles can differ in it too.
 - **Names**: a kind for our side has no prefix (`GATEWAY`, `OS_IMAGE`); a provider's
   side starts with `PROVIDER_`. The side is where the machine stands, not who runs it:
-  whatever the gateway seals requests to is on the provider's, 0G's own TeeTLS lines
-  and brokers included.
+  whatever the gateway seals requests to is on the provider's, 0G's own TeeTLS lines,
+  tool machines and brokers included.
 
 Each record also carries an `Info` (a human-readable version, a URI for the
 original and a URI for the review report). It is emitted in the `Published`
 event for people to read, not stored, and never read by verifiers. For a compose
-(`GATEWAY`, `PROVIDER_COMPOSE`, `PROVIDER_TEETLS_COMPOSE`), the review report at
-`reviewURI` must list the freedom the compose leaves to whoever runs it: which
-environment variables can be set and what they change, what can be replaced at runtime,
-and whether the upstreams can be changed.
+(`GATEWAY`, `PROVIDER_COMPOSE`, `PROVIDER_TEETLS_COMPOSE`, `PROVIDER_TOOL_COMPOSE`), the
+review report at `reviewURI` must list the freedom the compose leaves to whoever runs it:
+which environment variables can be set and what they change, what can be replaced at
+runtime, and whether the upstreams can be changed.
 
 ## Lifecycle
 
@@ -161,13 +182,12 @@ Edge cases, as implemented:
 - `markCompromised` on a record that is not yet effective always fails: no block
   is in its approval period yet.
 - A record's key can be published once, ever, and `revoke` is final. A compose
-  (`GATEWAY`, `PROVIDER_COMPOSE`, `PROVIDER_TEETLS_COMPOSE`) can be approved again by
-  changing its `app-compose.json`, which gives a new digest. An OS image (`OS_IMAGE`,
-  `PROVIDER_OS_IMAGE`) cannot: its digest is
-  the upstream image's measurement, so once revoked (or retired), that image can be
-  approved again only in a new deployment of this contract. `Info` is not part of
-  the key, and verifiers do not read it, so a mistake in it does not call for
-  `revoke`.
+  (`GATEWAY`, `PROVIDER_COMPOSE`, `PROVIDER_TEETLS_COMPOSE`, `PROVIDER_TOOL_COMPOSE`) can
+  be approved again by changing its `app-compose.json`, which gives a new digest. An OS
+  image (`OS_IMAGE`, `PROVIDER_OS_IMAGE`) cannot: its digest is the upstream image's
+  measurement, so once revoked (or retired), that image can be approved again only in a
+  new deployment of this contract. `Info` is not part of the key, and verifiers do not
+  read it, so a mistake in it does not call for `revoke`.
 
 ## Invariants
 
@@ -329,17 +349,18 @@ manifest lists the records in service now, and nothing else:
     {"kind": "GATEWAY", "version": "release-2026.12.03.1", "file": "gateway/release-2026.12.03.1.json"},
     {"kind": "PROVIDER_COMPOSE", "version": "…", "file": "…", "provider": "0x…"},
     {"kind": "PROVIDER_OS_IMAGE", "version": "dstack-nvidia-0.5.15", "file": "provider-os-image/dstack-nvidia-0.5.15.json"},
-    {"kind": "PROVIDER_TEETLS_COMPOSE", "version": "…", "file": "…"}
+    {"kind": "PROVIDER_TEETLS_COMPOSE", "version": "…", "file": "…"},
+    {"kind": "PROVIDER_TOOL_COMPOSE", "version": "…", "file": "…"}
   ]
 }
 ```
 
 The digest is never written down: it is computed from the file, so what was reviewed
-is what is published. For `GATEWAY`, `PROVIDER_COMPOSE` and `PROVIDER_TEETLS_COMPOSE` the
-file is the `app-compose.json` itself, byte for byte, and the digest its SHA-256. For `OS_IMAGE`
-and `PROVIDER_OS_IMAGE` it is a JSON object with `mrtd`, `rtmr1` and `rtmr2` (96 lowercase hex digits each)
-and anything else worth keeping beside them (where the image comes from), and the
-digest is SHA-256(MRTD ‖ RTMR1 ‖ RTMR2).
+is what is published. For `GATEWAY`, `PROVIDER_COMPOSE`, `PROVIDER_TEETLS_COMPOSE` and
+`PROVIDER_TOOL_COMPOSE` the file is the `app-compose.json` itself, byte for byte, and the
+digest its SHA-256. For `OS_IMAGE` and `PROVIDER_OS_IMAGE` it is a JSON object with
+`mrtd`, `rtmr1` and `rtmr2` (96 lowercase hex digits each) and anything else worth keeping
+beside them (where the image comes from), and the digest is SHA-256(MRTD ‖ RTMR1 ‖ RTMR2).
 
 | To | In a pull request |
 | --- | --- |

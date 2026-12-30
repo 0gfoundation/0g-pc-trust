@@ -330,7 +330,7 @@ for c in 'unknown kind|.records[0].kind = "OTHER"' \
 	'a field other than|.records[0].retired = true'; do
 	jq "${c#*|}" "$WORK/good.json" >"$SD/records.json"
 	want=${c%%|*}
-	[ "$want" = "unknown kind" ] && want="is not GATEWAY, OS_IMAGE, PROVIDER_COMPOSE, PROVIDER_OS_IMAGE or PROVIDER_TEETLS_COMPOSE"
+	[ "$want" = "unknown kind" ] && want="is not GATEWAY, OS_IMAGE, PROVIDER_COMPOSE, PROVIDER_OS_IMAGE, PROVIDER_TEETLS_COMPOSE or PROVIDER_TOOL_COMPOSE"
 	refuses "$want" sync check
 done
 cp "$WORK/good.json" "$SD/records.json"
@@ -646,5 +646,34 @@ commit "add a TeeTLS line" https://github.com/example/trust/pull/15
 out=$(sync apply 2>/dev/null) && grep -qF "| \`${TLS_ID:0:10}…\` | 4 | line-a | \`$TLS\` | published now" <<<"$out" &&
 	[ "$(pub_events | jq -r '.[-1].topics[2]')" = "$(cast to-uint256 4)" ] &&
 	ok "apply publishes it as kind 4" || bad "publish TeeTLS: $out"
+
+# A tool machine's compose (PROVIDER_TOOL_COMPOSE, kind 5): the compose digest rule, an
+# empty scope, and its own record. One compose approved as a provider's, a TeeTLS line's
+# and a tool machine's is three records: none of them stands in for another.
+mkdir -p "$SD/provider-tool"
+gw tool >"$SD/provider-tool/tool-a.json"
+cp "$SD/records.json" "$WORK/before-tool.json"
+jq '.records += [{"kind":"PROVIDER_TOOL_COMPOSE","version":"tool-a","file":"provider-tool/tool-a.json"}]' "$WORK/before-tool.json" >"$SD/records.json"
+cp "$SD/records.json" "$WORK/tool.json"
+TOOL=0x$(sha256sum <"$SD/provider-tool/tool-a.json" | cut -c1-64)
+# id_of KIND SCOPE: the id of TOOL's record.
+id_of() { cast keccak "$(cast abi-encode 'f(uint8,bytes32,bytes32,bytes32)' "$1" "$(cast format-bytes32-string dstack)" "$TOOL" "$(cast keccak "$2")")"; }
+TOOL_ID=$(id_of 5 0x)
+out=$(sync check) && grep -qF "| \`${TOOL_ID:0:10}…\` | 5 | tool-a | \`$TOOL\` | to publish |" <<<"$out" &&
+	ok "check: a tool compose has the compose's digest, an empty scope and its own id" || bad "tool check: $out"
+jq --arg p "$GUARD" '.records += [{"kind":"PROVIDER_COMPOSE","version":"tool-a","file":"provider-tool/tool-a.json","provider":$p},
+	{"kind":"PROVIDER_TEETLS_COMPOSE","version":"tool-a","file":"provider-tool/tool-a.json"}]' "$WORK/tool.json" >"$SD/records.json"
+AS_PROVIDER=$(id_of 2 "$(cast abi-encode 'f(address)' "$GUARD")") AS_TLS=$(id_of 4 0x)
+out=$(sync check) && [ "$(grep -c "| tool-a | \`$TOOL\` | to publish |" <<<"$out")" = 3 ] &&
+	grep -qF "| \`${AS_PROVIDER:0:10}…\` | 2 | tool-a |" <<<"$out" && grep -qF "| \`${AS_TLS:0:10}…\` | 4 | tool-a |" <<<"$out" &&
+	grep -qF "| \`${TOOL_ID:0:10}…\` | 5 | tool-a |" <<<"$out" &&
+	ok "one compose under kinds 2, 4 and 5 is three records" || bad "tool, TeeTLS and provider: $out"
+jq --arg p "$GUARD" '.records[-1].provider = $p' "$WORK/tool.json" >"$SD/records.json"
+refuses "only PROVIDER_COMPOSE records have a provider" sync check
+cp "$WORK/tool.json" "$SD/records.json"
+commit "add a tool machine" https://github.com/example/trust/pull/16
+out=$(sync apply 2>/dev/null) && grep -qF "| \`${TOOL_ID:0:10}…\` | 5 | tool-a | \`$TOOL\` | published now" <<<"$out" &&
+	[ "$(pub_events | jq -r '.[-1].topics[1]')" = "$TOOL_ID" ] && [ "$(pub_events | jq -r '.[-1].topics[2]')" = "$(cast to-uint256 5)" ] &&
+	ok "apply publishes it as kind 5" || bad "publish tool: $out"
 
 exit $fail
