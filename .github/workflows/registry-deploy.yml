@@ -7,8 +7,9 @@ name: registry deploy
 #
 # Needs a GitHub environment named registry-<environment> holding the secret
 # REGISTRY_PUBLISHER_KEY: that environment's publisher key, which also pays for gas. Optional
-# variable REGISTRY_RPC_URL overrides the chain's public endpoint. mainnet is not
-# offered: its publisher is not decided yet.
+# variable REGISTRY_RPC_URL (mainnet: REGISTRY_RPC_URL_MAINNET) overrides the chain's
+# public endpoint. mainnet's roles are the ones contracts/roles.json names: any other
+# key or guardian is refused.
 
 on:
   workflow_dispatch:
@@ -16,7 +17,7 @@ on:
       environment:
         description: Environment to deploy for
         type: choice
-        options: [staging]
+        options: [staging, mainnet]
       guardian:
         description: Guardian address (not the publisher; held outside CI)
         type: string
@@ -56,7 +57,7 @@ jobs:
         id: deploy
         env:
           REGISTRY_PUBLISHER_KEY: ${{ secrets.REGISTRY_PUBLISHER_KEY }}
-          RPC_URL: ${{ vars.REGISTRY_RPC_URL }}
+          RPC_URL: ${{ vars[inputs.environment == 'mainnet' && 'REGISTRY_RPC_URL_MAINNET' || 'REGISTRY_RPC_URL'] }}
           ENVIRONMENT: ${{ inputs.environment }}
           GUARDIAN: ${{ inputs.guardian }}
           REPLACE: ${{ inputs.replace && '1' || '' }}

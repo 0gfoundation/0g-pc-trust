@@ -36,7 +36,7 @@ refuses() {
 }
 nonce() { cast nonce --rpc-url "$RPC_URL" "$PUB"; }
 
-refuses "mainnet is not operated" "$OPS/deploy.sh" mainnet "$GUARD"
+refuses "serves chain 16602, but mainnet is on chain 16661" "$OPS/deploy.sh" mainnet "$GUARD"
 refuses "unknown environment" "$OPS/deploy.sh" devnet "$GUARD"
 refuses "unknown environment" "$OPS/deploy.sh" testnet "$GUARD"
 refuses "is not an address" "$OPS/deploy.sh" staging 0x1234

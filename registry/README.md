@@ -62,6 +62,10 @@ merge it. What checks a single person's merge is that it is public (the pull req
 the record's `reviewURI`, on chain) and that the guardian, held by someone else, can
 revoke what it published.
 
+For mainnet, merging is not the last step: the workflow then waits for someone else to
+approve the run before it publishes or retires anything
+([The GitHub environments](../contracts/README.md#the-github-environments)).
+
 ## The pull request description
 
 It is published as the record's `reviewURI`, so it is the review report and must be
@@ -422,7 +426,7 @@ it altogether. See [Lifecycle](../contracts/README.md#lifecycle).
 
 ## mainnet
 
-mainnet has no registry deployment yet and is not operated from this repository
-(contracts/README.md, Operating a registry). Until it is, records go to staging only, and
+mainnet has no registry deployment yet
+([Operating a registry](../contracts/README.md#operating-a-registry)). Until it has one,
 mainnet's certificates are judged by the stand-in rule: the gateway compose must be a
 published release, the OS image on pcverify's list.

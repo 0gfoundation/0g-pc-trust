@@ -5,24 +5,24 @@
 #   REGISTRY_PUBLISHER_KEY   private key that signs (the environment's publisher; it also pays gas)
 #   RPC_URL        JSON-RPC endpoint; default: the public endpoint of the environment's chain
 #   DEPLOYMENTS    deployments.json to read and update; default: the one beside this directory
+#   ROLES          roles.json, the roles deploy.sh holds an environment to; default: likewise
 
 set -euo pipefail
 
 OPS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CONTRACTS_DIR=$(dirname "$OPS_DIR")
 DEPLOYMENTS=${DEPLOYMENTS:-$CONTRACTS_DIR/deployments.json}
+# shellcheck disable=SC2034 # read by deploy.sh
+ROLES=${ROLES:-$CONTRACTS_DIR/roles.json}
 
 die() { echo "error: $*" >&2; exit 1; }
 info() { echo "$*" >&2; }
 
-# Only these environments can be operated from here. mainnet is left out on purpose:
-# whether its publisher is a multisig is not decided, and until it is, nothing here
-# holds a mainnet key.
+# The environments that can be operated from here.
 check_env() {
 	case "$1" in
-	staging) ;;
-	mainnet) die "mainnet is not operated by these scripts (its publisher is not decided)" ;;
-	*) die "unknown environment '$1' (only staging)" ;;
+	staging | mainnet) ;;
+	*) die "unknown environment '$1' (staging or mainnet)" ;;
 	esac
 	jq -e --arg e "$1" 'has($e)' "$DEPLOYMENTS" >/dev/null || die "$DEPLOYMENTS has no environment '$1'"
 }

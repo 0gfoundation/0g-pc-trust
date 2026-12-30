@@ -44,4 +44,5 @@ jobs:
         run: |
           shellcheck -x -S warning ops/*.sh
           ops/test.sh
+          ops/mainnet_test.sh
           ops/propose-gateway_test.sh

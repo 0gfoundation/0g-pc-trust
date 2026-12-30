@@ -4,6 +4,9 @@
 #
 # The signing key (REGISTRY_PUBLISHER_KEY) becomes the publisher and pays for the
 # transaction; GUARDIAN is a different party's address (see README, Permissions).
+# Where roles.json names an environment's roles, both must be the ones it names: only
+# the guardian can move the guardian role, so a mistyped GUARDIAN leaves a contract
+# that nobody but its publisher can revoke in.
 # An environment that already has a deployment is refused unless REPLACE=1, which
 # ends the current deployment where the new one starts (README, Not upgradeable).
 #
@@ -23,6 +26,11 @@ is_address "$GUARDIAN" || die "guardian '$GUARDIAN' is not an address"
 [ -z "$ADOPT" ] || is_address "$ADOPT" || die "ADOPT '$ADOPT' is not an address"
 setup "$ENV"
 [ "${GUARDIAN,,}" != "${SIGNER,,}" ] || die "the guardian must not be the publisher: it exists to revoke what a stolen publisher key publishes"
+# role NAME: the address roles.json gives ENV's role, or empty.
+role() { jq -r --arg e "$ENV" --arg r "$1" '.[$e][$r] // empty' "$ROLES"; }
+WANT_PUB=$(role publisher) WANT_GUA=$(role guardian)
+[ -z "$WANT_PUB" ] || [ "${WANT_PUB,,}" = "${SIGNER,,}" ] || die "$ENV's publisher must be $WANT_PUB (roles.json), but the signing key is $SIGNER's"
+[ -z "$WANT_GUA" ] || [ "${WANT_GUA,,}" = "${GUARDIAN,,}" ] || die "$ENV's guardian must be $WANT_GUA (roles.json), not $GUARDIAN"
 
 PREV=$(current "$ENV")
 if [ -n "$PREV" ] && [ "${REPLACE:-}" != 1 ]; then
