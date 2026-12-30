@@ -452,6 +452,15 @@ again, nor when a replacement deployment receives it: staging's
 `release-2026.12.03.1`, whose image predates attestation, stays approved. Changing
 the policy is a pull request like any other.
 
+The policy's `exempt` lets one image of ours without provenance through in one record,
+each entry naming the environment, the record's digest and the image, and saying why. It
+is for versions already in service when an environment's registry was first deployed,
+which must be listed (0g-pc-e2ee `protocol/GATEWAY-EVIDENCE.md` §8, Backfilled records)
+and may have been built before images were attested: rebuilding one gives another image,
+not proof of the one that runs. The summary shows such an image as unproven. An entry
+does nothing once its record is published: delete it then. Nothing else is exempt: a new
+version is built by the workflows, and has provenance.
+
 This proves which workflow built an image, from which commit, on a GitHub-hosted
 runner. It still trusts GitHub Actions to have built what it signed (the images are
 not reproducible) and the image repository's `main` to hold only reviewed code.

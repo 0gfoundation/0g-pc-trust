@@ -156,7 +156,9 @@ publishes it; the real deploy then finds it in force and creates the CVM.
 3. **Its images are ours or reviewed.** `registry-check` checks each image against
    `provenance.json` automatically: ours must have SLSA build provenance from
    0g-pc-e2ee's release workflows on `main`; third parties' must be pinned by digest and
-   are listed for a person to look at.
+   are listed for a person to look at. An image the policy exempts is listed as unproven:
+   the pull request says why, and what is known of its origin
+   ([Build provenance](../contracts/README.md#build-provenance)).
 4. **`allowed_envs` is accounted for.** Every variable in it appears in the description
    with what it changes.
 5. **Nothing else changed unexplained.** The rest of the file is the platform's: the KMS,
@@ -436,3 +438,7 @@ registry's first deployment is judged by the records published afterwards for wh
 already running, so whatever is in service then must be listed, or its certificates stop
 verifying. `registry records` publishes the list when the deployment's pull request
 (`contracts/deployments.json`) is merged.
+
+`release-2026.11.30.1` and `release-2026.12.03.1`, in service on the standby sides, were
+built before images were attested, so `provenance.json` exempts them. Once all three
+gateway records are published, delete its two `exempt` entries.
