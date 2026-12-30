@@ -2,6 +2,8 @@
   "records": [
     {"kind": "OS_IMAGE", "version": "dstack-0.6.5", "file": "os-image/dstack-0.6.5.json"},
     {"kind": "OS_IMAGE", "version": "dstack-0.6.5-two-pass", "file": "os-image/dstack-0.6.5-two-pass.json"},
+    {"kind": "GATEWAY", "version": "release-2026.11.30.1", "file": "gateway/release-2026.11.30.1-777e1dadfd50.json"},
+    {"kind": "GATEWAY", "version": "release-2026.12.03.1", "file": "gateway/release-2026.12.03.1-3f1c01325768.json"},
     {"kind": "GATEWAY", "version": "release-2026.12.18.1", "file": "gateway/release-2026.12.18.1-1e7746d13890.json"}
   ]
 }

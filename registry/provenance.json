@@ -15,7 +15,13 @@
     "",
     "Records approved before this existed (staging's release-2026.12.03.1, whose gateway",
     "image predates attestation) are not checked again, nor when a replacement",
-    "deployment receives them."
+    "deployment receives them.",
+    "",
+    "`exempt` lets through an image of ours that has no provenance, in one record: that",
+    "environment, that digest (the compose hash), that image, and nothing else. It is for",
+    "versions already in service when an environment's registry was first deployed, built",
+    "before images were attested. An entry does nothing once its record is published (a",
+    "published record is not checked again): delete it then."
   ],
   "owned": "ghcr.io/0gfoundation/",
   "images": [
@@ -24,6 +30,20 @@
       "repo": "0gfoundation/0g-pc-e2ee",
       "workflows": [".github/workflows/docker.yml", ".github/workflows/release.yml"],
       "branch": "main"
+    }
+  ],
+  "exempt": [
+    {
+      "environment": "mainnet",
+      "digest": "0x777e1dadfd50e1adc6e725ad729530c69bb61155111e00926326682078e99e13",
+      "image": "ghcr.io/0gfoundation/0g-pc-e2ee-gateway@sha256:963c0fd66e3b31f9dc232f8281bbd0d02fbe707f3ccb968dca22cfba25757f81",
+      "why": "release-2026.11.30.1, in service on side c before mainnet's registry; built before images were attested"
+    },
+    {
+      "environment": "mainnet",
+      "digest": "0x3f1c0132576848e2a482ff609b88029adf4b48bc121924cdf10a9d166429c09d",
+      "image": "ghcr.io/0gfoundation/0g-pc-e2ee-gateway@sha256:4f957153fceaf0338ac6b0941cd3e0189adb301512c28dd80ed5b60926c6c9d1",
+      "why": "release-2026.12.03.1, in service on side b before mainnet's registry; built before images were attested"
     }
   ]
 }
