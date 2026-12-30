@@ -15,7 +15,7 @@ the record to the chain. Nothing is published by hand.
 ```
 registry/
 ├── provenance.json         which code the gateway's own images must be built from
-└── <environment>/          staging; mainnet once its registry is deployed
+└── <environment>/          staging, mainnet
     ├── records.json        the manifest: every record in service now
     ├── os-image/…          OS_IMAGE files
     ├── gateway/…           GATEWAY files
@@ -430,3 +430,9 @@ mainnet has no registry deployment yet
 ([Operating a registry](../contracts/README.md#operating-a-registry)). Until it has one,
 mainnet's certificates are judged by the stand-in rule: the gateway compose must be a
 published release, the OS image on pcverify's list.
+
+Its manifest is listed before the deployment on purpose. A certificate issued before a
+registry's first deployment is judged by the records published afterwards for what was
+already running, so whatever is in service then must be listed, or its certificates stop
+verifying. `registry records` publishes the list when the deployment's pull request
+(`contracts/deployments.json`) is merged.
