@@ -62,8 +62,8 @@ merge it. What checks a single person's merge is that it is public (the pull req
 the record's `reviewURI`, on chain) and that the guardian, held by someone else, can
 revoke what it published.
 
-For mainnet, merging is not the last step: the workflow then waits for someone else to
-approve the run before it publishes or retires anything
+An environment can also be set to wait, after the merge, for someone else to approve the
+run before it publishes or retires anything
 ([The GitHub environments](../contracts/README.md#the-github-environments)).
 
 ## The pull request description

@@ -320,18 +320,20 @@ The optional variable `REGISTRY_RPC_URL` overrides the chain's public endpoint; 
 mainnet it is `REGISTRY_RPC_URL_MAINNET`, so that one set for the whole repository, which
 the check and the watch need, is never used on the other chain.
 
-`registry-mainnet` also needs protection rules, set in the repository's settings:
+`registry-mainnet` also has protection rules, set in the repository's settings:
 
-- **Required reviewers**, with self-review prevented. `main` takes a pull request
-  without an approving review, so without this one person could make a version trusted
-  on mainnet alone.
-- **Deployment branches: `main` only.** Otherwise a workflow edited on any branch could
-  read the key.
+- **Deployment branches: `main` only**, required. Otherwise a workflow edited on any
+  branch could read the key.
+- **Required reviewers**, optional. `main` takes a pull request without an approving
+  review, so without this one person with write access can make a version trusted on
+  mainnet alone, as on staging. With it (and self-review prevented), a merged change to
+  mainnet's records, or a deployment, waits under Actions for someone else's approval.
+  It can be turned on at any time; nothing here changes.
 
-Create it, with these rules, before a workflow first names it: GitHub creates a missing
-environment by itself, with no rules. A merged change to mainnet's records then waits,
-under Actions, for that approval. `registry records` runs apply only for the environments
-a push concerns ([`ops/affected.sh`](ops/affected.sh)), so staging's changes ask for none.
+Create the environment before a workflow first names it: GitHub creates a missing one by
+itself, with no rules. `registry records` runs apply only for the environments a push
+concerns ([`ops/affected.sh`](ops/affected.sh)), so with reviewers set on one, another's
+changes ask for no approval.
 A run approved after `main`'s records for that environment changed again applies nothing
 ([`ops/superseded.sh`](ops/superseded.sh)): the later push's run does.
 
