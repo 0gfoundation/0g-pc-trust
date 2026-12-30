@@ -404,7 +404,10 @@ by the router's configuration.
 **Which versions can have a record.** A `tool-server` image built from
 [`5ad8a93`](https://github.com/0gfoundation/0g-tool-server/commit/5ad8a93a0615da966590bcd16ca5cb779c23d396)
 or later. An earlier one takes Exa's address, a proxy and the root certificates from its
-environment, which fails check 5 below, even where its provenance verifies.
+environment, which fails check 5 below, even where its provenance verifies. The first
+`tool-shell` image published is from a later commit,
+[`34ad86f`](https://github.com/0gfoundation/0g-tool-server/commit/34ad86ff33e44902f74d90f8c7b8f22461406802),
+so the command in check 2 serves both.
 
 **The file**, `provider-tool/tool-<hash>.json`: the CVM's `app-compose.json`, byte for byte.
 `<hash>` is the first 8 hex digits of the compose hash; use the same `tool-<hash>` as the
@@ -418,27 +421,34 @@ InferenceServing contract.
    machine to a router only once its record is in force in that router's environment: a
    machine that serves both staging and mainnet needs a record in each.
 2. **Its images are ours.** Each is pinned by digest. `registry-check` checks the images of
-   `GATEWAY` records only, so check these by hand, once per image:
+   `GATEWAY` records only, so check these by hand, once with each image as the compose
+   pins it:
 
    ```sh
-   gh attestation verify oci://ghcr.io/0gfoundation/0g-tool-server/tool-server@sha256:… \
+   image=tool-shell@sha256:…   # then tool-server@sha256:…
+   commit=$(gh attestation verify "oci://ghcr.io/0gfoundation/0g-tool-server/$image" \
      --repo 0gfoundation/0g-tool-server \
      --signer-workflow 0gfoundation/0g-tool-server/.github/workflows/ci.yml \
      --source-ref refs/heads/main --deny-self-hosted-runners \
-     --format json --jq '.[0].verificationResult.signature.certificate.sourceRepositoryDigest'
+     --format json --jq '.[0].verificationResult.signature.certificate.sourceRepositoryDigest')
+   echo "$commit"
+   gh api "repos/0gfoundation/0g-tool-server/compare/5ad8a93a0615da966590bcd16ca5cb779c23d396...$commit" \
+     --jq .status | grep -xE 'ahead|identical'
    ```
 
-   It must exit 0. It prints the commit the image was built from: that is the code to
-   review. No starting commit is needed for that to hold, unlike a TeeTLS line's: every
-   version of this workflow so far publishes only on a push to `main`, and builds the
-   commit pushed. If the workflow has changed since `5ad8a93`, check that this still holds.
-
-   `tool-shell` has no published image yet. Its name and workflow are to be confirmed here
-   when it has one; until then no compose can pass this check.
+   Each time it must print `ahead` or `identical` and exit 0. The commit printed first is
+   the one the image was built from: that is the code to review. The comparison is for the
+   code, which must not be older than `5ad8a93` (above). The provenance needs no starting
+   commit, unlike a TeeTLS line's: every version of this workflow up to `34ad86f` publishes
+   only on a push to `main`, and builds the commit pushed. If the workflow has changed
+   since `34ad86f`, check that this still holds.
 3. **The containers are exactly `tool-shell` and `tool-server`**, each running the image of
    that name, and neither changes `command` or `entrypoint`. Only `tool-shell` maps a port
-   (`3080:3080`) and mounts `dstack.sock`. Neither uses the host's network. The description
-   lists everything else the compose sets on them, `healthcheck` and volumes included.
+   (`3080:3080`) and mounts `dstack.sock`; nothing else of the host is mounted in either, by
+   a volume's `driver_opts` included. Neither is `privileged`, is given a capability or a
+   device, turns off a protection with `security_opt`, or joins a namespace of the host or
+   of another container (`network_mode`, `pid`, `ipc` and the like). The description lists
+   everything else the compose sets on them, `healthcheck` and volumes included.
 4. **`allowed_envs` is exactly `EXA_API_KEY`, `TOOL_TOKEN_STAGING` and
    `TOOL_TOKEN_MAINNET`.** `EXA_API_KEY` is passed only to `tool-server`, the two tokens only
    to `tool-shell`, and the compose sets no other environment variable and has no `env_file`.
@@ -453,8 +463,8 @@ InferenceServing contract.
    3080 and 8090 (8090 is dstack's guest agent). `public_tcbinfo` is `true`: without it the
    quote endpoint cannot give the app-compose. `public_logs` is `false`. `runner` is
    `docker-compose`.
-7. **No scripts.** `pre_launch_script` and `bash_script` are absent or
-   empty. `init_script` is empty, or holds exactly the one script Phala Cloud adds: the
+7. **No scripts.** `pre_launch_script` and `bash_script` are absent or empty.
+   `init_script` is absent or empty, or holds exactly the one script Phala Cloud adds: the
    rule, its hash and the command that prints it are in check 5 of
    [TeeTLS line](#teetls-line-provider_teetls_compose).
 8. **The OS image** is a `PROVIDER_OS_IMAGE` record in force.
