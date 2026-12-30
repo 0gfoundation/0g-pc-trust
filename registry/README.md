@@ -21,7 +21,8 @@ registry/
     ├── gateway/…           GATEWAY files
     ├── provider-os-image/… PROVIDER_OS_IMAGE files
     ├── provider/<operator>/<deployment>-<hash>.json   PROVIDER_COMPOSE files
-    └── provider-teetls/<line>-<hash>.json             PROVIDER_TEETLS_COMPOSE files
+    ├── provider-teetls/<line>-<hash>.json             PROVIDER_TEETLS_COMPOSE files
+    └── provider-tool/tool-<hash>.json                 PROVIDER_TOOL_COMPOSE files
 ```
 
 Each line of `records.json` is one record:
@@ -32,6 +33,7 @@ Each line of `records.json` is one record:
 {"kind": "PROVIDER_COMPOSE", "version": "glm-5.3-26314ed0", "file": "provider/0g-foundation/glm-5.3-26314ed0.json", "provider": "0x…"}
 {"kind": "PROVIDER_OS_IMAGE", "version": "dstack-nvidia-0.5.15", "file": "provider-os-image/dstack-nvidia-0.5.15.json"}
 {"kind": "PROVIDER_TEETLS_COMPOSE", "version": "<line>-<hash>", "file": "provider-teetls/<line>-<hash>.json"}
+{"kind": "PROVIDER_TOOL_COMPOSE", "version": "tool-<hash>", "file": "provider-tool/tool-<hash>.json"}
 ```
 
 - **What decides trust** is the file's content (its digest is computed from it, never
@@ -384,12 +386,106 @@ that record is in force. `-teetls` is off by default, and needs `-provider-enfor
 record here changes nothing the gateway does. The line's address comes from the router
 alone, and is not in the record. `pcverify` does not check a line yet.
 
+## Tool machine (`PROVIDER_TOOL_COMPOSE`)
+
+The compose of a tool machine
+([0g-tool-server](https://github.com/0gfoundation/0g-tool-server)): a CVM that runs the
+tools a model may call, web search for now. Two containers run in it. `tool-shell` is the
+only one reachable from outside: it opens sealed requests, and seals and signs the results.
+`tool-server` redacts the query and sends it to Exa. What the record approves, and why it
+is a kind of its own, is in
+[contracts/README.md](../contracts/README.md#what-a-provider_tool_compose-record-approves).
+Proposed by the provider admin.
+
+**The record approves only the code. It does not show that 0G runs the machine.** Anyone
+can boot an approved compose, and its quote passes. Which machine a gateway uses is decided
+by the router's configuration.
+
+**Which versions can have a record.** A `tool-server` image built from
+[`5ad8a93`](https://github.com/0gfoundation/0g-tool-server/commit/5ad8a93a0615da966590bcd16ca5cb779c23d396)
+or later. An earlier one takes Exa's address, a proxy and the root certificates from its
+environment, which fails check 5 below, even where its provenance verifies.
+
+**The file**, `provider-tool/tool-<hash>.json`: the CVM's `app-compose.json`, byte for byte.
+`<hash>` is the first 8 hex digits of the compose hash; use the same `tool-<hash>` as the
+`version`. The record has no `provider`: a tool machine has no account in the
+InferenceServing contract.
+
+**Checked before merging:**
+
+1. **The file is what runs.** The machine is created first, then checked, then its record
+   is proposed: the file's SHA-256 is the compose hash in the machine's quote. Add the
+   machine to a router only once its record is in force in that router's environment: a
+   machine that serves both staging and mainnet needs a record in each.
+2. **Its images are ours.** Each is pinned by digest. `registry-check` checks the images of
+   `GATEWAY` records only, so check these by hand, once per image:
+
+   ```sh
+   gh attestation verify oci://ghcr.io/0gfoundation/0g-tool-server/tool-server@sha256:… \
+     --repo 0gfoundation/0g-tool-server \
+     --signer-workflow 0gfoundation/0g-tool-server/.github/workflows/ci.yml \
+     --source-ref refs/heads/main --deny-self-hosted-runners \
+     --format json --jq '.[0].verificationResult.signature.certificate.sourceRepositoryDigest'
+   ```
+
+   It must exit 0. It prints the commit the image was built from: that is the code to
+   review. No starting commit is needed for that to hold, unlike a TeeTLS line's: every
+   version of this workflow so far publishes only on a push to `main`, and builds the
+   commit pushed. If the workflow has changed since `5ad8a93`, check that this still holds.
+
+   `tool-shell` has no published image yet. Its name and workflow are to be confirmed here
+   when it has one; until then no compose can pass this check.
+3. **The containers are exactly `tool-shell` and `tool-server`**, each running the image of
+   that name, and neither changes `command` or `entrypoint`. Only `tool-shell` maps a port
+   (`3080:3080`) and mounts `dstack.sock`. Neither uses the host's network. The description
+   lists everything else the compose sets on them, `healthcheck` and volumes included.
+4. **`allowed_envs` is exactly `EXA_API_KEY`, `TOOL_TOKEN_STAGING` and
+   `TOOL_TOKEN_MAINNET`.** `EXA_API_KEY` is passed only to `tool-server`, the two tokens only
+   to `tool-shell`, and the compose sets no other environment variable and has no `env_file`.
+5. **Queries go only to Exa.** In the code of the commit check 2 prints, Exa's address is
+   built in, over HTTPS; no proxy variable is read; and the certificate is verified, against
+   the root certificates in the image. Nothing the compose mounts replaces a file of the
+   image. Before that, `tool-shell` hands the opened, unredacted request to `tool-server`
+   over plain HTTP, and it must not leave the CVM: the address, `http://tool-server:8080`, is
+   built into the `tool-shell` image, and nothing in the compose (`extra_hosts`, `dns`,
+   `links`, a network alias, an external network) can point that name elsewhere.
+6. **The platform's settings.** `port_policy` has `restrict_mode: true` and exactly the ports
+   3080 and 8090 (8090 is dstack's guest agent). `public_tcbinfo` is `true`: without it the
+   quote endpoint cannot give the app-compose. `public_logs` is `false`. `runner` is
+   `docker-compose`.
+7. **No scripts.** `pre_launch_script` and `bash_script` are absent or
+   empty. `init_script` is empty, or holds exactly the one script Phala Cloud adds: the
+   rule, its hash and the command that prints it are in check 5 of
+   [TeeTLS line](#teetls-line-provider_teetls_compose).
+8. **The OS image** is a `PROVIDER_OS_IMAGE` record in force.
+
+**The description also states** what the checks above do not settle:
+
+- **the KMS**: its root public key, as for a `PROVIDER_COMPOSE`. The key the machine signs
+  its results with comes from it. The key requests are sealed to does not: it is made at
+  random inside the CVM at each start;
+- **every other field** of the file, or, for a new version, those that differ from the
+  newest record of this kind;
+- **what in the file reads `/dstack/user_config`**, if anything. The host supplies it, and
+  the compose hash does not cover it.
+
+**What needs a new record.** Any change to the app-compose: a new image, a new variable, or a
+move to a cluster with another KMS, whose identity is in the file. Another machine with the
+same app-compose, or the same one created again, needs none. Do not retire a record before
+the version that replaces it has proved stable: a retired one is never approved again, so
+there would be no going back to that exact compose.
+
+**Where it is read: not yet.** No gateway reads this kind, so a record here changes nothing
+the gateway does. `registry-check` does not make the checks above, and `pcverify` does not
+check a tool machine.
+
 ## Provider OS image (`PROVIDER_OS_IMAGE`)
 
-The guest OS a provider CVM (a broker's or a TeeTLS line's) may boot: a list of its own,
-apart from `OS_IMAGE`, so that what providers run never widens what the gateway may boot
-(contracts/README.md, Which kind a new thing gets). Proposed by the provider admin, when
-a provider is to run an image the list lacks, and by us as dstack versions are adopted.
+The guest OS a provider CVM (a broker's, a TeeTLS line's or a tool machine's) may boot: a
+list of its own, apart from `OS_IMAGE`, so that what providers run never widens what the
+gateway may boot (contracts/README.md, Which kind a new thing gets). Proposed by the
+provider admin, when a provider is to run an image the list lacks, and by us as dstack
+versions are adopted.
 
 **The file**, `provider-os-image/<image>.json`, has the fields of an `OS_IMAGE` file. An
 image on both lists has two files with the same content, and two records.
@@ -403,9 +499,9 @@ id `registry-check` lists for the file. Before the environment has a registry, n
 that has: the id does not depend on the environment.
 
 **What it approves**: that a provider on this image can be sealed to, as far as the OS
-goes. Nothing about what runs on it: that is the provider's `PROVIDER_COMPOSE` record, or
-the TeeTLS line's `PROVIDER_TEETLS_COMPOSE` one. Retire an image once no provider routed
-to runs it.
+goes. Nothing about what runs on it: that is the provider's `PROVIDER_COMPOSE` record, the
+TeeTLS line's `PROVIDER_TEETLS_COMPOSE` one, or the tool machine's `PROVIDER_TOOL_COMPOSE`
+one. Retire an image once no provider routed to runs it.
 
 **Where it is read.** By the gateway (hop 3) and `pcverify -provider`, in every
 environment whose registry they are built with (0g-pc-e2ee

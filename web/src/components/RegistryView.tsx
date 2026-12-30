@@ -359,6 +359,7 @@ const KIND_TEXT: Record<number, string> = {
   2: 'The deployments providers run (each an app-compose.json), and the providers each is approved for, one record per provider. The gateway checks it before it sends the provider any request.',
   3: 'The OS a provider’s machine may boot, by its measurements, which the gateway checks before it sends the provider any request.',
   4: '0G’s own forwarders (each an app-compose.json), which pass requests on to an outside vendor over HTTPS. The forwarder runs in a TEE; the vendor does not, and reads what it is sent. 0G decides which vendors may be used, in a contract the forwarder’s review links.',
+  5: 'The machines that run tools such as web search (each an app-compose.json). The machine opens the sealed request and redacts the query in a TEE, then sends the redacted query to Exa, an outside search service that is not in a TEE. Redaction can miss something sensitive. A record approves the code; it does not say who runs a machine.',
 }
 
 /** What a record is called in a list: its version, and for provider code the provider, since many share a version. */

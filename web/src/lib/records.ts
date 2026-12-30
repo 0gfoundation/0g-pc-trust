@@ -11,7 +11,7 @@ import {
   type Hex,
 } from 'viem'
 
-export const KINDS = ['GATEWAY', 'OS_IMAGE', 'PROVIDER_COMPOSE', 'PROVIDER_OS_IMAGE', 'PROVIDER_TEETLS_COMPOSE'] as const
+export const KINDS = ['GATEWAY', 'OS_IMAGE', 'PROVIDER_COMPOSE', 'PROVIDER_OS_IMAGE', 'PROVIDER_TEETLS_COMPOSE', 'PROVIDER_TOOL_COMPOSE'] as const
 export type KindName = (typeof KINDS)[number]
 
 export function kindName(kind: number): string {
@@ -25,6 +25,7 @@ export const KIND_LABEL: Record<KindName, string> = {
   PROVIDER_COMPOSE: 'Provider code',
   PROVIDER_OS_IMAGE: 'Provider OS image',
   PROVIDER_TEETLS_COMPOSE: 'TeeTLS provider code',
+  PROVIDER_TOOL_COMPOSE: 'Tool provider code',
 }
 
 export function kindLabel(kind: number): string {
@@ -50,9 +51,9 @@ export function isOSKind(kind: number): boolean {
   return kind === 1 || kind === 3
 }
 
-/** GATEWAY, PROVIDER_COMPOSE and PROVIDER_TEETLS_COMPOSE: a deployment, by its app-compose.json. */
+/** GATEWAY, PROVIDER_COMPOSE, PROVIDER_TEETLS_COMPOSE and PROVIDER_TOOL_COMPOSE: a deployment, by its app-compose.json. */
 export function isCodeKind(kind: number): boolean {
-  return kind === 0 || kind === 2 || kind === 4
+  return kind === 0 || kind === 2 || kind === 4 || kind === 5
 }
 
 /**
@@ -162,13 +163,15 @@ export interface RecordSection<T> {
 /** Whose records each kind is, and the order they are shown in. */
 const SECTIONS = [
   { title: 'Gateway', kinds: [0, 1] },
-  { title: 'Provider', kinds: [3, 2, 4] },
+  { title: 'Provider', kinds: [3, 2, 4, 5] },
 ]
 
 /** What each kind is called under its section's heading, which already says whose it is. */
 export function kindInSection(kind: number): string {
   if (isOSKind(kind)) return 'OS image'
-  return kind === 4 ? 'TeeTLS code' : isCodeKind(kind) ? 'Code' : kindLabel(kind)
+  if (kind === 4) return 'TeeTLS code'
+  if (kind === 5) return 'Tool code'
+  return isCodeKind(kind) ? 'Code' : kindLabel(kind)
 }
 
 /** The provider a PROVIDER_COMPOSE scope names: its ABI-encoded address. */
@@ -195,9 +198,9 @@ function byKey<T>(items: T[], key: (x: T) => string): Map<string, T[]> {
 
 /**
  * Records by what they approve: our side (the gateway's code, the OS image), then the
- * providers' (their OS image, their code, the TeeTLS lines' code), so the versions of
- * one thing sit together however publishing interleaved them; a kind this page does not
- * know comes last.
+ * providers' (their OS image, their code, the TeeTLS lines' code, the tool machines'
+ * code), so the versions of one thing sit together however publishing interleaved them;
+ * a kind this page does not know comes last.
  * In each group the newest comes first, and retired or revoked ones fold (foldRecords).
  * A section or kind with no record is left out.
  */

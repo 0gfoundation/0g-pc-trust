@@ -25,6 +25,7 @@ approved deployment:
 | Provider deployment | the provider CVM's compose hash, defined the same way |
 | Provider OS image | the same OS measurement, of the provider CVMs: a list of its own |
 | TeeTLS line | the compose hash of a forwarder 0G runs, defined the same way: a list of its own, because the model behind it does not run in a TEE (see [what you still trust](#what-you-still-trust)). No gateway in service reads this list yet |
+| Tool machine | the compose hash of a machine that runs tools (web search), defined the same way: a list of its own, because it runs no model and sends a redacted query to an outside search service (see [what you still trust](#what-you-still-trust)). It approves the code, not who runs the machine. No gateway reads this list yet |
 
 Each entry links to its original (the app-compose or measurement file) and its
 review report. Entries are append-only. The blocks that mark an entry's lifecycle
@@ -138,6 +139,14 @@ given connection-time guarantees without running verification code.
   writes the answer, in plaintext, on machines nothing attests. Which vendors may be
   used is 0G's choice, public in a contract the forwarder reads (through RPC nodes it
   trusts, as the gateway does its own). The registry entry covers only the forwarder's code.
+- **For web search on a tool machine: the redaction, and Exa.** No tool machine is in
+  service yet, and nothing here describes a search made any other way. The machine that
+  runs the tool opens the request and redacts the query inside a TEE, then sends the
+  redacted query to Exa, an outside search service, on machines nothing attests. Exa
+  receives that query, not the conversation. But the query is written from the
+  conversation, and redaction does not remove everything sensitive, so Exa may still read
+  some of it. Exa also chooses the results, which the model reads. The registry entry
+  covers only the machine's code, not who runs it; no gateway reads these entries yet.
 - **The verification code you run**: `pcverify` is open source and is built from
   source at a pinned commit (the website names the commit behind every result);
   it has no signed releases yet. The Node SDK is a prototype, also built from
