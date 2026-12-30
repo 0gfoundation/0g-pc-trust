@@ -298,7 +298,6 @@ Both registries are operated from GitHub Actions. mainnet has no deployment yet.
 | --- | --- | --- |
 | `registry deploy` | by hand: deploys the contract for one environment and opens a pull request adding it to `deployments.json` | [`ops/deploy.sh`](ops/deploy.sh) |
 | `registry records` | on every pull request and push to `main` touching [`../registry/`](../registry): publishes and retires records as the manifests say | [`ops/sync.sh`](ops/sync.sh) |
-| `registry watch` | every hour: opens an issue when a registry holds a record no manifest ever listed, or otherwise disagrees with its manifest | [`ops/watch.sh`](ops/watch.sh) |
 
 The guardian is an address given at deployment, held by someone else and never by CI: it
 is what can still revoke if the CI-held publisher key is stolen. `deploy.sh` refuses a
@@ -318,7 +317,7 @@ Each environment needs a GitHub environment named `registry-<environment>` holdi
 the secret `REGISTRY_PUBLISHER_KEY`: that environment's publisher key, which also pays for gas.
 The optional variable `REGISTRY_RPC_URL` overrides the chain's public endpoint; for
 mainnet it is `REGISTRY_RPC_URL_MAINNET`, so that one set for the whole repository, which
-the check and the watch need, is never used on the other chain.
+the check on a pull request needs, is never used on the other chain.
 
 `registry-mainnet` also has protection rules, set in the repository's settings:
 
