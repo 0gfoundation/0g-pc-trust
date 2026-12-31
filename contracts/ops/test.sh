@@ -674,7 +674,7 @@ out=$(sync apply 2>/dev/null) && grep -qF "| \`${TLS_ID:0:10}…\` | 4 | line-a 
 # empty scope, and its own record. One compose approved as a provider's, a TeeTLS line's
 # and a tool machine's is three records: none of them stands in for another.
 mkdir -p "$SD/provider-tool"
-gw tool >"$SD/provider-tool/tool-a.json"
+gw 5 >"$SD/provider-tool/tool-a.json"
 cp "$SD/records.json" "$WORK/before-tool.json"
 jq '.records += [{"kind":"PROVIDER_TOOL_COMPOSE","version":"tool-a","file":"provider-tool/tool-a.json"}]' "$WORK/before-tool.json" >"$SD/records.json"
 cp "$SD/records.json" "$WORK/tool.json"
