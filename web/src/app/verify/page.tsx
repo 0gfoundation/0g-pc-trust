@@ -186,10 +186,6 @@ export default function VerifyPage() {
           Marking a version compromised can also name a past block from which it was not to be trusted. All of it is on
           chain.
         </Faq>
-        <Faq q="Why does mainnet have no registry contract?">
-          The registry is exercised on staging first. Until it is deployed on mainnet, the code version must exactly match a
-          published release of 0g-pc-e2ee, and the OS image must be on pcverify&apos;s list.
-        </Faq>
         <Faq q="How often are the results updated?">
           Evidence is archived every 15 minutes and re-checked here every hour. A certificate&apos;s page also reads its
           approvals from the chain when you open it. <Link href="/check/">Check a connection</Link> uses the same results.

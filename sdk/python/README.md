@@ -86,10 +86,10 @@ pc-gateway-verify router-api.0g.ai    # the same check, from a shell (or python 
 verifier given its `env`). Any other host, plain `http`, and an `sni_hostname`
 extension naming another host are refused before connecting.
 
-**Mainnet needs `releases` for now.** Until mainnet has a registry, V6 compares the
-gateway's compose with the published releases, and this prototype does not read that
-list (from GitHub) itself. Give the verifier the approved composes, or every mainnet
-check is incomplete and every request refused:
+**`releases` is only for an environment with no registry deployment**; there is none
+today. V6 there compares the gateway's compose with the published releases, and this
+prototype does not read that list (from GitHub) itself. Give the verifier the approved
+composes, or every check is incomplete and every request refused:
 
 ```python
 from pc_gateway_verify import GatewayVerifier, Release
@@ -206,8 +206,8 @@ them:
 | `src/pc_gateway_verify/dstack/pins/osimages.json` | 0g-pc-e2ee `client/evidence/osimages.json` at web.yml's `PCVERIFY_REF` | `python scripts/sync_pins.py`; `tests/test_pins.py` |
 | `DOMAIN_ENVIRONMENTS` (`src/pc_gateway_verify/gateway/domains.py`) | [`web/src/lib/domains.json`](../../web/src/lib/domains.json) | `tests/test_pins.py` |
 
-`osimages.json` is the stand-in for mainnet, which has no registry yet; it goes away
-when mainnet gets one.
+`osimages.json` is the stand-in for an environment with no registry deployment. There is
+none today.
 
 ## Tests
 
@@ -246,9 +246,8 @@ evidence format and needs its own adapter.
 
 ## Prototype limits
 
-- **The mainnet release list is not read** (see above): pass `releases`. The Node
-  SDK reads it from GitHub; this one will not before mainnet has a registry, which
-  makes the list unnecessary.
+- **The published release list is not read** (see above): pass `releases` for an
+  environment with no registry deployment. The Node SDK reads it from GitHub.
 - **Timestamps** (§5.4, archive mode only) are not cryptographically verified: the
   vector test reads a Sigstore bundle's `integratedTime` once its digest matches. Live
   checks do not use timestamps.

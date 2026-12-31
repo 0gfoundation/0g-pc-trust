@@ -292,11 +292,11 @@ at a released version.
 
 ## Operating a registry
 
-Both registries are operated from GitHub Actions. mainnet has no deployment yet.
+Both registries are operated from GitHub Actions.
 
 | Workflow | Does | Script |
 | --- | --- | --- |
-| `registry deploy` | by hand: deploys the contract for one environment and opens a pull request adding it to `deployments.json` | [`ops/deploy.sh`](ops/deploy.sh) |
+| `registry deploy` | by hand: deploys the contract for one environment and opens a pull request adding it to `deployments.json` and to the SDKs' copies of it | [`ops/deploy.sh`](ops/deploy.sh) |
 | `registry records` | on every pull request and push to `main` touching [`../registry/`](../registry): publishes and retires records as the manifests say | [`ops/sync.sh`](ops/sync.sh) |
 
 The guardian is an address given at deployment, held by someone else and never by CI: it
