@@ -447,8 +447,10 @@ InferenceServing contract.
    (`3080:3080`) and mounts `dstack.sock`; nothing else of the host is mounted in either, by
    a volume's `driver_opts` included. Neither is `privileged`, is given a capability or a
    device, turns off a protection with `security_opt`, or joins a namespace of the host or
-   of another container (`network_mode`, `pid`, `ipc` and the like). The description lists
-   everything else the compose sets on them, `healthcheck` and volumes included.
+   of another container (`network_mode`, `pid`, `ipc` and the like). Nothing they are made
+   from is outside the file, where the hash would not cover it: the compose has no
+   `include`, `extends` or `build`. The description lists everything else the compose sets
+   on them, `healthcheck` and volumes included.
 4. **`allowed_envs` is exactly `EXA_API_KEY`, `TOOL_TOKEN_STAGING` and
    `TOOL_TOKEN_MAINNET`.** `EXA_API_KEY` is passed only to `tool-server`, the two tokens only
    to `tool-shell`, and the compose sets no other environment variable and has no `env_file`.
@@ -456,7 +458,7 @@ InferenceServing contract.
    built in, over HTTPS; no proxy variable is read; and the certificate is verified, against
    the root certificates in the image. Nothing the compose mounts replaces a file of the
    image. Before that, `tool-shell` hands the opened, unredacted request to `tool-server`
-   over plain HTTP, and it must not leave the CVM. Three things keep it in:
+   over plain HTTP, and it must not leave the CVM. Four things keep it in:
    - The address, `http://tool-server:8080`, is built into the `tool-shell` image.
    - `tool-shell` sets exactly `dns: [127.0.0.1]`, and `tool-server` sets no `dns`. While
      `tool-server` is not running (it crashed, or was started without its Exa key), Docker
@@ -464,8 +466,12 @@ InferenceServing contract.
      could send the request anywhere. With this line it asks inside the `tool-shell`
      container, where nothing answers, and the call fails. `tool-shell` looks up no other
      name.
-   - Nothing else in the compose (`extra_hosts`, `links`, a network alias, an external
-     network) points that name elsewhere.
+   - Nothing else in the compose (`extra_hosts`, `links`, a network alias) points that name
+     elsewhere.
+   - Every network is a plain bridge that the compose itself defines, or its default one:
+     none is `external`, has another `driver` or sets `driver_opts`. Another driver, such as
+     `macvlan`, can carry what the two containers say to each other over the machine's own
+     network card.
 6. **The platform's settings.** `port_policy` has `restrict_mode: true` and exactly the ports
    3080 and 8090 (8090 is dstack's guest agent). `public_tcbinfo` is `true`: without it the
    quote endpoint cannot give the app-compose. `public_logs` is `false`. `runner` is
