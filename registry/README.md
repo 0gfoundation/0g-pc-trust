@@ -15,7 +15,7 @@ the record to the chain. Nothing is published by hand.
 ```
 registry/
 ├── provenance.json         which code the gateway's own images must be built from
-└── <environment>/          staging; mainnet once its registry is deployed
+└── <environment>/          staging, mainnet
     ├── records.json        the manifest: every record in service now
     ├── os-image/…          OS_IMAGE files
     ├── gateway/…           GATEWAY files
@@ -63,6 +63,10 @@ The repository's `main` takes changes only through pull requests and requires
 merge it. What checks a single person's merge is that it is public (the pull request is
 the record's `reviewURI`, on chain) and that the guardian, held by someone else, can
 revoke what it published.
+
+An environment can also be set to wait, after the merge, for someone else to approve the
+run before it publishes or retires anything
+([The GitHub environments](../contracts/README.md#the-github-environments)).
 
 ## The pull request description
 
@@ -154,7 +158,9 @@ publishes it; the real deploy then finds it in force and creates the CVM.
 3. **Its images are ours or reviewed.** `registry-check` checks each image against
    `provenance.json` automatically: ours must have SLSA build provenance from
    0g-pc-e2ee's release workflows on `main`; third parties' must be pinned by digest and
-   are listed for a person to look at.
+   are listed for a person to look at. An image the policy exempts is listed as unproven:
+   the pull request says why, and what is known of its origin
+   ([Build provenance](../contracts/README.md#build-provenance)).
 4. **`allowed_envs` is accounted for.** Every variable in it appears in the description
    with what it changes.
 5. **Nothing else changed unexplained.** The rest of the file is the platform's: the KMS,
@@ -528,7 +534,17 @@ it altogether. See [Lifecycle](../contracts/README.md#lifecycle).
 
 ## mainnet
 
-mainnet has no registry deployment yet and is not operated from this repository
-(contracts/README.md, Operating a registry). Until it is, records go to staging only, and
+mainnet has no registry deployment yet
+([Operating a registry](../contracts/README.md#operating-a-registry)). Until it has one,
 mainnet's certificates are judged by the stand-in rule: the gateway compose must be a
 published release, the OS image on pcverify's list.
+
+Its manifest is listed before the deployment on purpose. A certificate issued before a
+registry's first deployment is judged by the records published afterwards for what was
+already running, so whatever is in service then must be listed, or its certificates stop
+verifying. `registry records` publishes the list when the deployment's pull request
+(`contracts/deployments.json`) is merged.
+
+`release-2026.11.30.1` and `release-2026.12.03.1`, in service on the standby sides, were
+built before images were attested, so `provenance.json` exempts them. Once all three
+gateway records are published, delete its two `exempt` entries.

@@ -36,7 +36,7 @@ refuses() {
 }
 nonce() { cast nonce --rpc-url "$RPC_URL" "$PUB"; }
 
-refuses "mainnet is not operated" "$OPS/deploy.sh" mainnet "$GUARD"
+refuses "serves chain 16602, but mainnet is on chain 16661" "$OPS/deploy.sh" mainnet "$GUARD"
 refuses "unknown environment" "$OPS/deploy.sh" devnet "$GUARD"
 refuses "unknown environment" "$OPS/deploy.sh" testnet "$GUARD"
 refuses "is not an address" "$OPS/deploy.sh" staging 0x1234
@@ -510,6 +510,29 @@ out=$(sync check) && grep -q '| v9 |.*| to publish |' <<<"$out" &&
 	ok "check: an image of ours built from main by docker.yml, named with its commit" || bad "provenance: $out"
 with9 "$(ours 9 "$OURS@$(dg b)")"
 refuses "no build provenance from \`$E2EE\` that verifies" sync check
+# exempt ENVIRONMENT RECORD_DIGEST IMAGE: the policy lets IMAGE through in that record.
+POLICY=$REPO/registry/provenance.json
+cp "$POLICY" "$WORK/policy.json"
+exempt() { jq --arg e "$1" --arg d "$2" --arg i "$3" '.exempt = [{environment: $e, digest: $d, image: $i, why: "built before images were attested"}]' "$WORK/policy.json" >"$POLICY"; }
+V9=0x$(sha256sum <"$SD/gateway/v9.json" | cut -c1-64)
+NOPROOF="no build provenance from \`$E2EE\` that verifies"
+exempt staging "$V9" "$OURS@$(dg b)"
+out=$(sync check) && grep -q '| v9 |.*| to publish |' <<<"$out" && grep -qF "| v9 | \`$OURS@$(dg b)\` | **no build provenance, exempt:** built before" <<<"$out" &&
+	ok "check: an exempt image passes in the record the policy names, and is shown as unproven" || bad "exempt: $out"
+exempt mainnet "$V9" "$OURS@$(dg b)"
+refuses "$NOPROOF" sync check
+exempt staging "0x$Z64" "$OURS@$(dg b)"
+refuses "$NOPROOF" sync check
+exempt staging "$V9" "$OURS@$(dg e)"
+refuses "$NOPROOF" sync check
+# One signed by something else has provenance, and it is wrong: exempt or not.
+att "$(dg b)" build.yml "$C1"
+exempt staging "$V9" "$OURS@$(dg b)"
+refuses "not by .github/workflows/docker.yml or .github/workflows/release.yml of" sync check
+rm "$WORK/att/$(dg b).json"
+exempt staging "$V9" "$OURS"
+refuses "an exempt entry needs" sync check
+cp "$WORK/policy.json" "$POLICY"
 att "$(dg c)" build.yml "$C1"
 with9 "$(ours 9 "$OURS@$(dg c)")"
 refuses "not by .github/workflows/docker.yml or .github/workflows/release.yml of" sync check

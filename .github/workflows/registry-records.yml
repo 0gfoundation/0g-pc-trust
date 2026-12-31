@@ -17,13 +17,16 @@ name: registry records
 # The images of a new GATEWAY record must pass registry/provenance.json (apply checks
 # again before publishing).
 #
-# On a push to main: apply, in the GitHub environment registry-<environment>, whose
-# REGISTRY_PUBLISHER_KEY signs. A record is published only if the commit that added
-# its line came through a merged pull request, which becomes its reviewURI; it is
-# retired only if the commit that deleted its line came through a merged pull request
-# labelled registry-retire. Both hold on any branch apply runs on. A change to contracts/deployments.json (a new or replacement deployment)
-# runs apply too, so a new contract receives the records in service at once. Run by
-# hand (from main) to retry after a failure: apply is idempotent.
+# On a push to main: apply, for each environment the push concerns (ops/affected.sh), in
+# the GitHub environment registry-<environment>, whose REGISTRY_PUBLISHER_KEY signs.
+# If that environment requires reviewers, the job waits for one
+# (contracts/README.md, The GitHub environments). A record is published only if the
+# commit that added its line came through a merged pull request, which becomes its
+# reviewURI; it is retired only if the commit that deleted its line came through a
+# merged pull request labelled registry-retire. Both hold on any branch apply runs on.
+# A change to contracts/deployments.json (a new or replacement deployment) runs apply too, so a new contract receives the records in service at once. Run by
+# hand (from main) to retry after a failure, for one environment or all: apply is
+# idempotent.
 
 on:
   pull_request:
@@ -41,6 +44,12 @@ on:
       - "contracts/deployments.json"
       - ".github/workflows/registry-records.yml"
   workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to apply
+        type: choice
+        options: [all, staging, mainnet]
+        default: all
 
 permissions:
   contents: read
@@ -76,23 +85,60 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
-          RPC_URL: ${{ vars.REGISTRY_RPC_URL }}
+          STAGING_RPC_URL: ${{ vars.REGISTRY_RPC_URL }}
+          MAINNET_RPC_URL: ${{ vars.REGISTRY_RPC_URL_MAINNET }}
           # Build provenance of a new GATEWAY record's images (gh attestation verify,
           # and the commit's place on its branch): public data, read-only token.
           GH_TOKEN: ${{ github.token }}
         run: |
           for dir in registry/*/; do
-            contracts/ops/sync.sh "$(basename "$dir")" check
+            env=$(basename "$dir")
+            url=$STAGING_RPC_URL
+            [ "$env" != mainnet ] || url=$MAINNET_RPC_URL
+            RPC_URL=$url contracts/ops/sync.sh "$env" check
           done
 
-  apply:
+  # Which environments to apply: one whose apply waits for an approval must not ask for
+  # it each time another's records change.
+  plan:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      environments: ${{ steps.plan.outputs.environments }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        env:
+          BEFORE: ${{ github.event.before }}
+          PICKED: ${{ inputs.environment }}
+        run: |
+          case "$PICKED" in
+          "") envs=$(contracts/ops/affected.sh "$BEFORE") ;;
+          all) envs=$(contracts/ops/affected.sh) ;;
+          *) envs=$(jq -nc --arg e "$PICKED" '[$e]') ;;
+          esac
+          echo "environments=$envs" >>"$GITHUB_OUTPUT"
+          echo "To apply: \`$envs\`" >>"$GITHUB_STEP_SUMMARY"
+
+  apply:
+    needs: plan
+    if: needs.plan.outputs.environments != '[]'
+    runs-on: ubuntu-latest
     timeout-minutes: 20
-    environment: registry-staging
-    # Shared with registry-deploy.yml: one signer, one nonce sequence.
+    strategy:
+      # One environment failing, or waiting for its approval, does not stop another.
+      fail-fast: false
+      matrix:
+        environment: ${{ fromJSON(needs.plan.outputs.environments) }}
+    environment: registry-${{ matrix.environment }}
+    # Shared with registry-deploy.yml: one signer, one nonce sequence. A run cancelled
+    # while it queued loses nothing: the next one applies the whole manifest.
     concurrency:
-      group: registry-staging
+      group: registry-${{ matrix.environment }}
       cancel-in-progress: false
     permissions:
       contents: read
@@ -105,9 +151,22 @@ jobs:
       - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
         with:
           version: v1.5.1
+      # Approved after main moved on: the later push's run applies main as it is now.
+      - name: Superseded
+        id: superseded
+        env:
+          ENVIRONMENT: ${{ matrix.environment }}
+        run: |
+          stale=$(contracts/ops/superseded.sh "$ENVIRONMENT")
+          echo "stale=$stale" >>"$GITHUB_OUTPUT"
+          if [ "$stale" = true ]; then
+            echo "**Nothing applied:** main's records for $ENVIRONMENT have changed since this run's commit. The later push's run applies them; if there is none left to approve, run this workflow by hand from main." >>"$GITHUB_STEP_SUMMARY"
+          fi
       - name: Apply
+        if: steps.superseded.outputs.stale == 'false'
         env:
           REGISTRY_PUBLISHER_KEY: ${{ secrets.REGISTRY_PUBLISHER_KEY }}
-          RPC_URL: ${{ vars.REGISTRY_RPC_URL }}
+          RPC_URL: ${{ vars[matrix.environment == 'mainnet' && 'REGISTRY_RPC_URL_MAINNET' || 'REGISTRY_RPC_URL'] }}
           GH_TOKEN: ${{ github.token }}
-        run: contracts/ops/sync.sh staging apply
+          ENVIRONMENT: ${{ matrix.environment }}
+        run: contracts/ops/sync.sh "$ENVIRONMENT" apply

@@ -27,6 +27,7 @@
 # has approved yet (registry/provenance.json; README, Build provenance): each image
 # pinned by digest, and each of ours built by the workflow the policy names, from a
 # commit on its branch, on a GitHub-hosted runner. apply does not publish one that fails.
+# The policy's `exempt` names the images let through without it, each in one record.
 #
 # Both read every deployment of the environment. A listed record that was retired or
 # revoked in any of them is an error: it is never approved again. After a guardian
@@ -264,12 +265,18 @@ policy() {
 		and (.images | all(type == "object" and (.name | type == "string") and (.repo | type == "string")
 			and (.branch | type == "string") and (.workflows | type == "array" and length > 0 and all(type == "string"))))' <<<"$POLICY" >/dev/null ||
 		die "$REGISTRY_DIR/provenance.json: needs owned, and images of name, repo, workflows and branch"
+	# Exact values only, so that an entry can never cover more than one image of one record.
+	jq -e '.exempt // [] | type == "array" and all(type == "object" and (.environment | type == "string" and test("^[a-z]+$"))
+			and (.digest | type == "string" and test("^0x[0-9a-f]{64}$"))
+			and (.image | type == "string" and test("^[^@[:space:]]+@sha256:[0-9a-f]{64}$"))
+			and (.why | type == "string" and length > 0))' <<<"$POLICY" >/dev/null ||
+		die "$REGISTRY_DIR/provenance.json: an exempt entry needs environment, digest (0x…), image (name@sha256:…) and why"
 }
 
-# image_provenance IMAGE: prints what IMAGE (NAME@sha256:DIGEST) is; fails, printing
-# why, if it is refused.
+# image_provenance IMAGE RECORD_DIGEST: prints what IMAGE (NAME@sha256:DIGEST) is, in
+# the record of RECORD_DIGEST; fails, printing why, if it is refused.
 image_provenance() {
-	local name digest last p repo branch re out cert commit st
+	local name digest last p repo branch re out cert commit st why
 	[[ "$1" =~ ^([^@[:space:]]+)@(sha256:[0-9a-f]{64})$ ]] || { echo "**not pinned by digest**"; return 1; }
 	name=${BASH_REMATCH[1]} digest=${BASH_REMATCH[2]}
 	last=${name##*/}
@@ -282,6 +289,9 @@ image_provenance() {
 	fi
 	repo=$(jq -r .repo <<<"$p") branch=$(jq -r .branch <<<"$p")
 	if ! out=$(gh attestation verify "oci://$name@$digest" --repo "$repo" --deny-self-hosted-runners --format json 2>/dev/null); then
+		why=$(jq -r --arg e "$ENV" --arg d "$2" --arg i "$name@$digest" \
+			'[.exempt // [] | .[] | select(.environment == $e and .digest == $d and .image == $i)][0].why // empty' <<<"$POLICY")
+		[ -z "$why" ] || { echo "**no build provenance, exempt:** ${why//|/\\|}"; return 0; }
 		echo "**no build provenance from \`$repo\` that verifies:** $(gh attestation verify "oci://$name@$digest" --repo "$repo" --deny-self-hosted-runners 2>&1 >/dev/null | grep . | tail -1)"
 		return 1
 	fi
@@ -343,8 +353,9 @@ compose_images() {
 	echo "$imgs"
 }
 
-# gateway_images VERSION FILE: checks the images of FILE's docker_compose_file, adding a
-# row per image to IMAGES; fails if any is refused, or the compose is.
+# gateway_images VERSION FILE RECORD_DIGEST: checks the images of FILE's
+# docker_compose_file, adding a row per image to IMAGES; fails if any is refused, or the
+# compose is.
 IMAGES=()
 gateway_images() {
 	local compose img v bad=0 out imgs
@@ -360,7 +371,7 @@ gateway_images() {
 	}
 	mapfile -t imgs <<<"$out"
 	for img in "${imgs[@]}"; do
-		v=$(image_provenance "$img") || bad=1
+		v=$(image_provenance "$img" "$3") || bad=1
 		IMAGES+=("| $1 | \`$img\` | $v |")
 	done
 	[ "$bad" = 0 ]
@@ -458,7 +469,7 @@ for row in "${ROWS[@]}"; do
 		else
 			state="published, effective from block $eff"
 		fi
-	elif [ "$kind" = 0 ] && [ -z "$before" ] && ! gateway_images "$version" "$file"; then
+	elif [ "$kind" = 0 ] && [ -z "$before" ] && ! gateway_images "$version" "$file" "$digest"; then
 		state="**refused: the build provenance of its images (below)**" fail=1
 	elif [ -z "$REG" ]; then
 		state="no deployment yet"

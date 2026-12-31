@@ -143,7 +143,7 @@ export default function VerifyPage() {
           <ul className="claims">
             <Claim>That your connection used one of these certificates. For that, check its fingerprint.</Claim>
             <Claim>That no one outside a gateway machine holds a key for the domain. Certificates obtained elsewhere are still valid, such as wildcard *.0g.ai certificates and those issued before archiving began; the Certificates page lists each with its reason. Whoever holds one could terminate TLS for a direct connection without a new certificate appearing.</Claim>
-            <Claim>That every image an approved version runs was built from its published source. Build provenance is checked only for gateway versions approved after it was required: staging&apos;s current version predates it, and mainnet&apos;s stand-in rule does not check it.</Claim>
+            <Claim>That every image an approved version runs was built from its published source. Build provenance is checked before a gateway version is approved, with exceptions: staging&apos;s first version, approved before the check existed, and two mainnet versions built before images carried it, already running before mainnet&apos;s registry. Mainnet&apos;s stand-in rule does not check it.</Claim>
             <Claim>That the published code has no bugs. Publishing makes it reviewable, not flawless.</Claim>
             <Claim>That Intel TDX itself is unbroken. The hardware is what the scheme still trusts.</Claim>
             <Claim>That a browser refuses a revoked certificate. Most do not check; pcverify and this site do.</Claim>

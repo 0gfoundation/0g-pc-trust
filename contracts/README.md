@@ -312,21 +312,49 @@ at a released version.
 
 ## Operating a registry
 
-The **staging** registry is operated from GitHub Actions. mainnet is not operated
-from here: whether its publisher is a multisig is not decided yet.
+Both registries are operated from GitHub Actions. mainnet has no deployment yet.
 
 | Workflow | Does | Script |
 | --- | --- | --- |
 | `registry deploy` | by hand: deploys the contract for one environment and opens a pull request adding it to `deployments.json` | [`ops/deploy.sh`](ops/deploy.sh) |
 | `registry records` | on every pull request and push to `main` touching [`../registry/`](../registry): publishes and retires records as the manifests say | [`ops/sync.sh`](ops/sync.sh) |
 
-Each environment needs a GitHub environment named `registry-<environment>` holding
-the secret `REGISTRY_PUBLISHER_KEY`: that environment's publisher key, which also pays for gas.
-The optional variable `REGISTRY_RPC_URL` overrides the chain's public endpoint. The
-guardian is an address given at deployment, held by someone else and never by CI: it
+The guardian is an address given at deployment, held by someone else and never by CI: it
 is what can still revoke if the CI-held publisher key is stolen. `deploy.sh` refuses a
 guardian equal to the publisher. Revocation is not a workflow: the guardian sends it
 directly.
+
+[`roles.json`](roles.json) names the roles mainnet's contract is deployed with: a plain
+key for each, the publisher's held by GitHub Actions. `deploy.sh` refuses any other
+signing key or guardian for an environment listed there, because a mistyped guardian
+cannot be corrected afterwards: only the guardian can move that role. It is read at
+deployment only; which addresses hold the roles now is on chain. Either can move to a
+multisig later ([Permissions](#permissions)).
+
+### The GitHub environments
+
+Each environment needs a GitHub environment named `registry-<environment>` holding
+the secret `REGISTRY_PUBLISHER_KEY`: that environment's publisher key, which also pays for gas.
+The optional variable `REGISTRY_RPC_URL` overrides the chain's public endpoint; for
+mainnet it is `REGISTRY_RPC_URL_MAINNET`, so that one set for the whole repository, which
+the check on a pull request needs, is never used on the other chain.
+
+`registry-mainnet` also has protection rules, set in the repository's settings:
+
+- **Deployment branches: `main` only**, required. Otherwise a workflow edited on any
+  branch could read the key.
+- **Required reviewers**, optional. `main` takes a pull request without an approving
+  review, so without this one person with write access can make a version trusted on
+  mainnet alone, as on staging. With it (and self-review prevented), a merged change to
+  mainnet's records, or a deployment, waits under Actions for someone else's approval.
+  It can be turned on at any time; nothing here changes.
+
+Create the environment before a workflow first names it: GitHub creates a missing one by
+itself, with no rules. `registry records` runs apply only for the environments a push
+concerns ([`ops/affected.sh`](ops/affected.sh)), so with reviewers set on one, another's
+changes ask for no approval.
+A run approved after `main`'s records for that environment changed again applies nothing
+([`ops/superseded.sh`](ops/superseded.sh)): the later push's run does.
 
 If a deployment fails after the contract was sent (an RPC hiccup while reading it
 back, say), nothing is recorded, and the job summary names the address, which is
@@ -445,6 +473,15 @@ again, nor when a replacement deployment receives it: staging's
 `release-2026.12.03.1`, whose image predates attestation, stays approved. Changing
 the policy is a pull request like any other.
 
+The policy's `exempt` lets one image of ours without provenance through in one record,
+each entry naming the environment, the record's digest and the image, and saying why. It
+is for versions already in service when an environment's registry was first deployed,
+which must be listed (0g-pc-e2ee `protocol/GATEWAY-EVIDENCE.md` §8, Backfilled records)
+and may have been built before images were attested: rebuilding one gives another image,
+not proof of the one that runs. The summary shows such an image as unproven. An entry
+does nothing once its record is published: delete it then. Nothing else is exempt: a new
+version is built by the workflows, and has provenance.
+
 This proves which workflow built an image, from which commit, on a GitHub-hosted
 runner. It still trusts GitHub Actions to have built what it signed (the images are
 not reproducible) and the image repository's `main` to hold only reviewed code.
@@ -479,8 +516,12 @@ every unlisted one in force), prices it at 300k gas a publication and 100k a
 retirement at the gas price of the moment, and sends nothing if the publisher holds
 less. The job summary shows the balance and that estimate on every run that sends.
 
+mainnet's publisher needs little: at 4 gwei the contract is under 0.01 0G and a
+publication under 0.002.
+
 The scripts run anywhere with Foundry, `jq` and git, and
-[`ops/test.sh`](ops/test.sh) runs them against a local anvil (CI does too).
+[`ops/test.sh`](ops/test.sh) and [`ops/mainnet_test.sh`](ops/mainnet_test.sh) run them
+against a local anvil (CI does too).
 Without the scripts, the contract deploys with:
 
 ```
