@@ -62,3 +62,5 @@ cd client && go run <this repo>/sdk/testdata/revocation/main.go <this repo>/sdk/
 | --- | --- |
 | [`python/`](python/) | Python, wrapping the OpenAI Python SDK's HTTP client (httpx2 or httpx; prototype) |
 | [`node/`](node/) | Node.js, wrapping the OpenAI Node SDK's HTTP client (prototype) |
+
+Neither is published yet. [RELEASING.md](RELEASING.md) says how they are.

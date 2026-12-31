@@ -4,7 +4,7 @@ Verify **before sending** that a TLS connection to a 0G Private API gateway ends
 inside an attested CVM running an approved OS image and an approved compose. The
 trust site and `pcverify` answer "was this gateway attested?" after the fact; this
 answers it on the connection a request is about to use, and refuses the connection
-otherwise. The Python counterpart of [`../node`](../node), with the same checks.
+otherwise. The Python counterpart of [`../node`](https://github.com/0gfoundation/0g-pc-trust/tree/main/sdk/node), with the same checks.
 
 ```python
 import openai
@@ -57,8 +57,8 @@ Anthropic's `APIConnectionError` around it) whose `__cause__` is a
 request refused by policy. The verdict is kept per certificate (10 minutes by
 default, never past `notAfter`), so the check costs one round of fetches per
 certificate, not per request. A failed verdict is not kept. Runnable:
-[`examples/openai_chat.py`](examples/openai_chat.py), and behind a proxy
-[`examples/proxy_chat.py`](examples/proxy_chat.py).
+[`examples/openai_chat.py`](https://github.com/0gfoundation/0g-pc-trust/blob/main/sdk/python/examples/openai_chat.py), and behind a proxy
+[`examples/proxy_chat.py`](https://github.com/0gfoundation/0g-pc-trust/blob/main/sdk/python/examples/proxy_chat.py).
 
 The check is part of connecting, so it has the connection's connect timeout (the
 client's `timeout`, or the request's: 5 s in OpenAI's and Anthropic's clients),
@@ -203,9 +203,9 @@ them:
 
 | Copy | Source | Kept equal by |
 |---|---|---|
-| `src/zg_gateway_verify/attest/pins/deployments.json` | [`contracts/deployments.json`](../../contracts/deployments.json) | `python scripts/sync_pins.py`; `tests/test_pins.py` |
+| `src/zg_gateway_verify/attest/pins/deployments.json` | [`contracts/deployments.json`](https://github.com/0gfoundation/0g-pc-trust/blob/main/contracts/deployments.json) | `python scripts/sync_pins.py`; `tests/test_pins.py` |
 | `src/zg_gateway_verify/dstack/pins/osimages.json` | 0g-pc-e2ee `client/evidence/osimages.json` at web.yml's `PCVERIFY_REF` | `python scripts/sync_pins.py`; `tests/test_pins.py` |
-| `DOMAIN_ENVIRONMENTS` (`src/zg_gateway_verify/gateway/domains.py`) | [`web/src/lib/domains.json`](../../web/src/lib/domains.json) | `tests/test_pins.py` |
+| `DOMAIN_ENVIRONMENTS` (`src/zg_gateway_verify/gateway/domains.py`) | [`web/src/lib/domains.json`](https://github.com/0gfoundation/0g-pc-trust/blob/main/web/src/lib/domains.json) | `tests/test_pins.py` |
 
 `osimages.json` is the stand-in for an environment with no registry deployment. There is
 none today.
@@ -220,7 +220,7 @@ uv sync --group test --all-extras && uv run pytest
 
 or `PC_E2EE_DIR=/path/to/a/checkout uv run pytest`. Without a checkout, the vector and
 `osimages.json` tests are skipped; under CI they fail instead
-([`sdk-python.yml`](../../.github/workflows/sdk-python.yml) checks it out at that
+([`sdk-python.yml`](https://github.com/0gfoundation/0g-pc-trust/blob/main/.github/workflows/sdk-python.yml) checks it out at that
 commit). The transport tests run local TLS servers and proxies, for httpx and httpx2,
 sync and async; the client tests drive the OpenAI and Anthropic clients through them.
 
@@ -235,8 +235,8 @@ other two files the gateway writes, its certificate file and the JSON around its
 `PCVERIFY_REF`, re-record them with `uv run python scripts/capture_parity.py`,
 `scripts/appcompose_parity.py` and `scripts/evidence_parity.py` (needs Go; they run
 pcverify's own code from the checkout).
-`tests/test_revocation.py` runs [`../testdata/revocation`](../testdata/revocation/), which
-the [SDKs' README](../README.md#consistency-across-languages) describes.
+`tests/test_revocation.py` runs [`../testdata/revocation`](https://github.com/0gfoundation/0g-pc-trust/tree/main/sdk/testdata/revocation), which
+the [SDKs' README](https://github.com/0gfoundation/0g-pc-trust/blob/main/sdk/README.md#consistency-across-languages) describes.
 
 ## Platforms
 
@@ -250,11 +250,11 @@ evidence format and needs its own adapter.
 - **A registry contract that is replaced** needs a new version of this package: the
   contract's address is pinned in it, and never taken from anywhere else at runtime. When
   the registry refuses a certificate, the verifier reads the
-  [published list](../../contracts/deployments.json) from `raw.githubusercontent.com`
+  [published list](https://github.com/0gfoundation/0g-pc-trust/blob/main/contracts/deployments.json) from `raw.githubusercontent.com`
   (3 s at most, then without it), and if a newer contract judges that certificate the error
   says to upgrade (`result.registry_replaced`). It stays refused. How a replacement is meant
   to go without breaking installed versions:
-  [Replacing the contract](../../contracts/README.md#replacing-the-contract).
+  [Replacing the contract](https://github.com/0gfoundation/0g-pc-trust/blob/main/contracts/README.md#replacing-the-contract).
 - **The published release list is not read** (see above): pass `releases` for an
   environment with no registry deployment. The Node SDK reads it from GitHub.
 - **Timestamps** (§5.4, archive mode only) are not cryptographically verified: the

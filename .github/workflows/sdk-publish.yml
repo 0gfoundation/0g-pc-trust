@@ -1,0 +1,236 @@
+name: sdk-publish
+
+# Publishes one SDK package: sdk/node to npm or sdk/python to PyPI (sdk/RELEASING.md).
+# Run by hand on main. dry_run (the default) builds the package, installs it in an empty
+# project and lists what still stands in the way; nothing leaves GitHub. With dry_run
+# off, the same files are published after the SDK's own tests pass on this commit and
+# someone approves the job (environment sdk-node or sdk-python).
+#
+# No registry token is stored anywhere: npm and PyPI are told to trust this file in this
+# environment (trusted publishing), and issue a token for the one job. Renaming this file
+# or an environment breaks that until both registries are told.
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Package to publish
+        type: choice
+        options: [node, python]
+      version:
+        description: Its version, as package.json or pyproject.toml on main has it
+        type: string
+        required: true
+      dry_run:
+        description: Build and check only, publish nothing
+        type: boolean
+        default: true
+  # A dry run of both, so a change that breaks publishing shows before a release.
+  pull_request:
+    paths:
+      - "sdk/**"
+      - ".github/workflows/sdk-publish.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-publish-${{ inputs.package || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Off for anything but a dispatch that clears dry_run (a pull request has no inputs).
+  PUBLISH: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run && '1' || '' }}
+
+jobs:
+  # A job naming an environment that does not exist creates it, with no protection, and
+  # runs. So the environment has to be there, with reviewers, before anything can use it.
+  approval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(inputs.package && format('["{0}"]', inputs.package) || '["node", "python"]') }}
+    steps:
+      - name: The publishing job waits for a reviewer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENVIRONMENT: sdk-${{ matrix.package }}
+        run: |
+          if [ -n "$PUBLISH" ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::publish from main, not $GITHUB_REF"; exit 1
+          fi
+          if ! reviewers=$(gh api "repos/$GITHUB_REPOSITORY/environments/$ENVIRONMENT" \
+              --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?] | length'); then
+            why="environment $ENVIRONMENT cannot be read: $(jq -r '.message // .' <<<"$reviewers" 2>/dev/null || echo "$reviewers")"
+          elif [ "$reviewers" = 0 ]; then
+            why="environment $ENVIRONMENT has no required reviewers"
+          else
+            echo "$ENVIRONMENT: $reviewers required reviewer(s)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
+          fi
+          echo "- $why (sdk/RELEASING.md)" >>"$GITHUB_STEP_SUMMARY"
+          if [ -n "$PUBLISH" ]; then echo "::error::$why"; exit 1; fi
+          echo "::notice::$why"
+
+  test-node:
+    if: github.event_name == 'workflow_dispatch' && inputs.package == 'node'
+    uses: ./.github/workflows/sdk-node.yml
+
+  test-python:
+    if: github.event_name == 'workflow_dispatch' && inputs.package == 'python'
+    uses: ./.github/workflows/sdk-python.yml
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(inputs.package && format('["{0}"]', inputs.package) || '["node", "python"]') }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: matrix.package == 'node'
+        with:
+          node-version: 22
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+      - run: python -m unittest discover -s sdk/release
+      - name: Build the npm package
+        if: matrix.package == 'node'
+        run: mkdir dist && cd sdk/node && npm pack --ignore-scripts --pack-destination ../../dist
+      # In the locked environment, not an isolated one: that would take whatever versions
+      # of the build tool's dependencies are newest today.
+      - name: Build the wheel and the sdist
+        if: matrix.package == 'python'
+        working-directory: sdk/python
+        run: |
+          python -m pip install uv==0.11.32
+          uv sync --locked --only-group release --python "$(command -v python)"
+          uv build --no-build-isolation --python .venv/bin/python --out-dir ../../dist
+          rm -f ../../dist/.gitignore
+      - name: Is it ready
+        env:
+          PACKAGE: ${{ matrix.package }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          args=("$PACKAGE" dist)
+          [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || args+=(--version "$VERSION")
+          [ -z "$PUBLISH" ] || args+=(--publish)
+          rc=0; python sdk/release/check.py "${args[@]}" >ready.txt || rc=$?
+          { cat ready.txt; echo; echo '```'; (cd dist && sha256sum -- *); echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sdk-${{ matrix.package }}
+          path: dist/
+          if-no-files-found: error
+
+  # The files as a user gets them: no checkout, nothing of the repository beside them.
+  install:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(inputs.package && format('["{0}"]', inputs.package) || '["node", "python"]') }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sdk-${{ matrix.package }}
+          path: dist
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: matrix.package == 'node'
+        with:
+          node-version: 22
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        if: matrix.package == 'python'
+        with:
+          python-version: "3.13"
+      - name: Install and load the npm package
+        if: matrix.package == 'node'
+        run: |
+          mkdir app && cd app && npm init -y >/dev/null
+          npm install --ignore-scripts --no-audit --no-fund ../dist/*.tgz
+          node --input-type=module -e '
+            import { createGatewayFetch, DEPLOYMENTS, OS_IMAGES } from "@0gfoundation/0g-gateway-verify";
+            await createGatewayFetch().close();
+            if (!Object.keys(DEPLOYMENTS).length || !Object.keys(OS_IMAGES).length) throw new Error("the pinned lists are empty");'
+          rc=0; npx --no-install 0g-gateway-verify || rc=$?; [ "$rc" = 2 ]   # its usage
+      - name: Install and load the wheel, and the sdist
+        if: matrix.package == 'python'
+        run: |
+          for f in dist/*.whl dist/*.tar.gz; do
+            rm -rf app && python -m venv app
+            app/bin/pip install --quiet "${f}[httpx2]"
+            app/bin/python -c '
+          import zg_gateway_verify as z
+          from zg_gateway_verify.httpx2 import Client
+          Client().close()
+          assert z.DEPLOYMENTS and z.OS_IMAGES, "the pinned lists are empty"'
+            app/bin/0g-gateway-verify --help >/dev/null
+          done
+
+  # Only these two jobs can sign in to a registry (id-token), and they run no code of the
+  # repository or of the package.
+  publish-node:
+    needs: [approval, test-node, install]
+    if: github.event_name == 'workflow_dispatch' && !inputs.dry_run && inputs.package == 'node'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: sdk-node
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sdk-node
+          path: dist
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      # Trusted publishing needs npm 11.5.1 or later; Node 22 brings npm 10.
+      - name: Publish to npm
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          # No --tag latest: told so, npm would move it back to an older version line.
+          tag=(); case "$VERSION" in *-*) tag=(--tag next) ;; esac
+          sha256sum dist/*.tgz
+          npx --yes npm@11.21.3 publish ./dist/*.tgz --access public "${tag[@]}" --ignore-scripts
+
+  publish-python:
+    needs: [approval, test-python, install]
+    if: github.event_name == 'workflow_dispatch' && !inputs.dry_run && inputs.package == 'python'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: sdk-python
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # For uv.lock, which names the signing tool and all it needs, with hashes.
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sdk-python
+          path: dist
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+      - name: Sign and publish to PyPI
+        run: |
+          python -m pip install uv==0.11.32
+          uv sync --project sdk/python --locked --only-group release --python "$(command -v python)"
+          sha256sum dist/*
+          sdk/python/.venv/bin/pypi-attestations sign dist/*
+          uv publish --trusted-publishing always dist/*

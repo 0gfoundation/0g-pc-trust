@@ -27,12 +27,15 @@ on:
       - ".github/workflows/web.yml"
       - ".github/workflows/sdk-python.yml"
   workflow_dispatch:
+  # sdk-publish.yml runs all of this on the commit it publishes.
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: sdk-python-${{ github.ref }}
+  # github.workflow is the caller's name in a call: a push must not cancel a release's tests.
+  group: sdk-python-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 defaults:
