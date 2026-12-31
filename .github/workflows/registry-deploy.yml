@@ -74,7 +74,11 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
-          git add contracts/deployments.json
+          # The SDKs carry copies, which their tests hold equal to this file.
+          pins="sdk/node/src/attest/pins sdk/python/src/pc_gateway_verify/attest/pins"
+          for dir in $pins; do cp contracts/deployments.json "$dir/"; done
+          # shellcheck disable=SC2086 # one path per word
+          git add contracts/deployments.json $pins
           git commit -m "chore(contracts): $ENVIRONMENT registry at $ADDRESS from block $FROM_BLOCK"
           git push origin "$branch"
           body="Deployed by run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. Verifiers pin this file: after merging, copy it to 0g-pc-e2ee's client/registry/deployments.json."

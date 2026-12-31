@@ -24,6 +24,7 @@ from urllib.parse import quote
 from .._util import UNCACHED, UNCOMPRESSED, read_body, run_apart
 from ..attest.crl import FETCH_TIMEOUT, Revocation, check_revocation, trusted_roots
 from ..attest.dcap import INTEL_PCS_URL, CannotVerify, RepeatedSignedMember, fetch_collateral, iso, verify_quote
+from ..attest.published import PUBLISHED_DEPLOYMENTS, PublishedDeployments, fetch_published
 from ..attest.registry import DEFAULT_RPC, DEPLOYMENTS, Registry, Rpc
 from ..attest.x509 import not_after_secs, pem_certificates, sha256hex
 from ..dstack.appcompose import Release
@@ -37,8 +38,19 @@ from .record import Config, RecordResult, Step, fail, incomplete, pass_, verify_
 MAX_FILE = 1 << 20
 EVIDENCE = "/evidences/"
 APP_COMPOSE = "/v1/gateway/app-compose"
+PACKAGE = "pc-gateway-verify"
 _URI_SAFE = "!~*'()"  # as encodeURIComponent leaves them
 REPLICA_TRIES = 6  # a deployment can be several CVMs behind one name, each with its own certificate
+
+
+@dataclass(frozen=True)
+class RegistryReplaced:
+    """The registry that refused the certificate has been replaced, by one this version
+    does not know. It explains the refusal, and changes nothing in it."""
+
+    address: str
+    from_block: int
+    detail: str
 
 
 @dataclass
@@ -50,6 +62,7 @@ class LiveResult:
     error: str | None = None
     record: RecordResult | None = None
     revocation: Revocation | None = None  # None: the evidence did not hold the certificate
+    registry_replaced: RegistryReplaced | None = None
 
     @property
     def steps(self) -> list[Step]:
@@ -104,7 +117,7 @@ class GatewayVerifier:
     verify       trust roots for the WebPKI check, as httpx takes them (default: its own),
                  and, with Mozilla's, for the path to the CA whose CRL is read
     proxy        an HTTP CONNECT proxy for every read the verifier makes (the gateway,
-                 the chain, Intel PCS, the CA's CRL). Default, with trust_env: for each, the
+                 the chain, Intel PCS, the CA's CRL, GitHub). Default, with trust_env: for each, the
                  one the HTTP library picks for its URL from the environment (or the
                  system); for the CRL, whose URL is plain http, the one for https where
                  there is none for http, then none.
@@ -128,6 +141,7 @@ class GatewayVerifier:
         self._cache: dict[tuple[str, str], _Cached] = {}
         self._inflight: dict[tuple[str, str], Future] = {}
         self._lock = threading.Lock()
+        self._published = PublishedDeployments(self._fetch_published)
 
     # ---- the verdict ----
 
@@ -225,8 +239,9 @@ class GatewayVerifier:
                 except Exception:
                     return None
 
+            registry = self._registry(env, plain)
             cfg = Config(
-                registry=self._registry(env, plain),
+                registry=registry,
                 os_images=self.os_images,
                 releases=self.releases,
                 load_releases=_releases_not_implemented,
@@ -248,6 +263,7 @@ class GatewayVerifier:
                 read_app_compose=read_app_compose,
                 cfg=cfg,
             )
+            result.registry_replaced = self._registry_replaced(registry, r)
             result.revocation = revocation.result()
         result.record = r
         result.status = live_status(r.outcome, result.revocation)
@@ -277,6 +293,24 @@ class GatewayVerifier:
         if not url:
             raise GatewayRefused(f"no public RPC endpoint is known for chain {e.get('chainId')}: pass rpc_url")
         return Registry(env, rpc=Rpc(url, plain))
+
+    # Where the registry refused: whether that is because it has been replaced by one this
+    # version does not know. See attest/published.py.
+    def _registry_replaced(self, registry: Registry, r: RecordResult) -> RegistryReplaced | None:
+        if not any(v and v.outcome == "rejected" for v in (r.os_image_approval, r.compose_approval)):
+            return None
+        by = registry.replacement(self._published.get(), r.issued)
+        if by is None:
+            return None
+        return RegistryReplaced(by.address, by.from_block, (
+            f"the {registry.env} registry has been replaced: certificates issued since block {by.from_block}, as this one was, "
+            f"are judged by {by.address} ({PUBLISHED_DEPLOYMENTS}), which this version of {PACKAGE} does not know. "
+            f"That may be the only reason for this refusal: upgrade {PACKAGE}"
+        ))
+
+    def _fetch_published(self):
+        with self._plain_client() as c:  # its own: the read may outlive the check that began it
+            return fetch_published(c)
 
     # §6.4, from the CRL the certificate names, as the CA serves it now. None when the
     # bundle does not hold the certificate, which fails V1.

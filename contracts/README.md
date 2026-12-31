@@ -282,7 +282,7 @@ over: after a replacement, the records workflow, which runs when the pull reques
 recording the new deployment is merged, publishes into it the records the manifest
 lists, which are those in service ([Publishing records](#publishing-records)). The
 intent is that an environment keeps one deployment for as long as possible; the list
-exists for the case where it cannot.
+exists for the case where it cannot ([Replacing the contract](#replacing-the-contract)).
 
 To keep the chance of a second deployment low, the contract holds as little logic
 as possible: everything about how digests are computed and certificates judged
@@ -310,13 +310,58 @@ in use; when it is replaced, it becomes the block the next deployment starts at.
 Verifiers pin this file, and the ABI in [`abi/PCRegistry.json`](abi/PCRegistry.json),
 at a released version.
 
+The SDKs also read this file from `main`, at
+`https://raw.githubusercontent.com/0gfoundation/0g-pc-trust/main/contracts/deployments.json`,
+but only to explain a refusal: when the registry refuses a certificate and this file
+lists a newer deployment, which the installed version does not know, the error says to
+upgrade. They never judge by it. If they did, whoever can write to this repository could
+point every user at a contract that approves anything. Installed versions keep reading that
+address, so the file must not move or change format.
+
+## Replacing the contract
+
+A verifier learns of a deployment only from a new version of itself. One released before
+the replacement still reads the old contract, and refuses a version published only in the
+new one from the first certificate issued to it: within weeks, and for every gateway once
+the certificates issued before have expired (about 90 days). It never accepts what it
+should not. That applies to every program that pins this file: the SDKs, `pcverify`, the
+gateway (for its providers) and the website.
+
+So for a transition period, **publish in both contracts**:
+
+1. Before replacing anything, extend the records workflow to write to both. Today
+   `ops/sync.sh` and `ops/op.sh` publish and retire only in the deployment in use.
+2. Deploy the new contract and publish the records in service there, as above.
+3. Release every verifier with the new `deployments.json`, and tell users to upgrade.
+4. Until the versions that know only the old contract are out of use (plan for six months
+   from that release), publish each new record in both, before the certificate it is for is
+   issued. Retire in both, and the guardian revokes in both.
+5. Then stop writing to the old one. Its address stays in the list: certificates issued
+   while it was in use are judged by it.
+
+**Do not do this when the old contract can no longer be trusted**, as when the publisher's
+key is stolen or a defect lets someone publish who should not. The contract cannot be
+closed, so versions that know only the old one go on accepting whatever is published there.
+Publishing in both would keep those versions working, and their users exposed. Instead:
+
+1. **At once, and for as long as the old contract is in anyone's hands**, the guardian
+   revokes every record there that we did not publish, one by one as they appear. This
+   protects upgraded verifiers too: certificates issued before the new contract started are
+   judged by the old one.
+2. Deploy the new contract, release every verifier with it, and announce that upgrading is
+   required.
+3. Have the gateways serve certificates issued under the new contract.
+4. Then the guardian revokes our own records still in force in the old one, so that old
+   versions refuse every gateway instead of trusting that contract. This also makes every
+   verifier refuse certificates issued under it, which is why step 3 comes first.
+
 ## Operating a registry
 
-Both registries are operated from GitHub Actions. mainnet has no deployment yet.
+Both registries are operated from GitHub Actions.
 
 | Workflow | Does | Script |
 | --- | --- | --- |
-| `registry deploy` | by hand: deploys the contract for one environment and opens a pull request adding it to `deployments.json` | [`ops/deploy.sh`](ops/deploy.sh) |
+| `registry deploy` | by hand: deploys the contract for one environment and opens a pull request adding it to `deployments.json` and to the SDKs' copies of it | [`ops/deploy.sh`](ops/deploy.sh) |
 | `registry records` | on every pull request and push to `main` touching [`../registry/`](../registry): publishes and retires records as the manifests say | [`ops/sync.sh`](ops/sync.sh) |
 
 The guardian is an address given at deployment, held by someone else and never by CI: it

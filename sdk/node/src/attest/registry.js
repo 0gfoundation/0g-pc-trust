@@ -214,6 +214,31 @@ export class Registry {
     const retired = rec.ret !== 0 ? `, retired at block ${rec.ret} (after issuance; still trusted)` : '';
     return v('approved', `record ${idHex}, effective from block ${rec.eff}${retired}`, dep);
   }
+
+  /**
+   * The deployment that `published` (a deployments.json newer than the pinned one, perhaps)
+   * has a certificate issued at `issued` judged by, if it is one this Registry does not
+   * know; else null, and also when that cannot be told. For explaining a refusal: check()
+   * never uses it.
+   */
+  async replacement(published, issued) {
+    try {
+      const e = published?.[this.env];
+      checkDeployments(this.env, e);
+      if (e.chainId !== this.chainId) return null;
+      const known = new Set(this.deployments.map((d) => d.address.toLowerCase()));
+      const fin = await this.#finalized();
+      let found = null;
+      for (const d of e.deployments) {
+        if (known.has(d.address.toLowerCase())) continue;
+        if (d.fromBlock > fin.number || (await this.#blockTime(d.fromBlock)) > issued) break;
+        found = { address: d.address, fromBlock: d.fromBlock };
+      }
+      return found;
+    } catch {
+      return null;
+    }
+  }
 }
 
 const iso = (s) => new Date(s * 1000).toISOString().replace(/\.000Z$/, 'Z');

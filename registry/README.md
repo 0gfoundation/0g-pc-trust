@@ -230,8 +230,8 @@ acknowledgement and coordinate rollback. A changed digest needs a new record.
 **Before acknowledgement**, once the broker registers on chain, the operator runs
 the first command below. Require exit 0 before acknowledging. Immediately afterwards
 run the second command and require exit 0 again. For an existing, already acknowledged
-CVM, run the second command once its record takes effect. Use staging because the
-mainnet registry has not yet been deployed. Both commands check the Phala Cloud
+CVM, run the second command once its record takes effect. Use staging until there is a
+`pcverify` release that knows the mainnet registry. Both commands check the Phala Cloud
 `phala` KMS root, the quote, RTMR3, signer and admission.
 
 ```sh
@@ -503,22 +503,25 @@ image on both lists has two files with the same content, and two records.
 **Checked before merging:** the four checks of an OS image (above), with the third
 against a provider: its TDX quote's MRTD, RTMR1 and RTMR2 equal the file's. The fourth
 matters more here: the provider runs the host, so it chooses what `/dstack/user_config`
-holds. `pcverify
--provider 0x…` (0g-pc-e2ee) names the entry of its built-in list
-(`client/evidence/brokerimages.json`) a provider's boot chain matches, and that
-entry's registers are the file's; or it prints the registers when none matches.
+holds. `pcverify -provider 0x… -registry <environment>` (0g-pc-e2ee) verifies the quote
+and prints the id of the record its boot chain needs (`os record id`), which must be the
+id `registry-check` lists for the file. Before the environment has a registry, name one
+that has: the id does not depend on the environment.
 
 **What it approves**: that a provider on this image can be sealed to, as far as the OS
 goes. Nothing about what runs on it: that is the provider's `PROVIDER_COMPOSE` record, the
 TeeTLS line's `PROVIDER_TEETLS_COMPOSE` one, or the tool machine's `PROVIDER_TOOL_COMPOSE`
 one. Retire an image once no provider routed to runs it.
 
-**Where it is read: not yet.** The gateway's hop 3 and `pcverify -provider` still check
-a provider's OS against that built-in list, and the gateway refuses a provider whose
-image it lacks (`ZG_GATEWAY_ATTEST_ENFORCE`). They move to these records as the
-provider compose check did: compared beside the list first, then switched to them,
-then the list deleted. Until the switch, a record here changes nothing the gateway
-does.
+**Where it is read.** By the gateway (hop 3) and `pcverify -provider`, in every
+environment whose registry they are built with (0g-pc-e2ee
+`client/registry/deployments.json`). There the record decides: the gateway refuses a
+provider whose image has no record in force. The switch is `ZG_GATEWAY_ATTEST_ENFORCE`,
+on as deployed, **not** `ZG_GATEWAY_PROVIDER_ENFORCE`, so this holds while the provider
+compose check only observes. The gateway's built-in list
+(`client/evidence/brokerimages.json`) is then only reported beside it; it still decides
+where the build knows no registry. So publish a record for every image providers run
+before deploying the first gateway build that knows the environment's registry.
 
 ## Changing and ending a record
 
@@ -534,17 +537,20 @@ it altogether. See [Lifecycle](../contracts/README.md#lifecycle).
 
 ## mainnet
 
-mainnet has no registry deployment yet
-([Operating a registry](../contracts/README.md#operating-a-registry)). Until it has one,
-mainnet's certificates are judged by the stand-in rule: the gateway compose must be a
-published release, the OS image on pcverify's list.
+mainnet's registry was deployed on 2026-12-31
+([`deployments.json`](../contracts/deployments.json)). A certificate issued before that
+is judged by the records published afterwards for what was already running, so every
+gateway version and OS image in service then is listed.
 
-Its manifest is listed before the deployment on purpose. A certificate issued before a
-registry's first deployment is judged by the records published afterwards for what was
-already running, so whatever is in service then must be listed, or its certificates stop
-verifying. `registry records` publishes the list when the deployment's pull request
-(`contracts/deployments.json`) is merged.
+`release-2026.11.30.1` and `release-2026.12.03.1` were built before images were attested.
+`provenance.json` exempted them until they were published; a published record is not
+checked again.
 
-`release-2026.11.30.1` and `release-2026.12.03.1`, in service on the standby sides, were
-built before images were attested, so `provenance.json` exempts them. Once all three
-gateway records are published, delete its two `exempt` entries.
+The provider OS images are listed because the first gateway release built
+with mainnet's registry refuses a provider whose image has no record
+([Provider OS image](#provider-os-image-provider_os_image)).
+
+The provider composes are listed so that each provider has its record before mainnet's
+gateway first looks one up. Until then nothing reads these records, so nothing reports a
+missing one: a provider compose that replaces one of them needs its lines here as well as
+in staging.

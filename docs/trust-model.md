@@ -7,9 +7,7 @@ of the internal design; where the two disagree, this document is the commitment.
 > **Status:** this describes the target design, and parts of it are in service.
 > In service: the evidence archive, quote verification (`pcverify`, run hourly by
 > the verification website over the archive), the Certificate Transparency check,
-> and the registry contract on staging. Not yet: a registry on mainnet (until then
-> mainnet's certificates are judged by a stand-in rule: the compose must be a
-> published release of `0g-pc-e2ee`, the OS image on `pcverify`'s list), the local
+> and the registry contract on staging and mainnet. Not yet: the local
 > verification SDKs, and reading the chain through several nodes. Each guarantee
 > applies from the date its component ships; in
 > particular, certificate checks cover only certificates issued after evidence
