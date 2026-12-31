@@ -421,27 +421,27 @@ InferenceServing contract.
    machine to a router only once its record is in force in that router's environment: a
    machine that serves both staging and mainnet needs a record in each.
 2. **Its images are ours.** Each is pinned by digest. `registry-check` checks the images of
-   `GATEWAY` records only, so check these by hand, once with each image as the compose
-   pins it:
+   `GATEWAY` records only, so check these by hand. Run this twice, with each image as
+   the compose pins it: `tool-shell@sha256:…`, then `tool-server@sha256:…`.
 
    ```sh
-   image=tool-shell@sha256:…   # then tool-server@sha256:…
+   image=tool-shell@sha256:…
    commit=$(gh attestation verify "oci://ghcr.io/0gfoundation/0g-tool-server/$image" \
      --repo 0gfoundation/0g-tool-server \
      --signer-workflow 0gfoundation/0g-tool-server/.github/workflows/ci.yml \
      --source-ref refs/heads/main --deny-self-hosted-runners \
      --format json --jq '.[0].verificationResult.signature.certificate.sourceRepositoryDigest')
-   echo "$commit"
+   echo "$image $commit"
    gh api "repos/0gfoundation/0g-tool-server/compare/5ad8a93a0615da966590bcd16ca5cb779c23d396...$commit" \
      --jq .status | grep -xE 'ahead|identical'
    ```
 
-   Each time it must print `ahead` or `identical` and exit 0. The commit printed first is
-   the one the image was built from: that is the code to review. The comparison is for the
-   code, which must not be older than `5ad8a93` (above). The provenance needs no starting
-   commit, unlike a TeeTLS line's: every version of this workflow up to `34ad86f` publishes
-   only on a push to `main`, and builds the commit pushed. If the workflow has changed
-   since `34ad86f`, check that this still holds.
+   Each time it must print `ahead` or `identical` and exit 0. The first line names the
+   image checked and the commit it was built from: that is the code to review. The
+   comparison is for the code, which must not be older than `5ad8a93` (above). The
+   provenance needs no starting commit, unlike a TeeTLS line's: every version of this
+   workflow up to `34ad86f` publishes only on a push to `main`, and builds the commit
+   pushed. If the workflow has changed since `34ad86f`, check that this still holds.
 3. **The containers are exactly `tool-shell` and `tool-server`**, each running the image of
    that name, and neither changes `command` or `entrypoint`. Only `tool-shell` maps a port
    (`3080:3080`) and mounts `dstack.sock`; nothing else of the host is mounted in either, by
