@@ -456,9 +456,16 @@ InferenceServing contract.
    built in, over HTTPS; no proxy variable is read; and the certificate is verified, against
    the root certificates in the image. Nothing the compose mounts replaces a file of the
    image. Before that, `tool-shell` hands the opened, unredacted request to `tool-server`
-   over plain HTTP, and it must not leave the CVM: the address, `http://tool-server:8080`, is
-   built into the `tool-shell` image, and nothing in the compose (`extra_hosts`, `dns`,
-   `links`, a network alias, an external network) can point that name elsewhere.
+   over plain HTTP, and it must not leave the CVM. Three things keep it in:
+   - The address, `http://tool-server:8080`, is built into the `tool-shell` image.
+   - `tool-shell` sets exactly `dns: [127.0.0.1]`, and `tool-server` sets no `dns`. While
+     `tool-server` is not running (it crashed, or was started without its Exa key), Docker
+     does not know that name and asks the DNS server outside the machine, whose answer
+     could send the request anywhere. With this line it asks inside the `tool-shell`
+     container, where nothing answers, and the call fails. `tool-shell` looks up no other
+     name.
+   - Nothing else in the compose (`extra_hosts`, `links`, a network alias, an external
+     network) points that name elsewhere.
 6. **The platform's settings.** `port_policy` has `restrict_mode: true` and exactly the ports
    3080 and 8090 (8090 is dstack's guest agent). `public_tcbinfo` is `true`: without it the
    quote endpoint cannot give the app-compose. `public_logs` is `false`. `runner` is
