@@ -39,6 +39,7 @@
     {"kind": "PROVIDER_COMPOSE", "version": "b300-usw8-backup-r2-97507b79", "file": "provider/0g-foundation/b300-usw8-backup-r2-97507b79.json", "provider": "0xfAB6c91e7d81457DCe11613258F25c86E0bD2153"},
     {"kind": "PROVIDER_COMPOSE", "version": "provider-19-glm53-h200-in1-r2-c2104a4b", "file": "provider/0g-foundation/provider-19-glm53-h200-in1-r2-c2104a4b.json", "provider": "0xD179F4526064846dE9a9E9D93683AF75CB72E503"},
     {"kind": "PROVIDER_COMPOSE", "version": "b300-44d-usw8-r2-46f9e89c", "file": "provider/0g-foundation/b300-44d-usw8-r2-46f9e89c.json", "provider": "0xd14B937aD1C5d944124717BDc8d1c6e8D675150E"},
-    {"kind": "PROVIDER_TEETLS_COMPOSE", "version": "teetls-fac978e3", "file": "provider-teetls/teetls-fac978e3.json"}
+    {"kind": "PROVIDER_TEETLS_COMPOSE", "version": "teetls-fac978e3", "file": "provider-teetls/teetls-fac978e3.json"},
+    {"kind": "PROVIDER_TEETLS_COMPOSE", "version": "teetls-428dc995", "file": "provider-teetls/teetls-428dc995.json"}
   ]
 }
