@@ -22,8 +22,7 @@ the pieces that let anyone verify it:
 > **Status:** early. The layout and the design are settled. Implemented so far:
 > evidence-bundle archiving and the Certificate Transparency check in
 > [`monitor/`](monitor/); the registry contract in [`contracts/`](contracts/),
-> deployed on staging (mainnet has no registry yet, and its certificates are judged
-> by a stand-in rule); the verification website in [`web/`](web/), which runs
+> deployed on staging and mainnet; the verification website in [`web/`](web/), which runs
 > `pcverify` over the evidence archive every hour; and a prototype of the Node
 > local verification SDK in [`sdk/node/`](sdk/node/). Python is not started.
 
@@ -96,7 +95,7 @@ definition of what a verifier checks:
   verdict each must get. `pcverify` (`client/evidence`) and the SDKs here all run
   them.
 - `client/evidence/osimages.json` is the OS-image allowlist that stands in for the
-  registry where there is none yet (mainnet).
+  registry in an environment that has none.
 
 This repository uses `0g-pc-e2ee` at one pinned commit, `PCVERIFY_REF` in
 [`web.yml`](.github/workflows/web.yml): the website builds `pcverify` from it, and

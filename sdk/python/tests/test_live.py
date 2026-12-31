@@ -16,6 +16,7 @@ from e2ee import needs_e2ee
 from servers import CA, Gateway
 from test_vectors import content, load
 
+from pc_gateway_verify.attest.registry import DEPLOYMENTS
 from pc_gateway_verify.dstack.appcompose import Release
 from pc_gateway_verify.gateway.errors import GatewayCheckTimeout, GatewayNotAttested, GatewayRefused
 from pc_gateway_verify.gateway.live import GatewayVerifier, LiveResult
@@ -99,6 +100,8 @@ def test_evidence_is_read_only_from_the_replica_serving_the_certificate(ca, tmp_
 def test_a_compose_missing_from_a_fixed_release_list_is_incomplete_not_failed(ca, tmp_path, monkeypatch):
     # releases= is a list given once: a compose missing from it may be a newer release,
     # as with sdk/node's list read before the check began, which it re-reads first.
+    # The list is read only where the environment has no registry deployment.
+    monkeypatch.setitem(DEPLOYMENTS["mainnet"], "deployments", [])
     v = load("positive-mainnet-side-b.json")
     want = v["expect"]["records"][0]["release"]
     full = [Release(r["tag"], content(r["docker_compose_release_yml"])) for r in v["approval"]["releases"]]

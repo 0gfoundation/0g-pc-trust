@@ -192,8 +192,8 @@ them:
 | `DOMAIN_ENVIRONMENTS` (`src/gateway/domains.js`) | [`web/src/lib/domains.json`](../../web/src/lib/domains.json) | `test/pins.test.js` |
 
 They are copies, not imports, because a published package cannot reach files
-outside its directory. `osimages.json` is the stand-in for mainnet, which has no
-registry yet; it goes away when mainnet gets one.
+outside its directory. `osimages.json` is the stand-in for an environment with no
+registry deployment. There is none today.
 
 ## Tests
 
@@ -252,14 +252,15 @@ evidence format and needs its own adapter.
   gateways fail V2 until their hosts are updated — clients then refuse them.
 - **First connection per certificate** waits for evidence, Intel PCS, the CRL and the chain:
   about 1–3 s.
-- **Mainnet stand-in** reads GitHub releases when first needed (every release's
+- **The stand-in**, for an environment with no registry deployment (there is none today),
+  reads GitHub releases when first needed (every release's
   compose file, 8 at a time: a few seconds more on the first connection), and again
   when a compose matches none of them, so a release published after the client
   started is found. GitHub is read at most once a minute (`releasesRefreshMs`); after
   a failed read, again 5 s later, doubling up to that. Until it can be read again, a
   compose missing from a list read before the check began is *incomplete*, not
   *failed*: its release may be newer than the list. GitHub allows 60 anonymous
-  API calls an hour per IP; set `GITHUB_TOKEN`. Goes away once mainnet has a registry.
+  API calls an hour per IP; set `GITHUB_TOKEN`.
 - **Not a global dispatcher**: `setGlobalDispatcher` with it would refuse every
   other host the process talks to (the verifier's own Intel PCS reads among them).
   Give `createGatewayFetch` to the client that talks to the gateway.
