@@ -158,6 +158,14 @@ def check_deployments(env: str, e) -> None:
         raise ValueError(f"{where}: the last deployment has a toBlock; it must be the one in use")
 
 
+@dataclass(frozen=True)
+class Replacement:
+    """A deployment this version does not know (Registry.replacement)."""
+
+    address: str
+    from_block: int
+
+
 @dataclass
 class Verdict:
     outcome: str  # 'approved' | 'rejected' | 'unknown' | 'not_covered'
@@ -276,3 +284,26 @@ class Registry:
             return v("unknown", str(e), dep)
         retired = f", retired at block {rec.ret} (after issuance; still trusted)" if rec.ret != 0 else ""
         return v("approved", f"record {rid_hex}, effective from block {rec.eff}{retired}", dep)
+
+    def replacement(self, published, issued: int | None) -> Replacement | None:
+        """The deployment that `published` (a deployments.json newer than the pinned one,
+        perhaps) has a certificate issued at `issued` judged by, if it is one this
+        Registry does not know; else None, and also when that cannot be told. For
+        explaining a refusal: check() never uses it."""
+        try:
+            e = published[self.env]
+            check_deployments(self.env, e)
+            if e["chainId"] != self.chain_id or issued is None:
+                return None
+            known = {d["address"].lower() for d in self.deployments}
+            fin_number, _ = self._finalized()
+            found = None
+            for d in e["deployments"]:
+                if d["address"].lower() in known:
+                    continue
+                if d["fromBlock"] > fin_number or self._block_time(d["fromBlock"]) > issued:
+                    break
+                found = Replacement(d["address"], d["fromBlock"])
+            return found
+        except Exception:
+            return None

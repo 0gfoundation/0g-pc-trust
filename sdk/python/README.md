@@ -129,8 +129,9 @@ the attested one, so the connection is refused before the request is written, ev
 when the machine trusts the proxy's CA. Such a network has to exempt the gateway
 domains from inspection. SOCKS proxies are refused.
 
-The verifier reads the gateway (its certificate, `/evidences/`), the chain, Intel PCS
-and the CA's CRL through the same proxy: the client passes its `proxy`, `verify` and `trust_env`
+The verifier reads the gateway (its certificate, `/evidences/`), the chain, Intel PCS,
+the CA's CRL and, after a refusal, GitHub ([limits](#prototype-limits)) through the same
+proxy: the client passes its `proxy`, `verify` and `trust_env`
 to the verifier it makes. Without a `proxy`, each of those connections, and the
 gateway connection itself, takes the proxy the library picks for its URL by its own
 reading of the environment, so a `NO_PROXY` entry means the same to all of them. The
@@ -246,6 +247,14 @@ evidence format and needs its own adapter.
 
 ## Prototype limits
 
+- **A registry contract that is replaced** needs a new version of this package: the
+  contract's address is pinned in it, and never taken from anywhere else at runtime. When
+  the registry refuses a certificate, the verifier reads the
+  [published list](../../contracts/deployments.json) from `raw.githubusercontent.com`
+  (3 s at most, then without it), and if a newer contract judges that certificate the error
+  says to upgrade (`result.registry_replaced`). It stays refused. How a replacement is meant
+  to go without breaking installed versions:
+  [Replacing the contract](../../contracts/README.md#replacing-the-contract).
 - **The published release list is not read** (see above): pass `releases` for an
   environment with no registry deployment. The Node SDK reads it from GitHub.
 - **Timestamps** (§5.4, archive mode only) are not cryptographically verified: the

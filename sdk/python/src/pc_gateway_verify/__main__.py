@@ -76,6 +76,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  {name}  {s.outcome:<10} {s.detail}")
         if r.revocation:
             print(f"  CA revocation  {r.revocation.state}: {r.revocation.detail}")
+        if r.registry_replaced:
+            print(f"  registry: {r.registry_replaced.detail}")
         if r.error:
             print(f"  error: {r.error}")
         rec = r.record
