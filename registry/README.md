@@ -449,3 +449,8 @@ gateway records are published, delete its two `exempt` entries.
 The provider OS images are listed for a different reason: the first gateway release built
 with mainnet's registry refuses a provider whose image has no record
 ([Provider OS image](#provider-os-image-provider_os_image)).
+
+The provider composes are listed so that each provider has its record before mainnet's
+gateway first looks one up. Until then nothing reads these records, so nothing reports a
+missing one: a provider compose that replaces one of them needs its lines here as well as
+in staging.
