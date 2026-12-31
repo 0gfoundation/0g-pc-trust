@@ -1,4 +1,4 @@
-"""Verify-before-send: a TLS connection to a 0G Private Computer gateway is used only
+"""Verify-before-send: a TLS connection to a 0G Private API gateway is used only
 once the certificate it presents is shown, from the gateway's own evidence, to have been
 obtained inside an attested CVM running an approved OS image and an approved compose
 (0g-pc-e2ee protocol/GATEWAY-EVIDENCE.md V1–V6, with collateral fetched now), and that
@@ -38,7 +38,7 @@ from .record import Config, RecordResult, Step, fail, incomplete, pass_, verify_
 MAX_FILE = 1 << 20
 EVIDENCE = "/evidences/"
 APP_COMPOSE = "/v1/gateway/app-compose"
-PACKAGE = "pc-gateway-verify"
+PACKAGE = "0g-gateway-verify"
 _URI_SAFE = "!~*'()"  # as encodeURIComponent leaves them
 REPLICA_TRIES = 6  # a deployment can be several CVMs behind one name, each with its own certificate
 
@@ -184,7 +184,7 @@ class GatewayVerifier:
                 self._run(key, fut)
             else:
                 try:
-                    threading.Thread(target=self._run, args=(key, fut), name=f"pc-gateway-verify {domain}", daemon=True).start()
+                    threading.Thread(target=self._run, args=(key, fut), name=f"0g-gateway-verify {domain}", daemon=True).start()
                 except BaseException as e:
                     # Not left in flight: whoever joined it gets this, and the next call
                     # starts afresh.
@@ -252,7 +252,7 @@ class GatewayVerifier:
             )
             # While the rest runs: the connection waits for both.
             revocation = run_apart(lambda: self._check_revocation(files.get(f"cert-{domain}.pem", b""), cert_sha256),
-                                   f"pc-gateway-verify CRL {domain}")
+                                   f"0g-gateway-verify CRL {domain}")
             r = verify_record(
                 domain=domain,
                 cert_dir=cert_sha256,

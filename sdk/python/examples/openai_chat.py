@@ -2,7 +2,7 @@
 #
 # The OpenAI client, sending only over connections that end in an attested gateway.
 # openai 3.x is built on httpx2; for an older openai (on httpx), import Client from
-# pc_gateway_verify.httpx instead.
+# zg_gateway_verify.httpx instead.
 #
 # RELEASES_DIR: until mainnet has a registry, the check compares the gateway's compose
 # with the published releases (V6), and this prototype does not read that list itself.
@@ -15,8 +15,8 @@ import sys
 
 import openai
 
-from pc_gateway_verify import GatewayVerifier, Release
-from pc_gateway_verify.httpx2 import Client
+from zg_gateway_verify import GatewayVerifier, Release
+from zg_gateway_verify.httpx2 import Client
 
 GATEWAY = "router-api.0g.ai"
 

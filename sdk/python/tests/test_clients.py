@@ -11,9 +11,9 @@ import pytest
 from servers import CA, Gateway
 from test_transport import DOMAIN, FakeVerifier, cause_chain
 
-from pc_gateway_verify import httpx as on_httpx
-from pc_gateway_verify.gateway.errors import GatewayNotAttested
-from pc_gateway_verify.httpx2 import AsyncClient, Client
+from zg_gateway_verify import httpx as on_httpx
+from zg_gateway_verify.gateway.errors import GatewayNotAttested
+from zg_gateway_verify.httpx2 import AsyncClient, Client
 
 LIST = b'{"object":"list","data":[],"has_more":false,"first_id":null,"last_id":null}'
 

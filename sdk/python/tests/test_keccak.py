@@ -2,8 +2,8 @@
 
 import pytest
 
-from pc_gateway_verify.attest.keccak import keccak256
-from pc_gateway_verify.attest.registry import SEL_GET_RECORD, SEL_UNKNOWN_RECORD
+from zg_gateway_verify.attest.keccak import keccak256
+from zg_gateway_verify.attest.registry import SEL_GET_RECORD, SEL_UNKNOWN_RECORD
 
 
 @pytest.mark.parametrize(

@@ -42,7 +42,7 @@ class PublishedDeployments:
         with self._lock:
             if self._read is None or self._stale(self._read):
                 self._at = self.now()
-                self._read = run_apart(self.fetch, "pc-gateway-verify deployments.json")
+                self._read = run_apart(self.fetch, "0g-gateway-verify deployments.json")
             read, left = self._read, self._at + self.timeout - self.now()
         try:
             return read.result(max(left, 0))

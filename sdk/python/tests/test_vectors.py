@@ -18,12 +18,12 @@ import json
 import pytest
 from e2ee import MISSING, VECTORS, needs_e2ee
 
-from pc_gateway_verify.attest.dcap import iso
-from pc_gateway_verify.dstack.appcompose import Release
-from pc_gateway_verify.dstack.osimages import OsImage
-from pc_gateway_verify.gateway.archive import verify_archived_cert
-from pc_gateway_verify.gateway.record import STEPS, Config
-from pc_gateway_verify.gateway.store import DirStore, MapStore
+from zg_gateway_verify.attest.dcap import iso
+from zg_gateway_verify.dstack.appcompose import Release
+from zg_gateway_verify.dstack.osimages import OsImage
+from zg_gateway_verify.gateway.archive import verify_archived_cert
+from zg_gateway_verify.gateway.record import STEPS, Config
+from zg_gateway_verify.gateway.store import DirStore, MapStore
 
 
 def content(v: str) -> bytes:

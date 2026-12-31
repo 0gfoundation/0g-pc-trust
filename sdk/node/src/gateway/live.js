@@ -1,4 +1,4 @@
-// Verify-before-send: a TLS connection to a 0G Private Computer gateway is used only
+// Verify-before-send: a TLS connection to a 0G Private API gateway is used only
 // once the certificate it presents is shown, from the gateway's own evidence, to have
 // been obtained inside an attested CVM running an approved OS image and an approved
 // compose (0g-pc-e2ee protocol/GATEWAY-EVIDENCE.md V1–V6, with collateral fetched now),
@@ -29,7 +29,7 @@ import { OS_IMAGES } from '../dstack/osimages.js';
 const MAX_FILE = 1 << 20;
 const EVIDENCE = '/evidences/';
 const APP_COMPOSE = '/v1/gateway/app-compose';
-const PACKAGE = '@0gfoundation/pc-gateway-verify';
+const PACKAGE = '@0gfoundation/0g-gateway-verify';
 
 /**
  * A live check's status (GATEWAY-EVIDENCE.md §6.3): the record's outcome, and what the CA

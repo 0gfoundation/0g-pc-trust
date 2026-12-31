@@ -1,20 +1,20 @@
-"""The gateway check for httpx, the HTTP library of openai and anthropic before they moved to httpx2.
+"""The gateway check for httpx2, the HTTP library of openai 3.x and anthropic 2.x.
 
     import openai
-    from pc_gateway_verify.httpx import Client
+    from zg_gateway_verify.httpx2 import Client
 
     client = openai.OpenAI(base_url="https://router-api.0g.ai/v1", api_key=..., http_client=Client())
 
-Client and AsyncClient are httpx.Client and httpx.AsyncClient whose every connection
+Client and AsyncClient are httpx2.Client and httpx2.AsyncClient whose every connection
 is held after the TLS handshake until the certificate it presents is attested;
 otherwise it is closed before a byte of the request is written and the request fails
-with httpx.ConnectError, whose __cause__ is GatewayNotAttested (httpx.ConnectTimeout and
+with httpx2.ConnectError, whose __cause__ is GatewayNotAttested (httpx2.ConnectTimeout and
 GatewayCheckTimeout when the check outlasts the connect timeout). GatewayTransport and
 AsyncGatewayTransport are the same check, for a client of your own (give them the
 proxy, not the client); check_client says whether such a client sends everything
 through them."""
 
-import httpx as _hx
+import httpx2 as _hx
 
 from ._transport import AsyncTransportMixin, SyncTransportMixin, refuse_client_options
 from ._transport import check_client as _check_client
@@ -40,11 +40,11 @@ class AsyncGatewayTransport(AsyncTransportMixin, _hx.AsyncBaseTransport):
 
 
 def check_client(client):
-    """client, if every request it makes passes the check: a httpx.Client whose transport
-    is GatewayTransport, or a httpx.AsyncClient whose transport is AsyncGatewayTransport,
+    """client, if every request it makes passes the check: a httpx2.Client whose transport
+    is GatewayTransport, or a httpx2.AsyncClient whose transport is AsyncGatewayTransport,
     with nothing mounted. Raises TypeError otherwise. For a client of your own make:
 
-        client = check_client(httpx.Client(transport=GatewayTransport(proxy=...), ...))
+        client = check_client(httpx2.Client(transport=GatewayTransport(proxy=...), ...))
 
     The proxy goes to the transport. Given to the client (`proxy=`, `mounts=`, or httpx
     0.27's `proxies=`), it mounts an unchecked transport that every request takes
@@ -59,7 +59,7 @@ def _split(kwargs):
 
 
 class Client(_hx.Client):
-    """httpx.Client, checked. Takes GatewayTransport's options (domains, verifier, proxy,
+    """httpx2.Client, checked. Takes GatewayTransport's options (domains, verifier, proxy,
     verify, cert, trust_env, http1, http2, limits, retries, local_address,
     socket_options) and the client's other options; transport, mounts and proxies are
     refused."""
@@ -71,7 +71,7 @@ class Client(_hx.Client):
 
 
 class AsyncClient(_hx.AsyncClient):
-    """httpx.AsyncClient, checked. Options as Client's."""
+    """httpx2.AsyncClient, checked. Options as Client's."""
 
     def __init__(self, **kwargs):
         t = _split(kwargs)

@@ -3,9 +3,9 @@
 
 import pytest
 
-from pc_gateway_verify.attest.keccak import keccak256
-from pc_gateway_verify.attest.registry import DEPLOYMENTS as PINNED
-from pc_gateway_verify.attest.registry import SEL_UNKNOWN_RECORD, Registry, RpcError, record_id
+from zg_gateway_verify.attest.keccak import keccak256
+from zg_gateway_verify.attest.registry import DEPLOYMENTS as PINNED
+from zg_gateway_verify.attest.registry import SEL_UNKNOWN_RECORD, Registry, RpcError, record_id
 
 DIGEST = bytes([0xAB]) * 32
 ADDR = "0x0000000000000000000000000000000000000001"

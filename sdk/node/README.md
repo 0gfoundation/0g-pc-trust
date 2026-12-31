@@ -1,6 +1,6 @@
-# sdk/node: pc-gateway-verify (prototype)
+# sdk/node: 0g-gateway-verify (prototype)
 
-Verify **before sending** that a TLS connection to a 0G Private Computer gateway ends
+Verify **before sending** that a TLS connection to a 0G Private API gateway ends
 inside an attested CVM running an approved OS image and an approved compose. The
 trust site and `pcverify` answer "was this gateway attested?" after the fact; this
 answers it on the connection a request is about to use, and refuses the connection
@@ -8,7 +8,7 @@ otherwise.
 
 ```js
 import OpenAI from 'openai';
-import { createGatewayFetch } from '@0gfoundation/pc-gateway-verify';
+import { createGatewayFetch } from '@0gfoundation/0g-gateway-verify';
 
 const fetch = createGatewayFetch();   // accepts the known gateway domains
 const client = new OpenAI({
@@ -52,7 +52,7 @@ request, run it before: `await verifier.ensure('router-api.0g.ai')`, with that
 `verifier` passed to `createGatewayFetch({ verifier })`.
 
 ```sh
-npx pc-gateway-verify router-api.0g.ai    # the same check, from a shell
+npx 0g-gateway-verify router-api.0g.ai    # the same check, from a shell
 ```
 
 `domains` sets the hosts the dispatcher accepts (default: every domain in
@@ -67,8 +67,8 @@ the build fails ("Failed to collect page data"). In `next.config.mjs`:
 
 ```js
 export default {
-  serverExternalPackages: ['@0gfoundation/pc-gateway-verify'], // Next.js 15
-  // Next.js 14: experimental: { serverComponentsExternalPackages: ['@0gfoundation/pc-gateway-verify'] },
+  serverExternalPackages: ['@0gfoundation/0g-gateway-verify'], // Next.js 15
+  // Next.js 14: experimental: { serverComponentsExternalPackages: ['@0gfoundation/0g-gateway-verify'] },
 };
 ```
 
@@ -107,7 +107,7 @@ The check itself is a wrapper around undici's `connect`, for a dispatcher of you
 
 ```js
 import { Agent, Pool } from 'undici';
-import { verifiedConnect, verifiedFactory, GatewayVerifier } from '@0gfoundation/pc-gateway-verify';
+import { verifiedConnect, verifiedFactory, GatewayVerifier } from '@0gfoundation/0g-gateway-verify';
 
 const verifier = new GatewayVerifier();          // share one: dispatchers then share its verdicts;
                                                  // behind a proxy, give it the same { proxy }

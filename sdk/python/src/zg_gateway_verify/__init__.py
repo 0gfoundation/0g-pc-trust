@@ -1,8 +1,8 @@
-"""pc-gateway-verify — prototype.
+"""0g-gateway-verify — prototype.
 
     import openai
-    from pc_gateway_verify.httpx2 import Client      # openai 3.x / anthropic 2.x
-    # from pc_gateway_verify.httpx import Client     # older clients, on httpx
+    from zg_gateway_verify.httpx2 import Client      # openai 3.x / anthropic 2.x
+    # from zg_gateway_verify.httpx import Client     # older clients, on httpx
 
     client = openai.OpenAI(base_url="https://router-api.0g.ai/v1", api_key=..., http_client=Client())
 

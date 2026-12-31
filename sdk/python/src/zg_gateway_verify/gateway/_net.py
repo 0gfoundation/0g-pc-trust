@@ -17,7 +17,7 @@ def default_lib():
             return importlib.import_module(name)
         except ImportError:
             continue
-    raise ImportError("pc-gateway-verify needs httpx2 or httpx: pip install 'pc-gateway-verify[httpx2]'")
+    raise ImportError("0g-gateway-verify needs httpx2 or httpx: pip install '0g-gateway-verify[httpx2]'")
 
 
 def gateway_domains(domains) -> frozenset[str]:

@@ -10,7 +10,7 @@ from pathlib import Path
 here = Path(__file__).resolve().parent.parent
 repo = here.parent.parent
 e2ee = Path(os.environ.get("PC_E2EE_DIR") or repo / ".e2ee")
-pkg = here / "src/pc_gateway_verify"
+pkg = here / "src/zg_gateway_verify"
 shutil.copyfile(repo / "contracts/deployments.json", pkg / "attest/pins/deployments.json")
 shutil.copyfile(e2ee / "client/evidence/osimages.json", pkg / "dstack/pins/osimages.json")
 print("pins synced")

@@ -1,6 +1,6 @@
-# sdk/python: pc-gateway-verify (prototype)
+# sdk/python: 0g-gateway-verify (prototype)
 
-Verify **before sending** that a TLS connection to a 0G Private Computer gateway ends
+Verify **before sending** that a TLS connection to a 0G Private API gateway ends
 inside an attested CVM running an approved OS image and an approved compose. The
 trust site and `pcverify` answer "was this gateway attested?" after the fact; this
 answers it on the connection a request is about to use, and refuses the connection
@@ -8,8 +8,8 @@ otherwise. The Python counterpart of [`../node`](../node), with the same checks.
 
 ```python
 import openai
-from pc_gateway_verify.httpx2 import Client      # openai 3.x, anthropic 2.x
-# from pc_gateway_verify.httpx import Client     # older clients, on httpx
+from zg_gateway_verify.httpx2 import Client      # openai 3.x, anthropic 2.x
+# from zg_gateway_verify.httpx import Client     # older clients, on httpx
 
 client = openai.OpenAI(
     base_url="https://router-api.0g.ai/v1",
@@ -35,7 +35,7 @@ For a client of your own make, use `GatewayTransport` / `AsyncGatewayTransport` 
 
 ```python
 import httpx2
-from pc_gateway_verify.httpx2 import GatewayTransport, check_client
+from zg_gateway_verify.httpx2 import GatewayTransport, check_client
 
 client = check_client(httpx2.Client(transport=GatewayTransport(proxy="http://proxy.corp:3128"), timeout=60))
 ```
@@ -70,7 +70,7 @@ certificate reads the evidence, the registry, Intel PCS and the CRL, which can t
 keep that off the first request, run it before:
 
 ```python
-from pc_gateway_verify import GatewayVerifier
+from zg_gateway_verify import GatewayVerifier
 
 verifier = GatewayVerifier()
 verifier.ensure("router-api.0g.ai")              # raises unless attested; the verdict is kept
@@ -78,7 +78,7 @@ client = openai.OpenAI(base_url=..., api_key=..., http_client=Client(verifier=ve
 ```
 
 ```sh
-pc-gateway-verify router-api.0g.ai    # the same check, from a shell (or python -m pc_gateway_verify)
+0g-gateway-verify router-api.0g.ai    # the same check, from a shell (or python -m zg_gateway_verify)
 ```
 
 `domains` sets the hosts the client accepts (default: every domain in
@@ -92,20 +92,20 @@ prototype does not read that list (from GitHub) itself. Give the verifier the ap
 composes, or every check is incomplete and every request refused:
 
 ```python
-from pc_gateway_verify import GatewayVerifier, Release
+from zg_gateway_verify import GatewayVerifier, Release
 
 verifier = GatewayVerifier(releases=[Release("release-2026.12.03.1", open("docker-compose.release.yml", "rb").read())])
 client = openai.OpenAI(base_url=..., api_key=..., http_client=Client(verifier=verifier))
 ```
 
-(`pc-gateway-verify --release LABEL=FILE` is the same.) A compose missing from that list
+(`0g-gateway-verify --release LABEL=FILE` is the same.) A compose missing from that list
 is *incomplete*, not *failed*: it may be a release newer than the list. Where the
 registry decides V6, it is not needed.
 
 ### Async
 
 ```python
-from pc_gateway_verify.httpx2 import AsyncClient
+from zg_gateway_verify.httpx2 import AsyncClient
 
 client = openai.AsyncOpenAI(base_url=..., api_key=..., http_client=AsyncClient())
 ```
@@ -203,9 +203,9 @@ them:
 
 | Copy | Source | Kept equal by |
 |---|---|---|
-| `src/pc_gateway_verify/attest/pins/deployments.json` | [`contracts/deployments.json`](../../contracts/deployments.json) | `python scripts/sync_pins.py`; `tests/test_pins.py` |
-| `src/pc_gateway_verify/dstack/pins/osimages.json` | 0g-pc-e2ee `client/evidence/osimages.json` at web.yml's `PCVERIFY_REF` | `python scripts/sync_pins.py`; `tests/test_pins.py` |
-| `DOMAIN_ENVIRONMENTS` (`src/pc_gateway_verify/gateway/domains.py`) | [`web/src/lib/domains.json`](../../web/src/lib/domains.json) | `tests/test_pins.py` |
+| `src/zg_gateway_verify/attest/pins/deployments.json` | [`contracts/deployments.json`](../../contracts/deployments.json) | `python scripts/sync_pins.py`; `tests/test_pins.py` |
+| `src/zg_gateway_verify/dstack/pins/osimages.json` | 0g-pc-e2ee `client/evidence/osimages.json` at web.yml's `PCVERIFY_REF` | `python scripts/sync_pins.py`; `tests/test_pins.py` |
+| `DOMAIN_ENVIRONMENTS` (`src/zg_gateway_verify/gateway/domains.py`) | [`web/src/lib/domains.json`](../../web/src/lib/domains.json) | `tests/test_pins.py` |
 
 `osimages.json` is the stand-in for an environment with no registry deployment. There is
 none today.

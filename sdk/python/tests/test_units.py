@@ -4,8 +4,8 @@ import hashlib
 
 from servers import CA
 
-from pc_gateway_verify.attest.dcap import iso
-from pc_gateway_verify.gateway.record import _check_bundle_files
+from zg_gateway_verify.attest.dcap import iso
+from zg_gateway_verify.gateway.record import _check_bundle_files
 
 
 def test_an_empty_bundle_file_is_a_file():

@@ -90,5 +90,5 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
-      - name: pc-gateway-verify ${{ matrix.domain }}
-        run: node bin/pc-gateway-verify.js "${{ matrix.domain }}"
+      - name: 0g-gateway-verify ${{ matrix.domain }}
+        run: node bin/0g-gateway-verify.js "${{ matrix.domain }}"

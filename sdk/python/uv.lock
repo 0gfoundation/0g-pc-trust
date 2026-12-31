@@ -549,7 +549,7 @@ wheels = [
 ]
 
 [[package]]
-name = "pc-gateway-verify"
+name = "0g-gateway-verify"
 version = "0.0.0"
 source = { editable = "." }
 dependencies = [

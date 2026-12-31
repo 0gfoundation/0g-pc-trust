@@ -75,7 +75,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
           # The SDKs carry copies, which their tests hold equal to this file.
-          pins="sdk/node/src/attest/pins sdk/python/src/pc_gateway_verify/attest/pins"
+          pins="sdk/node/src/attest/pins sdk/python/src/zg_gateway_verify/attest/pins"
           for dir in $pins; do cp contracts/deployments.json "$dir/"; done
           # shellcheck disable=SC2086 # one path per word
           git add contracts/deployments.json $pins

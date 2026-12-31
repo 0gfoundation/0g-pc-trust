@@ -19,9 +19,9 @@ from urllib.parse import quote, unquote
 import pytest
 from e2ee import MISSING, needs_e2ee
 
-from pc_gateway_verify.attest.dcap import CannotVerify, verify_archived
-from pc_gateway_verify.attest.x509 import not_before_secs, pem_certificates
-from pc_gateway_verify.dstack.evidence import decode_quote_json
+from zg_gateway_verify.attest.dcap import CannotVerify, verify_archived
+from zg_gateway_verify.attest.x509 import not_before_secs, pem_certificates
+from zg_gateway_verify.dstack.evidence import decode_quote_json
 
 VECTOR = "positive-staging-side-b.json"
 

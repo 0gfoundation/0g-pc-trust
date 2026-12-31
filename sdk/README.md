@@ -1,7 +1,7 @@
 # sdk
 
 Local verification SDKs: small libraries that make an OpenAI-compatible client
-refuse to talk to anything but an attested 0G Private Computer gateway.
+refuse to talk to anything but an attested 0G Private API gateway.
 
 Node and Python have prototypes ([`node/`](node/), [`python/`](python/)). In Go, the code
 behind `pcverify -gateway` (`client/evidence` in `0g-pc-e2ee`) verifies the same
