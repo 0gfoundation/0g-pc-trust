@@ -51,7 +51,7 @@ permissions:
 env:
   # pcverify from github.com/0gfoundation/0g-pc-e2ee, pinned to a reviewed commit.
   # Change it only in a pull request: it decides every conclusion the site shows.
-  PCVERIFY_REF: 150ad8a6799b089622cf082a5f0d28cb95a17fb7
+  PCVERIFY_REF: 161c9cda7bce2b72aa59006006942280282695c9
 
 concurrency:
   group: web-${{ github.ref }}
@@ -121,7 +121,7 @@ jobs:
         # anything else is a broken run, and the last deployment stays up.
         # pcverify-report.sh adds what the site has published about revocation where the
         # CA's list says less now, or cannot be read.
-        # GITHUB_TOKEN raises the rate limit of the release list mainnet's stand-in reads.
+        # GITHUB_TOKEN raises the rate limit of the release list, read only for an environment with no registry (none today).
         working-directory: .
         env:
           GITHUB_TOKEN: ${{ github.token }}
