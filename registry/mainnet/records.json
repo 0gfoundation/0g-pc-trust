@@ -5,6 +5,7 @@
     {"kind": "GATEWAY", "version": "release-2026.11.30.1", "file": "gateway/release-2026.11.30.1-777e1dadfd50.json"},
     {"kind": "GATEWAY", "version": "release-2026.12.03.1", "file": "gateway/release-2026.12.03.1-3f1c01325768.json"},
     {"kind": "GATEWAY", "version": "release-2026.12.18.1", "file": "gateway/release-2026.12.18.1-1e7746d13890.json"},
+    {"kind": "GATEWAY", "version": "release-2026.12.31.1", "file": "gateway/release-2026.12.31.1-2269ab4eb4d9.json"},
     {"kind": "PROVIDER_OS_IMAGE", "version": "dstack-nvidia-0.5.15", "file": "provider-os-image/dstack-nvidia-0.5.15.json"},
     {"kind": "PROVIDER_OS_IMAGE", "version": "dstack-0.6.5", "file": "provider-os-image/dstack-0.6.5.json"},
     {"kind": "PROVIDER_COMPOSE", "version": "h200-merged-in2c-r2-2268a8ec", "file": "provider/0g-foundation/h200-merged-in2c-r2-2268a8ec.json", "provider": "0x158468A43ae7FEfDB53aDF0d6081d1959AaB1333"},
