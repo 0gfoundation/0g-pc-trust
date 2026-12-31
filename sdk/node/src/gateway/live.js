@@ -20,6 +20,7 @@ import { sha256hex, pemCertificates } from '../attest/x509.js';
 import { checkRevocation } from '../attest/crl.js';
 import { checkQuoteNow } from '../attest/dcap.js';
 import { Registry } from '../attest/registry.js';
+import { PUBLISHED_DEPLOYMENTS, PublishedDeployments } from '../attest/published.js';
 import { DOMAIN_ENVIRONMENTS } from './domains.js';
 import { ReleaseList } from './releases.js';
 import { parseManifest } from '../dstack/evidence.js';
@@ -28,6 +29,7 @@ import { OS_IMAGES } from '../dstack/osimages.js';
 const MAX_FILE = 1 << 20;
 const EVIDENCE = '/evidences/';
 const APP_COMPOSE = '/v1/gateway/app-compose';
+const PACKAGE = '@0gfoundation/pc-gateway-verify';
 
 /**
  * A live check's status (GATEWAY-EVIDENCE.md §6.3): the record's outcome, and what the CA
@@ -48,6 +50,7 @@ export class GatewayNotAttested extends Error {
     const rc = result.revocation;
     if (rc?.state === 'revoked') findings.unshift(rc.detail);
     else if (rc && rc.state !== 'not_revoked') findings.push(`whether its CA revoked it is not known: ${rc.detail}`);
+    if (result.registryReplaced) findings.push(result.registryReplaced.detail);
     const why = findings.join('; ') || result.error || 'unknown';
     super(`${domain}: the certificate it serves (${result.certSha256 || '?'}) is not attested (${result.status}): ${why}`);
     this.result = result;
@@ -294,6 +297,7 @@ export class GatewayVerifier {
     if (this.o.proxy) proxyOptions(this.o.proxy);
     this.cache = new Map(); // `${domain} ${certSha256}` -> { result, until }
     this.inflight = new Map();
+    this.published = new PublishedDeployments();
     this.releaseList = new ReleaseList({ refreshMs: this.o.releasesRefreshMs, timeoutMs: this.o.timeoutMs });
   }
 
@@ -363,8 +367,9 @@ export class GatewayVerifier {
 
       const env = this.#env(domain);
       const revoked = this.#checkRevocation(files.get(`cert-${domain}.pem`), certSha256); // while the rest runs
+      const registry = new Registry(env, { rpcUrl: this.o.rpcUrl });
       const cfg = {
-        registry: new Registry(env, { rpcUrl: this.o.rpcUrl }),
+        registry,
         osImages: this.o.osImages ?? OS_IMAGES,
         releases: this.o.releases,
         // Read only when the stand-in decides V6, and kept by the verifier.
@@ -385,9 +390,9 @@ export class GatewayVerifier {
         cfg,
       });
 
-      const revocation = await revoked;
+      const [revocation, registryReplaced] = await Promise.all([revoked, this.#registryReplaced(registry, r)]);
       const status = liveStatus(r.outcome, revocation);
-      const out = { ...result, ...r, status, ...(revocation ? { revocation } : {}) };
+      const out = { ...result, ...r, status, ...(revocation ? { revocation } : {}), ...(registryReplaced ? { registryReplaced } : {}) };
       if (status === 'attested') {
         const leaf = pemCertificates(files.get(`cert-${domain}.pem`))[0];
         const notAfter = Date.parse(new X509Certificate(leaf).validTo);
@@ -397,6 +402,22 @@ export class GatewayVerifier {
     } finally {
       agent.close().catch(() => {});
     }
+  }
+
+  // Where the registry refused: whether that is because it has been replaced by one this
+  // version does not know. It explains the refusal, and changes nothing in it: see
+  // attest/published.js.
+  async #registryReplaced(registry, r) {
+    if (![r.osImageApproval, r.composeApproval].some((v) => v?.outcome === 'rejected')) return null;
+    const by = await registry.replacement(await this.published.get(), r.issued);
+    if (!by) return null;
+    return {
+      ...by,
+      detail:
+        `the ${registry.env} registry has been replaced: certificates issued since block ${by.fromBlock}, as this one was, are judged by ` +
+        `${by.address} (${PUBLISHED_DEPLOYMENTS}), which this version of ${PACKAGE} does not know. That may be the only reason ` +
+        `for this refusal: upgrade ${PACKAGE}`,
+    };
   }
 
   // §6.4, from the CRL the certificate names, as the CA serves it now. Null when the

@@ -252,6 +252,14 @@ evidence format and needs its own adapter.
   gateways fail V2 until their hosts are updated — clients then refuse them.
 - **First connection per certificate** waits for evidence, Intel PCS, the CRL and the chain:
   about 1–3 s.
+- **A registry contract that is replaced** needs a new version of this package: the
+  contract's address is pinned in it, and never taken from anywhere else at runtime. When
+  the registry refuses a certificate, the verifier reads the
+  [published list](../../contracts/deployments.json) from `raw.githubusercontent.com`
+  (3 s at most, then without it), and if a newer contract judges that certificate the error
+  says to upgrade (`result.registryReplaced`). It stays refused. How a replacement is meant
+  to go without breaking installed versions:
+  [Replacing the contract](../../contracts/README.md#replacing-the-contract).
 - **The stand-in**, for an environment with no registry deployment (there is none today),
   reads GitHub releases when first needed (every release's
   compose file, 8 at a time: a few seconds more on the first connection), and again

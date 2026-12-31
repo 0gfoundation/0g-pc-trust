@@ -24,6 +24,8 @@ class GatewayNotAttested(GatewayError):
             findings.insert(0, rc.detail)
         elif rc and rc.state != "not_revoked":
             findings.append(f"whether its CA revoked it is not known: {rc.detail}")
+        if result.registry_replaced:
+            findings.append(result.registry_replaced.detail)
         why = "; ".join(findings) or result.error or "unknown"
         super().__init__(f"{domain}: the certificate it serves ({result.cert_sha256 or '?'}) is not attested ({result.status}): {why}")
         self.result = result
