@@ -41,6 +41,7 @@
     {"kind": "PROVIDER_COMPOSE", "version": "b300-44d-usw8-r2-46f9e89c", "file": "provider/0g-foundation/b300-44d-usw8-r2-46f9e89c.json", "provider": "0xd14B937aD1C5d944124717BDc8d1c6e8D675150E"},
     {"kind": "PROVIDER_TEETLS_COMPOSE", "version": "teetls-fac978e3", "file": "provider-teetls/teetls-fac978e3.json"},
     {"kind": "PROVIDER_TEETLS_COMPOSE", "version": "teetls-428dc995", "file": "provider-teetls/teetls-428dc995.json"},
-    {"kind": "PROVIDER_COMPOSE", "version": "b300-glm54-usw8-6e5086dc", "file": "provider/0g-foundation/b300-glm54-usw8-6e5086dc.json", "provider": "0x4AF73Ffe2D7DD06201989a056005F22dE34D3d6D"}
+    {"kind": "PROVIDER_COMPOSE", "version": "b300-glm54-usw8-6e5086dc", "file": "provider/0g-foundation/b300-glm54-usw8-6e5086dc.json", "provider": "0x4AF73Ffe2D7DD06201989a056005F22dE34D3d6D"},
+    {"kind": "PROVIDER_COMPOSE", "version": "b300-glm54-usw8-r3-75d71280", "file": "provider/0g-foundation/b300-glm54-usw8-r3-75d71280.json", "provider": "0x4AF73Ffe2D7DD06201989a056005F22dE34D3d6D"}
   ]
 }
