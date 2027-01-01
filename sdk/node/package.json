@@ -1,12 +1,27 @@
 {
-  "name": "@0gfoundation/pc-gateway-verify",
-  "version": "0.0.0-prototype",
+  "name": "@0gfoundation/0g-gateway-verify",
+  "version": "0.1.0-rc.1",
   "private": true,
-  "description": "Prototype: verify that a TLS connection ends in an attested, approved 0G Private Computer gateway before any request is sent on it.",
+  "description": "Prototype: verify that a TLS connection ends in an attested, approved 0G Private API gateway before any request is sent on it.",
+  "keywords": [
+    "0g",
+    "openai",
+    "tdx",
+    "attestation",
+    "dstack",
+    "undici"
+  ],
+  "homepage": "https://github.com/0gfoundation/0g-pc-trust/tree/main/sdk/node#readme",
+  "bugs": "https://github.com/0gfoundation/0g-pc-trust/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/0gfoundation/0g-pc-trust.git",
+    "directory": "sdk/node"
+  },
   "type": "module",
   "main": "src/index.js",
   "bin": {
-    "pc-gateway-verify": "bin/pc-gateway-verify.js"
+    "0g-gateway-verify": "bin/0g-gateway-verify.js"
   },
   "engines": {
     "node": ">=22.19.0"

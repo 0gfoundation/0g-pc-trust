@@ -26,7 +26,7 @@ import json
 import pytest
 from e2ee import MISSING, needs_e2ee
 
-from pc_gateway_verify.dstack.appcompose import Release, match_compose, verify_app_compose
+from zg_gateway_verify.dstack.appcompose import Release, match_compose, verify_app_compose
 
 VECTOR = "positive-staging-side-b.json"
 

@@ -27,12 +27,15 @@ on:
       - ".github/workflows/web.yml"
       - ".github/workflows/sdk-node.yml"
   workflow_dispatch:
+  # sdk-publish.yml runs all of this on the commit it publishes.
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: sdk-node-${{ github.ref }}
+  # github.workflow is the caller's name in a call: a push must not cancel a release's tests.
+  group: sdk-node-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -90,5 +93,5 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
-      - name: pc-gateway-verify ${{ matrix.domain }}
-        run: node bin/pc-gateway-verify.js "${{ matrix.domain }}"
+      - name: 0g-gateway-verify ${{ matrix.domain }}
+        run: node bin/0g-gateway-verify.js "${{ matrix.domain }}"

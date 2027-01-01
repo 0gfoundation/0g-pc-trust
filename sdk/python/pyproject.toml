@@ -3,12 +3,15 @@ requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [project]
-name = "pc-gateway-verify"
-version = "0.0.0"
-description = "Prototype: verify that a TLS connection ends in an attested, approved 0G Private Computer gateway before any request is sent on it."
+name = "0g-gateway-verify"
+version = "0.1.0rc1"
+description = "Prototype: verify that a TLS connection ends in an attested, approved 0G Private API gateway before any request is sent on it."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
+keywords = ["0g", "openai", "anthropic", "tdx", "attestation", "dstack"]
+# PyPI refuses an upload with this classifier: it comes off in the pull request that
+# releases the package (sdk/RELEASING.md).
 classifiers = ["Private :: Do Not Upload"]
 dependencies = [
   # DCAP (V2): Phala's Rust verifier. Pinned: it decides whether a quote is genuine.
@@ -27,8 +30,13 @@ dependencies = [
 httpx2 = ["httpx2>=2.12,<3"]
 httpx = ["httpx>=0.27,<1"]
 
+[project.urls]
+Homepage = "https://github.com/0gfoundation/0g-pc-trust/tree/main/sdk/python#readme"
+Source = "https://github.com/0gfoundation/0g-pc-trust"
+Issues = "https://github.com/0gfoundation/0g-pc-trust/issues"
+
 [project.scripts]
-pc-gateway-verify = "pc_gateway_verify.__main__:main"
+0g-gateway-verify = "zg_gateway_verify.__main__:main"
 
 [dependency-groups]
 test = [
@@ -40,9 +48,17 @@ test = [
   "openai==3.70.0",
   "anthropic==2.21.0",
 ]
+# What sdk-publish.yml builds a release with, and signs it with before PyPI gets it. Locked
+# with hashes like the rest: the first decides what is in the package, the second runs where
+# the job can sign in to PyPI. hatchling is [build-system]'s version.
+release = ["hatchling==1.33.0", "pypi-attestations==0.0.32"]
+
+# The tests need a checkout of 0g-pc-e2ee, so the sdist leaves them out.
+[tool.hatch.build.targets.sdist]
+include = ["src/zg_gateway_verify"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/pc_gateway_verify"]
+packages = ["src/zg_gateway_verify"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

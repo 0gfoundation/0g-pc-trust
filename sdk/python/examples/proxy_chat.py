@@ -26,8 +26,8 @@ import sys
 
 import openai
 
-from pc_gateway_verify import GatewayRefused, GatewayVerifier, Release
-from pc_gateway_verify.httpx2 import Client
+from zg_gateway_verify import GatewayRefused, GatewayVerifier, Release
+from zg_gateway_verify.httpx2 import Client
 
 GATEWAY = "router-api.0g.ai"
 proxy = os.environ.get("PROXY")  # None: the environment's

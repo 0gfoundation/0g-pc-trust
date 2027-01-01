@@ -36,9 +36,9 @@ import re
 import pytest
 from e2ee import MISSING, needs_e2ee
 
-from pc_gateway_verify.attest.x509 import pem_certificates
-from pc_gateway_verify.dstack.evidence import decode_quote_json
-from pc_gateway_verify.dstack.mrconfig import NoEventLog, _parse_key_provider, event_log_of, replay_entries
+from zg_gateway_verify.attest.x509 import pem_certificates
+from zg_gateway_verify.dstack.evidence import decode_quote_json
+from zg_gateway_verify.dstack.mrconfig import NoEventLog, _parse_key_provider, event_log_of, replay_entries
 
 VECTOR = "positive-staging-side-b.json"
 
@@ -611,7 +611,7 @@ def test_reading(all_cases, name):
 def test_v1_fails_a_certificate_file_whose_intermediate_does_not_parse(all_cases):
     from test_vectors import load, vector_input
 
-    from pc_gateway_verify.gateway.archive import verify_archived_cert
+    from zg_gateway_verify.gateway.archive import verify_archived_cert
 
     v = load(VECTOR)
     store, cfg = vector_input(v)

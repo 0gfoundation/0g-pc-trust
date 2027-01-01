@@ -5,10 +5,10 @@ import json
 
 import pytest
 
-from pc_gateway_verify import __main__ as cli
-from pc_gateway_verify.gateway.errors import GatewayNotAttested
-from pc_gateway_verify.gateway.live import GatewayVerifier, LiveResult
-from pc_gateway_verify.gateway.record import RecordResult, fail, pass_
+from zg_gateway_verify import __main__ as cli
+from zg_gateway_verify.gateway.errors import GatewayNotAttested
+from zg_gateway_verify.gateway.live import GatewayVerifier, LiveResult
+from zg_gateway_verify.gateway.record import RecordResult, fail, pass_
 
 SHA = "ab" * 32
 

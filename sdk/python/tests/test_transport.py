@@ -15,9 +15,9 @@ import urllib.request
 import pytest
 from servers import CA, Gateway, Proxy
 
-from pc_gateway_verify.gateway import _hooks, _net
-from pc_gateway_verify.gateway.errors import GatewayNotAttested, GatewayRefused
-from pc_gateway_verify.gateway.live import LiveResult
+from zg_gateway_verify.gateway import _hooks, _net
+from zg_gateway_verify.gateway.errors import GatewayNotAttested, GatewayRefused
+from zg_gateway_verify.gateway.live import LiveResult
 
 DOMAIN = "localhost"
 
@@ -40,7 +40,7 @@ class FakeVerifier:
 
 @pytest.fixture(params=["httpx", "httpx2"])
 def flavor(request):
-    return importlib.import_module(f"pc_gateway_verify.{request.param}"), importlib.import_module(request.param)
+    return importlib.import_module(f"zg_gateway_verify.{request.param}"), importlib.import_module(request.param)
 
 
 @pytest.fixture(scope="module")

@@ -1,5 +1,5 @@
-"""The checked transports, written once for httpx and httpx2 (pc_gateway_verify.httpx
-and pc_gateway_verify.httpx2 bind them to one library).
+"""The checked transports, written once for httpx and httpx2 (zg_gateway_verify.httpx
+and zg_gateway_verify.httpx2 bind them to one library).
 
 A transport routes each request by host to an HTTPTransport of the library's own, one
 per gateway domain, built with the options given, whose connections all pass through

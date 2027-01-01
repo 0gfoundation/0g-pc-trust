@@ -70,12 +70,12 @@ def _byte_by_byte(e: UnicodeError):
     return "\ufffd", e.start + 1
 
 
-codecs.register_error("pc_gateway_verify.go_utf8", _byte_by_byte)
+codecs.register_error("zg_gateway_verify.go_utf8", _byte_by_byte)
 
 
 def utf8(b: bytes) -> str:
     """b as a Go string converted to runes: each byte that is not UTF-8 reads as U+FFFD."""
-    return bytes(b).decode("utf-8", "pc_gateway_verify.go_utf8")
+    return bytes(b).decode("utf-8", "zg_gateway_verify.go_utf8")
 
 
 def loads(b: bytes):

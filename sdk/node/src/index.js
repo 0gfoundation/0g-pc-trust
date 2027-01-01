@@ -1,7 +1,7 @@
-// @0gfoundation/pc-gateway-verify — prototype.
+// @0gfoundation/0g-gateway-verify — prototype.
 //
 //   import OpenAI from 'openai';
-//   import { createGatewayFetch } from '@0gfoundation/pc-gateway-verify';
+//   import { createGatewayFetch } from '@0gfoundation/0g-gateway-verify';
 //
 //   const fetch = createGatewayFetch();                    // { proxy } behind an HTTP proxy
 //   const client = new OpenAI({ baseURL: 'https://router-api.0g.ai/v1', apiKey, fetch });

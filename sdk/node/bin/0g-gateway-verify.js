@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// pc-gateway-verify <domain> [--env staging|mainnet] [--rpc-url URL] [--proxy URL|env] [--json]
+// 0g-gateway-verify <domain> [--env staging|mainnet] [--rpc-url URL] [--proxy URL|env] [--json]
 // Checks the certificate <domain> serves now, as the dispatcher would before sending.
 // --proxy URL|env: an HTTP CONNECT proxy for every connection (the gateway, the chain,
 // Intel PCS, the CA's CRL, GitHub); env reads HTTPS_PROXY / NO_PROXY. Exit: 0 attested, 1 not, 2 usage.
@@ -17,7 +17,7 @@ const rpcUrl = opt('--rpc-url');
 const proxy = opt('--proxy');
 const json = args.includes('--json') && args.splice(args.indexOf('--json'), 1);
 if (args.length !== 1) {
-  console.error('usage: pc-gateway-verify <domain> [--env staging|mainnet] [--rpc-url URL] [--proxy URL|env] [--json]');
+  console.error('usage: 0g-gateway-verify <domain> [--env staging|mainnet] [--rpc-url URL] [--proxy URL|env] [--json]');
   process.exit(2);
 }
 const domain = args[0];

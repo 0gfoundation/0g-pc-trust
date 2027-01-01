@@ -155,5 +155,5 @@ test('a certificate the registry refuses: the error says the registry was replac
   const { r, message } = await verify(next);
   assert.equal(r.registryReplaced.address, C);
   assert.equal(message.split('the staging registry has been replaced').length, 2, message);
-  assert.match(message, /V6 fail: .* is not in the registry.*; the staging registry has been replaced: .*0{39}3 .*: upgrade @0gfoundation\/pc-gateway-verify$/s);
+  assert.match(message, /V6 fail: .* is not in the registry.*; the staging registry has been replaced: .*0{39}3 .*: upgrade @0gfoundation\/0g-gateway-verify$/s);
 });

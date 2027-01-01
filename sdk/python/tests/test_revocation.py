@@ -23,12 +23,12 @@ from cryptography.hazmat.primitives import hashes, serialization
 from e2ee import REPO_ROOT
 from servers import CA, Gateway, Proxy
 
-from pc_gateway_verify.attest import crl
-from pc_gateway_verify.attest.crl import Limit, Revocation, check_revocation, trusted_roots
-from pc_gateway_verify.gateway import _hooks, live
-from pc_gateway_verify.gateway.errors import GatewayNotAttested
-from pc_gateway_verify.gateway.live import GatewayVerifier, LiveResult, live_status
-from pc_gateway_verify.gateway.record import RecordResult, pass_
+from zg_gateway_verify.attest import crl
+from zg_gateway_verify.attest.crl import Limit, Revocation, check_revocation, trusted_roots
+from zg_gateway_verify.gateway import _hooks, live
+from zg_gateway_verify.gateway.errors import GatewayNotAttested
+from zg_gateway_verify.gateway.live import GatewayVerifier, LiveResult, live_status
+from zg_gateway_verify.gateway.record import RecordResult, pass_
 
 DATA = json.loads((REPO_ROOT / "sdk/testdata/revocation/cases.json").read_text())
 CASES = {c["name"]: c for c in DATA["cases"]}

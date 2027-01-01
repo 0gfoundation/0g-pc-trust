@@ -1,4 +1,4 @@
-"""pc-gateway-verify <domain> [--env staging|mainnet] [--rpc-url URL] [--proxy URL]
+"""0g-gateway-verify <domain> [--env staging|mainnet] [--rpc-url URL] [--proxy URL]
                              [--release LABEL=FILE ...] [--json]
 
 Checks the certificate <domain> serves now, as a checked client does before sending a
@@ -44,7 +44,7 @@ def _jsonable(v):
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="pc-gateway-verify", description=__doc__.split("\n\n", 1)[1],
+    p = argparse.ArgumentParser(prog="0g-gateway-verify", description=__doc__.split("\n\n", 1)[1],
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("domain")
     p.add_argument("--env", choices=("staging", "mainnet"))

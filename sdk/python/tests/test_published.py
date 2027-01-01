@@ -14,10 +14,10 @@ from test_registry import ADDR as A
 from test_registry import DEPLOYMENTS as PINNED
 from test_registry import FakeRpc, time
 
-from pc_gateway_verify.attest import published as pub
-from pc_gateway_verify.attest.published import PUBLISHED_DEPLOYMENTS, PublishedDeployments, fetch_published
-from pc_gateway_verify.attest.registry import DEPLOYMENTS, Registry, Replacement
-from pc_gateway_verify.gateway.errors import GatewayNotAttested
+from zg_gateway_verify.attest import published as pub
+from zg_gateway_verify.attest.published import PUBLISHED_DEPLOYMENTS, PublishedDeployments, fetch_published
+from zg_gateway_verify.attest.registry import DEPLOYMENTS, Registry, Replacement
+from zg_gateway_verify.gateway.errors import GatewayNotAttested
 
 B, C = f"0x{2:040x}", f"0x{3:040x}"
 
@@ -170,4 +170,4 @@ def test_a_refusal_says_the_registry_was_replaced_once_and_is_still_a_refusal(tm
     assert r.registry_replaced.address == C
     assert message.count("the staging registry has been replaced") == 1
     assert "V6 fail: " in message and "is not in the registry" in message
-    assert message.endswith(": upgrade pc-gateway-verify")
+    assert message.endswith(": upgrade 0g-gateway-verify")

@@ -16,10 +16,10 @@ from e2ee import needs_e2ee
 from servers import CA, Gateway
 from test_vectors import content, load
 
-from pc_gateway_verify.attest.registry import DEPLOYMENTS
-from pc_gateway_verify.dstack.appcompose import Release
-from pc_gateway_verify.gateway.errors import GatewayCheckTimeout, GatewayNotAttested, GatewayRefused
-from pc_gateway_verify.gateway.live import GatewayVerifier, LiveResult
+from zg_gateway_verify.attest.registry import DEPLOYMENTS
+from zg_gateway_verify.dstack.appcompose import Release
+from zg_gateway_verify.gateway.errors import GatewayCheckTimeout, GatewayNotAttested, GatewayRefused
+from zg_gateway_verify.gateway.live import GatewayVerifier, LiveResult
 
 DOMAIN = "localhost"
 
@@ -107,7 +107,7 @@ def test_a_compose_missing_from_a_fixed_release_list_is_incomplete_not_failed(ca
     full = [Release(r["tag"], content(r["docker_compose_release_yml"])) for r in v["approval"]["releases"]]
     [(_, ac)] = v["app_compose"].items()
     routes = dict(bundle_routes("positive-mainnet-side-b.json"), **{"/v1/gateway/app-compose": (200, content(ac))})
-    monkeypatch.setattr("pc_gateway_verify.gateway.live.DOMAIN_ENVIRONMENTS", {DOMAIN: "mainnet"})
+    monkeypatch.setattr("zg_gateway_verify.gateway.live.DOMAIN_ENVIRONMENTS", {DOMAIN: "mainnet"})
     served = ca.issue(DOMAIN)
     gw = Gateway([served.context(tmp_path, "a")], routes=routes).start()
 
@@ -210,7 +210,7 @@ def slow_check_failed(ei, took, gw, lib):
 # the client gives connections 1 s: the request fails within it, not after the check.
 @pytest.mark.parametrize("lib_name", ["httpx", "httpx2"])
 def test_a_slow_evidence_server_fails_the_request_within_the_connect_timeout(ca, tmp_path, lib_name):
-    mod, lib = importlib.import_module(f"pc_gateway_verify.{lib_name}"), importlib.import_module(lib_name)
+    mod, lib = importlib.import_module(f"zg_gateway_verify.{lib_name}"), importlib.import_module(lib_name)
     gw, v = slow_evidence_gateway(ca, tmp_path, 4)
     try:
         with mod.Client(domains=[DOMAIN], verifier=v, verify=ca.client_context(), trust_env=False,
@@ -231,7 +231,7 @@ def anyio_backend():
 @pytest.mark.anyio
 @pytest.mark.parametrize("lib_name", ["httpx", "httpx2"])
 async def test_async_a_slow_evidence_server_fails_the_request_within_the_connect_timeout(ca, tmp_path, lib_name):
-    mod, lib = importlib.import_module(f"pc_gateway_verify.{lib_name}"), importlib.import_module(lib_name)
+    mod, lib = importlib.import_module(f"zg_gateway_verify.{lib_name}"), importlib.import_module(lib_name)
     gw, v = slow_evidence_gateway(ca, tmp_path, 4)
     try:
         async with mod.AsyncClient(domains=[DOMAIN], verifier=v, verify=ca.client_context(), trust_env=False) as c:
@@ -286,7 +286,7 @@ def test_live_collateral_that_repeats_its_signed_member_fails(monkeypatch, case)
     at = json.loads(capture)["captured_at"]
     now = datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp()
     clock = types.SimpleNamespace(time=lambda: now, monotonic=time.monotonic)
-    monkeypatch.setattr("pc_gateway_verify.gateway.live.time", clock)
+    monkeypatch.setattr("zg_gateway_verify.gateway.live.time", clock)
     v = GatewayVerifier(env="staging", trust_env=False)
     step = v._check_quote_now(raw, pcs_serving(cases(capture)[case]))
     assert step.outcome == EXPECTED[case], step.detail

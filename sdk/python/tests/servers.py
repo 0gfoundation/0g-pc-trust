@@ -41,7 +41,7 @@ class Cert:
 class CA:
     def __init__(self):
         self.key = ec.generate_private_key(ec.SECP256R1())
-        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "pc-gateway-verify test CA")])
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "0g-gateway-verify test CA")])
         now = datetime.datetime.now(datetime.timezone.utc)
         self.cert = (
             x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(self.key.public_key())

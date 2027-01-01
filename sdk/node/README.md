@@ -1,6 +1,6 @@
-# sdk/node: pc-gateway-verify (prototype)
+# sdk/node: 0g-gateway-verify (prototype)
 
-Verify **before sending** that a TLS connection to a 0G Private Computer gateway ends
+Verify **before sending** that a TLS connection to a 0G Private API gateway ends
 inside an attested CVM running an approved OS image and an approved compose. The
 trust site and `pcverify` answer "was this gateway attested?" after the fact; this
 answers it on the connection a request is about to use, and refuses the connection
@@ -8,7 +8,7 @@ otherwise.
 
 ```js
 import OpenAI from 'openai';
-import { createGatewayFetch } from '@0gfoundation/pc-gateway-verify';
+import { createGatewayFetch } from '@0gfoundation/0g-gateway-verify';
 
 const fetch = createGatewayFetch();   // accepts the known gateway domains
 const client = new OpenAI({
@@ -39,8 +39,8 @@ request is written, and the call fails with an `APIConnectionError` whose cause 
 `GatewayNotAttested` naming the step that did not pass. The verdict is kept per
 certificate (10 minutes by default, never past `notAfter`), so the check costs one
 round of fetches per certificate, not per request. A failed verdict is not kept.
-Runnable: [`examples/openai.mjs`](examples/openai.mjs), and behind a proxy
-[`examples/proxy.mjs`](examples/proxy.mjs).
+Runnable: [`examples/openai.mjs`](https://github.com/0gfoundation/0g-pc-trust/blob/main/sdk/node/examples/openai.mjs), and behind a proxy
+[`examples/proxy.mjs`](https://github.com/0gfoundation/0g-pc-trust/blob/main/sdk/node/examples/proxy.mjs).
 
 The check is part of connecting, so it has the connection's connect timeout (undici's
 `connectTimeout`, 10 s unless you pass another to `createGatewayFetch`), counted from
@@ -52,7 +52,7 @@ request, run it before: `await verifier.ensure('router-api.0g.ai')`, with that
 `verifier` passed to `createGatewayFetch({ verifier })`.
 
 ```sh
-npx pc-gateway-verify router-api.0g.ai    # the same check, from a shell
+npx @0gfoundation/0g-gateway-verify router-api.0g.ai    # the same check, from a shell
 ```
 
 `domains` sets the hosts the dispatcher accepts (default: every domain in
@@ -67,8 +67,8 @@ the build fails ("Failed to collect page data"). In `next.config.mjs`:
 
 ```js
 export default {
-  serverExternalPackages: ['@0gfoundation/pc-gateway-verify'], // Next.js 15
-  // Next.js 14: experimental: { serverComponentsExternalPackages: ['@0gfoundation/pc-gateway-verify'] },
+  serverExternalPackages: ['@0gfoundation/0g-gateway-verify'], // Next.js 15
+  // Next.js 14: experimental: { serverComponentsExternalPackages: ['@0gfoundation/0g-gateway-verify'] },
 };
 ```
 
@@ -99,7 +99,7 @@ set `HTTP_PROXY`.
 The chain, Intel PCS and GitHub are read through undici's global dispatcher: where only
 a proxy reaches the internet, set that too (`setGlobalDispatcher(new EnvHttpProxyAgent())`),
 or every check comes out incomplete. The CLI's `--proxy` does both, and so does
-[`examples/proxy.mjs`](examples/proxy.mjs). `globalThis.fetch` is not used, since
+[`examples/proxy.mjs`](https://github.com/0gfoundation/0g-pc-trust/blob/main/sdk/node/examples/proxy.mjs). `globalThis.fetch` is not used, since
 Next.js replaces it with one that caches, and a verdict needs the chain and the CRL as
 they are now.
 
@@ -107,7 +107,7 @@ The check itself is a wrapper around undici's `connect`, for a dispatcher of you
 
 ```js
 import { Agent, Pool } from 'undici';
-import { verifiedConnect, verifiedFactory, GatewayVerifier } from '@0gfoundation/pc-gateway-verify';
+import { verifiedConnect, verifiedFactory, GatewayVerifier } from '@0gfoundation/0g-gateway-verify';
 
 const verifier = new GatewayVerifier();          // share one: dispatchers then share its verdicts;
                                                  // behind a proxy, give it the same { proxy }
@@ -187,9 +187,9 @@ them:
 
 | Copy | Source | Kept equal by |
 |---|---|---|
-| `src/attest/pins/deployments.json` | [`contracts/deployments.json`](../../contracts/deployments.json) | `npm run sync-pins`; `test/pins.test.js` |
+| `src/attest/pins/deployments.json` | [`contracts/deployments.json`](https://github.com/0gfoundation/0g-pc-trust/blob/main/contracts/deployments.json) | `npm run sync-pins`; `test/pins.test.js` |
 | `src/dstack/pins/osimages.json` | 0g-pc-e2ee `client/evidence/osimages.json` at web.yml's `PCVERIFY_REF` | `npm run sync-pins`; `test/pins.test.js` |
-| `DOMAIN_ENVIRONMENTS` (`src/gateway/domains.js`) | [`web/src/lib/domains.json`](../../web/src/lib/domains.json) | `test/pins.test.js` |
+| `DOMAIN_ENVIRONMENTS` (`src/gateway/domains.js`) | [`web/src/lib/domains.json`](https://github.com/0gfoundation/0g-pc-trust/blob/main/web/src/lib/domains.json) | `test/pins.test.js` |
 
 They are copies, not imports, because a published package cannot reach files
 outside its directory. `osimages.json` is the stand-in for an environment with no
@@ -205,7 +205,7 @@ npm ci && npm test
 
 or `PC_E2EE_DIR=/path/to/a/checkout npm test`. Without a checkout, the vector and
 `osimages.json` tests are skipped; under CI they fail instead
-([`sdk-node.yml`](../../.github/workflows/sdk-node.yml) checks it out at that
+([`sdk-node.yml`](https://github.com/0gfoundation/0g-pc-trust/blob/main/.github/workflows/sdk-node.yml) checks it out at that
 commit). The dispatcher tests need `openssl` on the path.
 
 `test/capture-parity.test.js` holds pcverify's verdict on about 165 damaged or
@@ -221,8 +221,8 @@ gateway's operator writes it): `node scripts/appcompose-parity.mjs`, into
 about 165 versions of the other two files the gateway writes, its certificate file and
 the JSON around its quote (the quote, the event log, a key-provider event):
 `node scripts/evidence-parity.mjs`, into `test/evidence-cases.js`.
-`test/revocation.test.js` runs [`../testdata/revocation`](../testdata/revocation/), which
-the [SDKs' README](../README.md#consistency-across-languages) describes.
+`test/revocation.test.js` runs [`../testdata/revocation`](https://github.com/0gfoundation/0g-pc-trust/tree/main/sdk/testdata/revocation), which
+the [SDKs' README](https://github.com/0gfoundation/0g-pc-trust/blob/main/sdk/README.md#consistency-across-languages) describes.
 
 ## Platforms
 
@@ -255,11 +255,11 @@ evidence format and needs its own adapter.
 - **A registry contract that is replaced** needs a new version of this package: the
   contract's address is pinned in it, and never taken from anywhere else at runtime. When
   the registry refuses a certificate, the verifier reads the
-  [published list](../../contracts/deployments.json) from `raw.githubusercontent.com`
+  [published list](https://github.com/0gfoundation/0g-pc-trust/blob/main/contracts/deployments.json) from `raw.githubusercontent.com`
   (3 s at most, then without it), and if a newer contract judges that certificate the error
   says to upgrade (`result.registryReplaced`). It stays refused. How a replacement is meant
   to go without breaking installed versions:
-  [Replacing the contract](../../contracts/README.md#replacing-the-contract).
+  [Replacing the contract](https://github.com/0gfoundation/0g-pc-trust/blob/main/contracts/README.md#replacing-the-contract).
 - **The stand-in**, for an environment with no registry deployment (there is none today),
   reads GitHub releases when first needed (every release's
   compose file, 8 at a time: a few seconds more on the first connection), and again
